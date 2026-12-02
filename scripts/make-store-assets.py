@@ -109,7 +109,7 @@ SHOTS = [
     ("screenshot-cyber-dark.png", "多平台聚合查询\n结果一屏看全",
      "FOFA / Hunter / Quake / ZoomEye / Shodan 等平台并行查询，卡片直接展示完整 URL 与状态码。",
      "screenshot-2-cyber.png"),
-    ("screenshot-payloads-dark.png", "19 类 267 条 Payload\n按类型随手查",
+    ("screenshot-payloads-dark.png", "19 类 300 条 Payload\n按类型随手查",
      "SQLi、XSS、命令注入等覆盖主流场景，支持自定义扩充与隐藏不需要的条目。",
      "screenshot-3-payloads.png"),
     ("screenshot-varfill-dark.png", "变量填完即复制\n不再手改语法",
