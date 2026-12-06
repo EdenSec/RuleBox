@@ -207,6 +207,9 @@ async function init() {
   const cyberSession = await getCyberSession();
   if (cyberSession) applyCyberSession(cyberSession);
 
+  // 恢复上次的筛选条件与阅读位置：类型、分类、只看收藏、加载进度、各标签滚动位置
+  restoreUiState((await getItems(STORAGE_KEYS.uiState))[STORAGE_KEYS.uiState]);
+
   bindHeader();
   bindSearch();
   bindSnippetFilters();
@@ -222,6 +225,8 @@ async function init() {
   renderAll();
   switchTab(state.tab, { silent: true });
   await consumePendingSearch();
+  // 监听放在初始化渲染之后：初始化期间的滚动恢复不应反过来覆盖已保存的位置
+  bindUiPersistence();
 
   // 设置页修改后同步到当前界面
   onStorageChanged((changes) => {
@@ -297,6 +302,7 @@ async function consumePendingSearch() {
   $('#search-clear').hidden = false;
   resetContentScroll();
   renderAll();
+  persistUiState();
   input.focus();
   input.select();
 }
@@ -427,6 +433,7 @@ function setFavoritesOnly(value, { render = true } = {}) {
   if (render) {
     resetContentScroll();
     renderAll();
+    persistUiState();
   }
 }
 
@@ -505,6 +512,7 @@ function bindSearch() {
     }
     resetContentScroll();
     renderAll();
+    persistUiState();
   }, 160);
 
   input.addEventListener('input', (event) => {
@@ -635,6 +643,8 @@ function switchTab(tab, { silent = false } = {}) {
   if (!silent && tab === 'ai') $('#ai-input').focus();
   if (!silent && tab === 'cyber') $('#cyber-query').focus();
   renderFooter();
+  // 切换完成后才落盘：此时滚动位置已经恢复，记录的是新标签的真实位置
+  if (!silent) persistUiState();
 }
 
 /**
@@ -646,6 +656,103 @@ function resetContentScroll() {
   const content = $('.rb-content');
   if (content) content.scrollTop = 0;
   if (tabScroll[state.tab] !== undefined) tabScroll[state.tab] = 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* 面板状态持久化                                                      */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 需要跨面板开关保留的状态：下拉筛选、只看收藏、加载进度与各标签阅读位置。
+ * 搜索关键词刻意不保存——重开面板后只剩几条结果、搜索框却是空的，
+ * 用户很难理解发生了什么，反而增加困惑。
+ */
+const UI_SAVE_DELAY = 120;
+let uiSaveTimer = null;
+
+function uiStateSnapshot() {
+  const content = $('.rb-content');
+  if (content && TAB_IDS.includes(state.tab)) tabScroll[state.tab] = content.scrollTop;
+  if (state.tab === 'ai') {
+    const aiMessages = $('#ai-messages');
+    if (aiMessages) aiScroll = aiMessages.scrollTop;
+  }
+  return {
+    platform: state.platform,
+    snippetCategory: state.snippetCategory,
+    payloadGroup: state.payloadGroup,
+    payloadCategory: state.payloadCategory,
+    favoritesOnly: state.favoritesOnly,
+    limit: state.limit,
+    scroll: { ...tabScroll },
+    aiScroll
+  };
+}
+
+function persistUiState() {
+  if (uiSaveTimer) {
+    clearTimeout(uiSaveTimer);
+    uiSaveTimer = null;
+  }
+  void setItems({ [STORAGE_KEYS.uiState]: uiStateSnapshot() }).catch(() => {});
+}
+
+function scheduleUiSave() {
+  if (uiSaveTimer) clearTimeout(uiSaveTimer);
+  uiSaveTimer = setTimeout(persistUiState, UI_SAVE_DELAY);
+}
+
+/**
+ * 恢复上一次的面板状态。
+ * 失效值（例如条目被隐藏后类型已不存在）不在这里判断，交给渲染时的
+ * syncFilterSelect 回落，保证“下拉显示什么、筛选就用什么”。
+ */
+function restoreUiState(saved) {
+  if (!saved || typeof saved !== 'object') return;
+  const text = (value, fallback) => (typeof value === 'string' && value ? value : fallback);
+  state.platform = text(saved.platform, state.platform);
+  state.snippetCategory = text(saved.snippetCategory, state.snippetCategory);
+  state.payloadGroup = text(saved.payloadGroup, state.payloadGroup);
+  state.payloadCategory = text(saved.payloadCategory, state.payloadCategory);
+  state.favoritesOnly = Boolean(saved.favoritesOnly);
+  if (Number.isFinite(saved.limit) && saved.limit >= 60) state.limit = Math.floor(saved.limit);
+  if (saved.scroll && typeof saved.scroll === 'object') {
+    for (const tab of TAB_IDS) {
+      const y = Number(saved.scroll[tab]);
+      if (Number.isFinite(y) && y > 0) tabScroll[tab] = y;
+    }
+  }
+  if (Number.isFinite(saved.aiScroll) && saved.aiScroll > 0) aiScroll = saved.aiScroll;
+}
+
+/**
+ * 滚动时防抖保存，面板关闭或切到后台时立即落盘，
+ * 避免最后一次滚动还没写入就随 popup 一起销毁。
+ */
+function bindUiPersistence() {
+  const content = $('.rb-content');
+  if (content) {
+    content.addEventListener('scroll', scheduleUiSave, { passive: true });
+    // scrollend 在滚动停止的那一刻补一次即时保存，比等防抖更稳
+    content.addEventListener('scrollend', persistUiState, { passive: true });
+  }
+
+  const aiMessages = $('#ai-messages');
+  if (aiMessages) {
+    aiMessages.addEventListener('scroll', () => {
+      if (state.tab !== 'ai') return;
+      aiScroll = aiMessages.scrollTop;
+      scheduleUiSave();
+    }, { passive: true });
+    aiMessages.addEventListener('scrollend', () => {
+      if (state.tab === 'ai') persistUiState();
+    }, { passive: true });
+  }
+
+  window.addEventListener('pagehide', persistUiState);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') persistUiState();
+  });
 }
 
 /* ------------------------------------------------------------------ */
@@ -794,6 +901,7 @@ function renderSnippetList() {
     appendLoadMore(holder, list.length - shown.length, () => {
       state.limit += 60;
       renderSnippetList();
+      persistUiState();
     });
   }
 }
@@ -806,12 +914,14 @@ function bindSnippetFilters() {
     state.limit = 60;
     resetContentScroll();
     renderSnippets();
+    persistUiState();
   });
   $('#snippet-category-select').addEventListener('change', (event) => {
     state.snippetCategory = event.target.value;
     state.limit = 60;
     resetContentScroll();
     renderSnippets();
+    persistUiState();
   });
   $('#btn-add-snippet')?.addEventListener('click', () => quickAddItem('snippet'));
 }
@@ -934,12 +1044,14 @@ function bindPayloads() {
     state.limit = 60;
     resetContentScroll();
     renderPayloads();
+    persistUiState();
   });
   $('#payload-category-select').addEventListener('change', (event) => {
     state.payloadCategory = event.target.value;
     state.limit = 60;
     resetContentScroll();
     renderPayloads();
+    persistUiState();
   });
   $('#btn-add-payload')?.addEventListener('click', () => quickAddItem('payload'));
 }
@@ -1031,6 +1143,7 @@ function renderPayloads() {
     appendLoadMore(holder, list.length - shown.length, () => {
       state.limit += 60;
       renderPayloads();
+      persistUiState();
     });
   }
 

@@ -20,7 +20,9 @@ export const STORAGE_KEYS = {
   // 聚合查询会话快照（语法、平台、页码、结果），重开面板时恢复，避免重复消耗额度
   cyberSession: 'rb.cyberSession',
   // 上次使用的标签页（snippets | payloads | cyber | ai），供“跟随上次使用”读取
-  lastTab: 'rb.lastTab'
+  lastTab: 'rb.lastTab',
+  // 面板筛选条件与各标签的阅读位置，重开面板时恢复，避免每次都要重新选类型、重新滚动
+  uiState: 'rb.uiState'
 };
 
 export const DEFAULT_SETTINGS = {
