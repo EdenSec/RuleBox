@@ -24,6 +24,7 @@
     { "path": "payloads/sqli.json" },
     { "path": "payloads/xss.json" },
     { "path": "payloads/ssrf.json" },
+    { "path": "payloads/csrf.json" },
     { "path": "payloads/rce.json" },
     { "path": "payloads/lfi.json" },
     { "path": "payloads/xxe.json" },
