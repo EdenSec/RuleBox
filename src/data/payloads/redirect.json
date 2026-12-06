@@ -124,6 +124,133 @@
       "vars": ["domain"],
       "risk": "attack",
       "source": "公开开放重定向绕过研究"
+    },
+    {
+      "id": "redirect-four-slash",
+      "title": "四斜杠协议折叠",
+      "category": "协议与语法",
+      "code": "////{{domain}}",
+      "desc": "多余斜杠在部分解析器中会被折叠成协议相对地址，直达外部域。",
+      "tags": [
+        "redirect",
+        "slash"
+      ],
+      "vars": [
+        "domain"
+      ],
+      "risk": "attack",
+      "source": "公开资料"
+    },
+    {
+      "id": "redirect-three-slash",
+      "title": "三斜杠绝对地址",
+      "category": "协议与语法",
+      "code": "https:///{{domain}}",
+      "desc": "三斜杠会被浏览器修正为 https://{{domain}}，绕过只校验协议前缀的逻辑。",
+      "tags": [
+        "redirect",
+        "slash"
+      ],
+      "vars": [
+        "domain"
+      ],
+      "risk": "attack",
+      "source": "公开资料"
+    },
+    {
+      "id": "redirect-fragment-at",
+      "title": "Fragment 内藏地址",
+      "category": "绕过技巧",
+      "code": "https://{{domain}}#@trusted.example.com",
+      "desc": "利用 # 之后内容不发送到服务端的特性，让前端跳转逻辑读取到 # 后的地址。",
+      "tags": [
+        "redirect",
+        "fragment"
+      ],
+      "vars": [
+        "domain"
+      ],
+      "risk": "attack",
+      "source": "公开资料"
+    },
+    {
+      "id": "redirect-host-confusion",
+      "title": "端口与 @ 主机混淆",
+      "category": "绕过技巧",
+      "code": "https://{{domain}}:443@trusted.example.com/",
+      "desc": "用 @ 与端口制造主机混淆，校验方与浏览器解析不一致时会跳出白名单。",
+      "tags": [
+        "redirect",
+        "bypass"
+      ],
+      "vars": [
+        "domain"
+      ],
+      "risk": "attack",
+      "source": "公开资料"
+    },
+    {
+      "id": "redirect-idn-dot",
+      "title": "Unicode 点号替代",
+      "category": "绕过技巧",
+      "code": "https://trusted.example.com%E3%80%82{{domain}}",
+      "desc": "用全角句号等 Unicode 点号替代 . 欺骗基于字符串的白名单，落地后由浏览器规范化。",
+      "tags": [
+        "redirect",
+        "unicode",
+        "bypass"
+      ],
+      "vars": [
+        "domain"
+      ],
+      "risk": "attack",
+      "source": "公开资料"
+    },
+    {
+      "id": "redirect-null-byte",
+      "title": "NUL 截断后缀校验",
+      "category": "绕过技巧",
+      "code": "https://trusted.example.com%00.{{domain}}",
+      "desc": "NUL 截断在部分旧解析器中会截掉后缀校验，使白名单判断与跳转目标不一致。",
+      "tags": [
+        "redirect",
+        "null"
+      ],
+      "vars": [
+        "domain"
+      ],
+      "risk": "attack",
+      "source": "公开资料"
+    },
+    {
+      "id": "redirect-encoded-backslash",
+      "title": "编码反斜杠",
+      "category": "绕过技巧",
+      "code": "/%5c%5c{{domain}}",
+      "desc": "编码后的反斜杠在部分浏览器等价于斜杠，可绕过只检查 // 的规则。",
+      "tags": [
+        "redirect",
+        "encode"
+      ],
+      "vars": [
+        "domain"
+      ],
+      "risk": "attack",
+      "source": "公开资料"
+    },
+    {
+      "id": "redirect-detect-location",
+      "title": "Location 回显检测",
+      "category": "检测思路",
+      "code": "提交外部域名观察 302 的 Location 是否原样回显、是否被拼接前缀、是否校验 Referer",
+      "desc": "从响应头判断跳转参数的处理方式，再决定是直接跳转还是需要绕过校验。",
+      "tags": [
+        "redirect",
+        "detect"
+      ],
+      "vars": [],
+      "risk": "safe",
+      "source": "公开资料"
     }
   ]
 }

@@ -124,6 +124,120 @@
       "vars": [],
       "risk": "low",
       "source": "OWASP CRLF Injection"
+    },
+    {
+      "id": "crlf-lf-only",
+      "title": "仅 LF 换行注入",
+      "category": "基础注入",
+      "code": "%0aSet-Cookie:crlf=lf",
+      "desc": "部分服务只过滤 CR，单独 LF 仍可注入新头部，适合绕过粗糙的字符过滤。",
+      "tags": [
+        "crlf",
+        "lf"
+      ],
+      "vars": [],
+      "risk": "attack",
+      "source": "公开资料"
+    },
+    {
+      "id": "crlf-body-inject",
+      "title": "结束头部写入响应体",
+      "category": "基础注入",
+      "code": "%0d%0a%0d%0a<div>injected</div>",
+      "desc": "连续两个换行结束头部，剩余内容进入响应体，可观察是否被原样回显。",
+      "tags": [
+        "crlf",
+        "body"
+      ],
+      "vars": [],
+      "risk": "attack",
+      "source": "公开资料"
+    },
+    {
+      "id": "crlf-filename",
+      "title": "Content-Disposition 文件名注入",
+      "category": "组合利用",
+      "code": "filename=\"a%0d%0aContent-Type:%20text/html\"",
+      "desc": "filename 未过滤换行时可注入额外头部，常见于导出、下载接口。",
+      "tags": [
+        "crlf",
+        "download"
+      ],
+      "vars": [],
+      "risk": "attack",
+      "source": "公开资料"
+    },
+    {
+      "id": "crlf-json-unicode",
+      "title": "JSON Unicode 换行",
+      "category": "编码绕过",
+      "code": "\\u000d\\u000a",
+      "desc": "JSON 接口可用 Unicode 转义表示 CRLF，服务端解码后再拼接头部即可还原换行。",
+      "tags": [
+        "crlf",
+        "json",
+        "encode"
+      ],
+      "vars": [],
+      "risk": "attack",
+      "source": "公开资料"
+    },
+    {
+      "id": "crlf-overlong-utf8",
+      "title": "过长 UTF-8 编码换行",
+      "category": "编码绕过",
+      "code": "%c0%8d%c0%8a",
+      "desc": "过长的 UTF-8 编码在部分解析器中会还原为 CR/LF，用于绕过字符级过滤。",
+      "tags": [
+        "crlf",
+        "utf8",
+        "encode"
+      ],
+      "vars": [],
+      "risk": "attack",
+      "source": "公开资料"
+    },
+    {
+      "id": "crlf-obsolete-fold",
+      "title": "过时折行头部",
+      "category": "基础注入",
+      "code": "%0d%0a%20X-Folded:%20true",
+      "desc": "利用过时的头部折行（obs-fold）把值续行，检测服务是否接受折行头部。",
+      "tags": [
+        "crlf",
+        "header"
+      ],
+      "vars": [],
+      "risk": "attack",
+      "source": "公开资料"
+    },
+    {
+      "id": "crlf-transfer-encoding",
+      "title": "注入分块传输头",
+      "category": "组合利用",
+      "code": "%0d%0aTransfer-Encoding:%20chunked",
+      "desc": "注入分块传输头，可能引发请求走私或前后端解析差异，需结合代理链路验证。",
+      "tags": [
+        "crlf",
+        "smuggling"
+      ],
+      "vars": [],
+      "risk": "attack",
+      "source": "公开资料"
+    },
+    {
+      "id": "crlf-detect-newline",
+      "title": "换行形态对比检测",
+      "category": "检测思路",
+      "code": "分别提交 %0d%0a、%0a、%0d 三种换行，比较响应头是否新增字段",
+      "desc": "先确认服务接受哪种换行形态，再决定后续注入方式，减少无效尝试。",
+      "tags": [
+        "crlf",
+        "detect"
+      ],
+      "vars": [],
+      "risk": "safe",
+      "source": "公开资料"
     }
   ]
 }

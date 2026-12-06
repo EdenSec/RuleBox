@@ -157,6 +157,166 @@
       "vars": [],
       "risk": "attack",
       "source": "OWASP WSTG"
+    },
+    {
+      "id": "sensitive-git-index",
+      "title": "Git 索引文件",
+      "category": "版本控制",
+      "code": "/.git/index",
+      "desc": "index 记录暂存区文件列表与哈希，配合工具可还原目录结构甚至源码。",
+      "tags": [
+        "sensitive",
+        "git"
+      ],
+      "vars": [],
+      "risk": "attack",
+      "source": "公开资料"
+    },
+    {
+      "id": "sensitive-git-reflog",
+      "title": "Git 操作日志",
+      "category": "版本控制",
+      "code": "/.git/logs/HEAD",
+      "desc": "reflog 记录提交与分支操作历史，常用于找回被删除分支中的敏感提交。",
+      "tags": [
+        "sensitive",
+        "git"
+      ],
+      "vars": [],
+      "risk": "attack",
+      "source": "公开资料"
+    },
+    {
+      "id": "sensitive-hg-hgrc",
+      "title": "Mercurial 配置",
+      "category": "版本控制",
+      "code": "/.hg/hgrc",
+      "desc": "Mercurial 仓库配置，可能包含仓库路径、用户名与推送地址等内部信息。",
+      "tags": [
+        "sensitive",
+        "mercurial"
+      ],
+      "vars": [],
+      "risk": "attack",
+      "source": "公开资料"
+    },
+    {
+      "id": "sensitive-aws-credentials",
+      "title": "AWS 凭证文件",
+      "category": "环境与密钥",
+      "code": "/.aws/credentials",
+      "desc": "云主机上可能残留 AWS 访问密钥，拿到后立即做权限与影响范围确认。",
+      "tags": [
+        "sensitive",
+        "cloud",
+        "aws"
+      ],
+      "vars": [],
+      "risk": "attack",
+      "source": "公开资料"
+    },
+    {
+      "id": "sensitive-ssh-id-rsa",
+      "title": "SSH 私钥",
+      "category": "环境与密钥",
+      "code": "/.ssh/id_rsa",
+      "desc": "家目录下的私钥若可读，可直接用于横向登录，属高价值目标。",
+      "tags": [
+        "sensitive",
+        "ssh",
+        "key"
+      ],
+      "vars": [],
+      "risk": "attack",
+      "source": "公开资料"
+    },
+    {
+      "id": "sensitive-tomcat-users",
+      "title": "Tomcat 用户配置",
+      "category": "源码与配置",
+      "code": "/conf/tomcat-users.xml",
+      "desc": "可能暴露管理员账号与角色，配合 manager 应用可进一步部署 war 包。",
+      "tags": [
+        "sensitive",
+        "tomcat"
+      ],
+      "vars": [],
+      "risk": "attack",
+      "source": "公开资料"
+    },
+    {
+      "id": "sensitive-actuator-heapdump",
+      "title": "Spring 堆转储",
+      "category": "源码与配置",
+      "code": "/actuator/heapdump",
+      "desc": "下载堆转储后用工具从内存中提取数据库密码、密钥与令牌，风险极高。",
+      "tags": [
+        "sensitive",
+        "spring",
+        "heapdump"
+      ],
+      "vars": [],
+      "risk": "attack",
+      "source": "公开资料"
+    },
+    {
+      "id": "sensitive-actuator-mappings",
+      "title": "Spring 路由映射",
+      "category": "源码与配置",
+      "code": "/actuator/mappings",
+      "desc": "列出全部控制器与端点，快速摸清攻击面，常与 env、heapdump 配合使用。",
+      "tags": [
+        "sensitive",
+        "spring",
+        "mappings"
+      ],
+      "vars": [],
+      "risk": "attack",
+      "source": "公开资料"
+    },
+    {
+      "id": "sensitive-composer-lock",
+      "title": "PHP 依赖锁文件",
+      "category": "源码与配置",
+      "code": "/composer.lock",
+      "desc": "暴露依赖及精确版本，可对照公开漏洞库筛选可利用组件。",
+      "tags": [
+        "sensitive",
+        "php",
+        "composer"
+      ],
+      "vars": [],
+      "risk": "attack",
+      "source": "公开资料"
+    },
+    {
+      "id": "sensitive-log-rotate",
+      "title": "轮转日志文件",
+      "category": "备份与日志",
+      "code": "/logs/access.log.1 /logs/access.log.gz",
+      "desc": "轮转日志常被遗漏在备份目录，可能含完整请求、令牌与内部路径。",
+      "tags": [
+        "sensitive",
+        "log"
+      ],
+      "vars": [],
+      "risk": "attack",
+      "source": "公开资料"
+    },
+    {
+      "id": "sensitive-consul-kv",
+      "title": "Consul KV 接口",
+      "category": "云与容器",
+      "code": "/v1/kv/?keys",
+      "desc": "未授权 Consul 可列出全部键值，配置中常含服务地址、凭证与开关。",
+      "tags": [
+        "sensitive",
+        "cloud",
+        "consul"
+      ],
+      "vars": [],
+      "risk": "attack",
+      "source": "公开资料"
     }
   ]
 }
