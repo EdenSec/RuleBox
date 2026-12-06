@@ -151,6 +151,13 @@ pre {
   box-shadow: 0 0 0 2px var(--rb-accent-weak);
 }
 
+/* 必填校验未通过：只标红边框，不改背景，保持深色界面统一 */
+.rb-input.is-invalid,
+.rb-input.is-invalid:focus {
+  border-color: var(--rb-danger);
+  box-shadow: 0 0 0 2px var(--rb-danger-weak);
+}
+
 .rb-input::placeholder,
 .rb-textarea::placeholder {
   color: var(--rb-fg-subtle);

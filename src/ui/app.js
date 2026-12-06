@@ -45,6 +45,7 @@ import {
 } from '../core/search-providers.js';
 import { icon } from './icons.js';
 import { openItemDialog } from './item-dialog.js';
+import { openCsrfGeneratorDialog } from './csrf-dialog.js';
 import { applyTheme, nextTheme, themeMeta } from './theme.js';
 import {
   itemCard,
@@ -1053,7 +1054,9 @@ function buildCard(item) {
     // 自定义条目支持在面板内直接编辑 / 删除；内置条目只提供“隐藏”，不改数据
     onEdit: item.custom ? handleEditItem : null,
     onDelete: item.custom ? handleDeleteItem : null,
-    onHide: item.custom ? null : handleHideItem
+    onHide: item.custom ? null : handleHideItem,
+    // CSRF 组条目多一个「从请求包生成」入口：粘贴抓包原文即可得到完整 PoC
+    onCsrfGen: item.kind === 'payload' && /csrf/i.test(item.group || '') ? handleCsrfGen : null
   });
 }
 
@@ -1235,6 +1238,11 @@ async function handleDownload(item) {
   });
   if (!ok) return;
   await rememberRecent(item);
+}
+
+/** 打开 CSRF 生成弹窗；与卡片里的模板内容无关，单独一条抓包请求即可生成 */
+function handleCsrfGen() {
+  openCsrfGeneratorDialog();
 }
 
 async function handleToggleFavorite(item) {

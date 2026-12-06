@@ -185,7 +185,8 @@ export function itemCard(item, options = {}) {
     onToggleFavorite,
     onEdit,
     onDelete,
-    onHide
+    onHide,
+    onCsrfGen
   } = options;
 
   const meta = el('div', { className: 'rb-card-meta' });
@@ -217,6 +218,16 @@ export function itemCard(item, options = {}) {
         'aria-label': `存为文件：${item.file}`
       }
     }, [icon('download')])
+    : null;
+
+  // CSRF 条目额外提供「从请求包生成」入口：粘贴抓包原文即可得到完整 PoC，
+  // 不必逐个手填 action / 字段名 / 字段值
+  const csrfButton = onCsrfGen
+    ? el('button', {
+      className: 'rb-btn rb-btn--ghost rb-btn--icon',
+      dataset: { action: 'csrf' },
+      attrs: { type: 'button', title: '从请求包生成 CSRF PoC', 'aria-label': '从请求包生成 CSRF PoC' }
+    }, [icon('shield')])
     : null;
 
   // 内置条目只提供“隐藏”（不删数据，可在设置页恢复）；自定义条目走编辑 / 删除
@@ -259,6 +270,7 @@ export function itemCard(item, options = {}) {
       hideButton,
       editButton,
       deleteButton,
+      csrfButton,
       downloadButton,
       onCopy
         ? copyButton(async () => onCopy(item), { label: '复制', showLabel: true })
@@ -278,6 +290,10 @@ export function itemCard(item, options = {}) {
   downloadButton?.addEventListener('click', (event) => {
     event.stopPropagation();
     void onDownload(item);
+  });
+  csrfButton?.addEventListener('click', (event) => {
+    event.stopPropagation();
+    onCsrfGen(item);
   });
   hideButton?.addEventListener('click', (event) => {
     event.stopPropagation();
@@ -416,6 +432,11 @@ export function openVariableDialog({ vars = [], values = {}, title = '填写变�
       form.addEventListener('input', refreshPreview);
     }
 
+    // 开始输入就清除标红，避免用户已经填好还一直提示未填写
+    for (const input of inputs.values()) {
+      input.addEventListener('input', () => input.classList.remove('is-invalid'));
+    }
+
     let releaseFocus = () => {};
 
     const close = (result) => {
@@ -447,7 +468,20 @@ export function openVariableDialog({ vars = [], values = {}, title = '填写变�
     form.addEventListener('submit', (event) => {
       event.preventDefault();
       const result = {};
-      for (const [name, input] of inputs) result[name] = input.value.trim();
+      const empty = [];
+      for (const [name, input] of inputs) {
+        const value = input.value.trim();
+        result[name] = value;
+        input.classList.toggle('is-invalid', !value);
+        if (!value) empty.push(input);
+      }
+      // 缺变量时留在弹窗内标红并聚焦，不能先关闭再提示：
+      // 关闭后 Promise 已返回 null，用户填过的其他字段会全部丢失
+      if (empty.length) {
+        empty[0].focus();
+        empty[0].select();
+        return;
+      }
       close(result);
     });
     // 按钮必须放在 form 内部（或通过 form 属性关联），否则 type=submit 无法提交

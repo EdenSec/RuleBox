@@ -229,6 +229,47 @@
   color: var(--rb-fg-subtle);
 }
 
+/* CSRF 生成预览需要放下整段 HTML，比变量预览高一些 */
+.rb-dialog-preview-code--tall {
+  max-height: 220px;
+}
+
+/* CSRF 生成弹窗：状态行与警告列表 */
+.rb-csrf-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.rb-csrf-status .rb-field-row--inline {
+  padding: 0;
+  border-bottom: none;
+  gap: 8px;
+}
+
+.rb-csrf-warnings {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.rb-csrf-warnings li {
+  display: flex;
+  gap: 6px;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--rb-warn);
+}
+
+.rb-csrf-warnings .rb-icon {
+  flex: 0 0 auto;
+  margin-top: 1px;
+}
+
 .rb-field-row {
   display: flex;
   align-items: center;
