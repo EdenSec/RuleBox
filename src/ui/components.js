@@ -13,6 +13,13 @@ export function itemKey(item) {
   return `${item.kind}:${item.id}`;
 }
 
+// 卡片预览的截断长度；超过这个长度的条目（多为长 Payload / 脚本）提供“展开全文”
+const PREVIEW_LIMIT = 400;
+
+// 已展开的条目键。只存在内存里：筛选、搜索、切标签重建卡片后仍保持展开，
+// 但不写入 storage，避免把一次性的查看状态变成持久配置。
+const expandedCards = new Set();
+
 // 风险等级值域（与内置数据、设置页自定义表单三方共用的唯一值域，新增值需同步三处并更新 docs/DEVELOPMENT.md）
 const RISK_LABELS = {
   recon: { text: '信息搜集', variant: 'info' },
@@ -308,16 +315,36 @@ export function itemCard(item, options = {}) {
     void onDelete(item);
   });
 
-  const preview = el('pre', { className: 'rb-card-pre' }, [renderCode(truncate(item.code, 400))]);
+  const key = itemKey(item);
+  const isLong = String(item.code || '').length > PREVIEW_LIMIT;
+  const expanded = isLong && expandedCards.has(key);
+  const preview = el('pre', { className: 'rb-card-pre' }, [
+    renderCode(expanded ? item.code : truncate(item.code, PREVIEW_LIMIT))
+  ]);
   preview.title = item.code || '';
 
+  // 长条目以前只能看到前 400 字符，完整内容只能靠悬停提示或复制到别处，
+  // 核对一段 Payload 是否完整很别扭；这里给一个就地展开/收起的出口。
+  const expandButton = isLong
+    ? el('button', {
+      className: 'rb-btn rb-btn--ghost rb-btn--sm rb-card-expand',
+      text: expanded ? '收起' : '展开全文',
+      attrs: {
+        type: 'button',
+        'aria-expanded': String(expanded),
+        'aria-label': expanded ? '收起完整代码' : '展开完整代码'
+      }
+    })
+    : null;
+
   const card = el('article', {
-    className: 'rb-card',
-    dataset: { key: itemKey(item) }
+    className: `rb-card${expanded ? ' is-expanded' : ''}`,
+    dataset: { key }
   }, [
     head,
     meta,
     preview,
+    expandButton,
     showDesc && item.desc ? el('p', { className: 'rb-card-desc', text: item.desc }) : null,
     item.tags?.length
       ? el('div', { className: 'rb-card-tags' }, item.tags.slice(0, 8).map((tag) =>
@@ -326,6 +353,18 @@ export function itemCard(item, options = {}) {
       : null,
     item.source ? el('p', { className: 'rb-card-source', text: `来源：${item.source}` }) : null
   ]);
+
+  expandButton?.addEventListener('click', (event) => {
+    event.stopPropagation();
+    const next = !expandedCards.has(key);
+    if (next) expandedCards.add(key);
+    else expandedCards.delete(key);
+    card.classList.toggle('is-expanded', next);
+    preview.replaceChildren(renderCode(next ? item.code : truncate(item.code, PREVIEW_LIMIT)));
+    expandButton.textContent = next ? '收起' : '展开全文';
+    expandButton.setAttribute('aria-expanded', String(next));
+    expandButton.setAttribute('aria-label', next ? '收起完整代码' : '展开完整代码');
+  });
 
   return card;
 }

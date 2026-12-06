@@ -499,7 +499,7 @@ function bindSearch() {
   const kbd = $('.rb-search .rb-kbd');
   if (kbd) kbd.textContent = SHORTCUT.searchKbd;
 
-  const run = debounce((value) => {
+  const applySearch = (value) => {
     // 只在“从无搜索词变为有搜索词”时重置分类：
     // 用户已经选好平台/类型后再继续输入，不应被逐字清空
     const enteringSearch = !state.query.trim() && Boolean(value.trim());
@@ -513,7 +513,8 @@ function bindSearch() {
     resetContentScroll();
     renderAll();
     persistUiState();
-  }, 160);
+  };
+  const run = debounce(applySearch, 160);
 
   input.addEventListener('input', (event) => {
     // 清空按钮即时显隐：等 160ms 防抖再显示的话，
@@ -524,10 +525,19 @@ function bindSearch() {
   input.addEventListener('keydown', (event) => {
     // 中文输入法组词时按 Esc 是“取消这次输入”，此时不应把整个搜索框清空
     if (event.isComposing) return;
+    if (event.key === 'Enter') {
+      // 边输边搜有 160ms 防抖，回车应当立刻出结果，不再让用户等一拍
+      event.preventDefault();
+      run.cancel();
+      applySearch(input.value);
+      return;
+    }
     if (event.key === 'Escape') {
       input.value = '';
       clear.hidden = true;
-      run('');
+      // 必须先取消待执行防抖，否则刚清空又会被旧关键词覆盖回 state
+      run.cancel();
+      applySearch('');
       input.blur();
     }
   });
@@ -536,7 +546,8 @@ function bindSearch() {
   clear.addEventListener('click', () => {
     input.value = '';
     clear.hidden = true;
-    run('');
+    run.cancel();
+    applySearch('');
     input.focus();
   });
 }
@@ -1194,23 +1205,90 @@ function appendLoadMore(holder, remaining, onMore) {
   holder.appendChild(more);
 }
 
+/** 空状态里的多个出口横向排列；只有一个按钮时直接返回该按钮 */
+function emptyActions(...buttons) {
+  const list = buttons.filter(Boolean);
+  if (!list.length) return null;
+  if (list.length === 1) return list[0];
+  return el('div', { className: 'rb-empty-actions' }, list);
+}
+
+/**
+ * 另一类条目在当前搜索词下的命中数。
+ * 搜索栏是语法库与 Payload 共用的，但结果按标签页分开；
+ * 在语法库搜 “xss” 却只提示“没有入口”，用户很难想到要去 Payload 标签再看一眼。
+ */
+function otherKindHits(kind) {
+  const query = state.query.trim();
+  if (!query || !state.data) return 0;
+  const pool = applyFavorites(kind === 'snippet' ? state.data.payloads : state.data.snippets);
+  return searchItems(pool, query, { platformMap: state.data.platformMap }).length;
+}
+
+/**
+ * 跳到另一类条目查看同一关键词。
+ * 目标标签可能还挂着上一轮的窄筛选（例如 Payload 停在某个类型），
+ * 必须一并放宽，否则提示的命中数到了那边仍然是 0 条。
+ */
+function openOtherKind(kind, count) {
+  const target = kind === 'snippet' ? 'payloads' : 'snippets';
+  state.limit = 60;
+  if (target === 'payloads') {
+    state.payloadGroup = 'all';
+    state.payloadCategory = 'all';
+  } else {
+    state.platform = 'all';
+    state.snippetCategory = 'all';
+  }
+  switchTab(target);
+  renderAll();
+  resetContentScroll();
+  persistUiState();
+  // 触发跳转的按钮随空状态一起被销毁，焦点会掉到 body；
+  // 交给目标列表第一张卡片的复制按钮，键盘用户能直接继续操作
+  const holder = $(target === 'payloads' ? '#payload-list' : '#snippet-list');
+  const firstAction = holder?.querySelector('.rb-card .rb-btn--primary');
+  firstAction?.focus({ preventScroll: true });
+  toast(`已切到${target === 'payloads' ? ' Payload' : '语法库'}，共 ${count} 条匹配`, 'info', 1800);
+}
+
+/** 生成“去另一类条目看看”的按钮，文案带上真实命中数 */
+function viewOtherKindButton(kind, count, ghost = false) {
+  const label = kind === 'snippet' ? 'Payload' : '语法库';
+  const button = el('button', {
+    className: `rb-btn ${ghost ? 'rb-btn--ghost' : 'rb-btn--primary'} rb-btn--sm`,
+    text: `在 ${label} 中查看 ${count} 条`,
+    attrs: { type: 'button' }
+  });
+  button.addEventListener('click', () => openOtherKind(kind, count));
+  return button;
+}
+
 function emptyResult(kind) {
   const query = state.query.trim();
 
   if (state.favoritesOnly) {
     if (!state.favorites.size) {
+      const browse = el('button', {
+        className: 'rb-btn rb-btn--primary rb-btn--sm',
+        text: '浏览全部条目',
+        attrs: { type: 'button' }
+      });
+      browse.addEventListener('click', () => setFavoritesOnly(false));
       return emptyState({
         iconName: 'star',
         title: '还没有收藏',
-        desc: '点击条目右上角的星标即可收藏，常用语法会在所有设备本地保留。'
+        desc: '点击条目右上角的星标即可收藏，常用语法会在所有设备本地保留。',
+        action: browse
       });
     }
 
     // 收藏 + 搜索叠加时，列表为空说明“收藏里没有关键词”，
     // 只提示切换筛选等于让用户逐个平台猜，必须给一个明确的放宽动作
     if (query) {
+      const otherCount = otherKindHits(kind);
       const widen = el('button', {
-        className: 'rb-btn rb-btn--primary rb-btn--sm',
+        className: `rb-btn rb-btn--sm ${otherCount ? 'rb-btn--ghost' : 'rb-btn--primary'}`,
         text: '在全部条目中搜索',
         attrs: { type: 'button' }
       });
@@ -1219,14 +1297,24 @@ function emptyResult(kind) {
         iconName: 'star',
         title: '收藏中没有匹配',
         desc: `“${query}”在收藏范围内没有命中，可放开到全部条目再试。`,
-        action: widen
+        action: emptyActions(
+          otherCount ? viewOtherKindButton(kind, otherCount) : null,
+          widen
+        )
       });
     }
 
+    const showAll = el('button', {
+      className: 'rb-btn rb-btn--primary rb-btn--sm',
+      text: '关闭“只看收藏”',
+      attrs: { type: 'button' }
+    });
+    showAll.addEventListener('click', () => setFavoritesOnly(false));
     return emptyState({
       iconName: 'star',
       title: '当前筛选下没有收藏',
-      desc: '收藏的条目可能在其他平台或分类，试试切换筛选条件，或关闭“只看收藏”。'
+      desc: '收藏的条目可能在其他平台或分类，试试切换筛选条件，或关闭“只看收藏”。',
+      action: showAll
     });
   }
 
@@ -1261,16 +1349,20 @@ function emptyResult(kind) {
         }
         resetContentScroll();
       });
+      const otherCount = otherKindHits(kind);
       return emptyState({
         iconName: 'search',
         title: `「${scopeName}」中没有匹配`,
-        desc: `“${query}”在${scopeName}范围内没有命中，可放宽到全库再试，或换个关键词。`,
-        action: widen
+        desc: otherCount
+          ? `“${query}”在${scopeName}范围内没有命中，另一类条目里还有 ${otherCount} 条匹配。`
+          : `“${query}”在${scopeName}范围内没有命中，可放宽到全库再试，或换个关键词。`,
+        action: emptyActions(widen, otherCount ? viewOtherKindButton(kind, otherCount, true) : null)
       });
     }
 
+    const otherCount = otherKindHits(kind);
     const action = el('button', {
-      className: 'rb-btn rb-btn--primary rb-btn--sm',
+      className: `rb-btn rb-btn--sm ${otherCount ? 'rb-btn--ghost' : 'rb-btn--primary'}`,
       text: '用 AI 生成',
       attrs: { type: 'button' }
     });
@@ -1284,8 +1376,10 @@ function emptyResult(kind) {
     return emptyState({
       iconName: 'search',
       title: '没有匹配的条目',
-      desc: `换个关键词试试，或使用 AI 助手生成“${query}”对应的语法。`,
-      action
+      desc: otherCount
+        ? `当前标签没有命中，另一类条目里还有 ${otherCount} 条，可直接过去查看。`
+        : `换个关键词试试，或使用 AI 助手生成“${query}”对应的语法。`,
+      action: emptyActions(otherCount ? viewOtherKindButton(kind, otherCount) : null, action)
     });
   }
 

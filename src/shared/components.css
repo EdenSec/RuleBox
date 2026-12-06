@@ -46,6 +46,19 @@
   margin-top: 6px;
 }
 
+/* 空状态需要同时给出“放宽范围”和“去另一类条目”两个出口时横排显示 */
+.rb-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.rb-empty-actions .rb-btn {
+  margin-top: 0;
+}
+
 /* 轻提示 */
 .rb-toast-holder {
   position: fixed;

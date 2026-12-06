@@ -60,13 +60,20 @@ export function el(tag, options = {}, children = []) {
 /** 防抖 */
 export function debounce(fn, delay = 200) {
   let timer = null;
-  return function debounced(...args) {
+  const debounced = function debounced(...args) {
     if (timer) clearTimeout(timer);
     timer = setTimeout(() => {
       timer = null;
       fn.apply(this, args);
     }, delay);
   };
+  // 回车立即搜索、清空搜索时需要取消尚未触发的旧值，
+  // 否则防抖定时器会在清空后又把旧关键词写回 state
+  debounced.cancel = () => {
+    if (timer) clearTimeout(timer);
+    timer = null;
+  };
+  return debounced;
 }
 
 /** 生成短 ID */

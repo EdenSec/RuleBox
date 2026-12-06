@@ -480,6 +480,17 @@ body.is-fluid {
   color: var(--rb-fg-subtle);
 }
 
+/* 展开后的代码预览不再限制高度，由内容自然撑开 */
+.rb-card.is-expanded .rb-card-pre {
+  max-height: none;
+}
+
+.rb-card-expand {
+  margin-top: 6px;
+  padding: 2px 8px;
+  font-size: 11px;
+}
+
 .rb-load-more {
   width: 100%;
   border-style: dashed;
