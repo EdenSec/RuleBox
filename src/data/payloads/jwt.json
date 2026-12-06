@@ -30,10 +30,10 @@
       "id": "jwt-rs256-to-hs256",
       "title": "RS256 转 HS256 混淆",
       "category": "算法混淆",
-      "code": "使用公钥作为 HMAC 密钥重新签名：python3 jwt_tool.py <token> -X k -pk public.pem",
+      "code": "python3 jwt_tool.py {{token}} -X k -pk public.pem",
       "desc": "服务端按 header 的 alg 选择校验算法、且 HS256 与 RS256 共用同一密钥材料时，可把 alg 改成 HS256 并用公开的 RSA 公钥作为 HMAC 密钥重新签名。",
       "tags": ["jwt", "algorithm-confusion", "rs256"],
-      "vars": [],
+      "vars": ["token"],
       "risk": "attack",
       "source": "OWASP JWT Cheat Sheet"
     },
@@ -74,10 +74,10 @@
       "id": "jwt-jwk-header",
       "title": "jwk / x5c 头部注入",
       "category": "头部注入",
-      "code": "{\"alg\":\"RS256\",\"jwk\":{\"kty\":\"RSA\",\"n\":\"<自有公钥模数>\",\"e\":\"AQAB\",\"kid\":\"self-key\"}}",
+      "code": "{\"alg\":\"RS256\",\"jwk\":{\"kty\":\"RSA\",\"n\":\"{{modulus}}\",\"e\":\"AQAB\",\"kid\":\"self-key\"}}",
       "desc": "服务端若直接信任 header 里的 jwk 并用它验签，可用自己的私钥签名伪造 token；x5c 链同理，注意部分实现只按 kid 取密钥。",
       "tags": ["jwt", "jwk", "x5c", "bypass"],
-      "vars": [],
+      "vars": ["modulus"],
       "risk": "attack",
       "source": "OWASP JWT Cheat Sheet"
     },
@@ -96,10 +96,10 @@
       "id": "jwt-johntheripper",
       "title": "John 爆破 JWT",
       "category": "密钥爆破",
-      "code": "python3 jwt2john.py <token> > jwt.hash\njohn --format=HMAC-SHA256 jwt.hash",
+      "code": "python3 jwt2john.py {{token}} > jwt.hash\njohn --format=HMAC-SHA256 jwt.hash",
       "desc": "John 不能直接读取原始 JWT，需先用 jwt2john 转成哈希格式再跑字典，可与 hashcat 互为备份。",
       "tags": ["jwt", "bruteforce", "john"],
-      "vars": [],
+      "vars": ["token"],
       "risk": "attack",
       "source": "John the Ripper 官方文档"
     },
@@ -107,10 +107,10 @@
       "id": "jwt-decode",
       "title": "本地解码查看",
       "category": "命令与工具",
-      "code": "python3 -c \"import jwt,sys;print(jwt.decode(sys.argv[1],options={'verify_signature':False}))\" <token>",
+      "code": "python3 -c \"import jwt,sys;print(jwt.decode(sys.argv[1],options={'verify_signature':False}))\" {{token}}",
       "desc": "不校验签名直接解码，查看 header 与 payload 结构。",
       "tags": ["jwt", "decode", "python"],
-      "vars": [],
+      "vars": ["token"],
       "risk": "low",
       "source": "PyJWT 官方文档"
     },
@@ -118,10 +118,10 @@
       "id": "jwt-tool",
       "title": "jwt_tool 常用命令",
       "category": "命令与工具",
-      "code": "python3 jwt_tool.py <token> -M at",
+      "code": "python3 jwt_tool.py {{token}} -M at",
       "desc": "自动跑一遍常见 JWT 攻击向量，适合快速排查。",
       "tags": ["jwt", "tool", "automation"],
-      "vars": [],
+      "vars": ["token"],
       "risk": "attack",
       "source": "jwt_tool 官方仓库"
     },
@@ -209,6 +209,21 @@
       "vars": [],
       "risk": "low",
       "source": "OWASP WSTG"
+    },
+    {
+      "id": "jwt-kid-command-injection",
+      "title": "kid 命令注入",
+      "category": "头部注入",
+      "code": "{\"alg\":\"HS256\",\"kid\":\"key1|id\"}",
+      "desc": "服务端若把 kid 直接拼进 shell 命令或文件读取语句，可通过管道或路径符注入命令；需结合具体实现验证。",
+      "tags": [
+        "jwt",
+        "kid",
+        "rce"
+      ],
+      "vars": [],
+      "risk": "danger",
+      "source": "公开资料"
     }
   ]
 }

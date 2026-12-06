@@ -162,7 +162,7 @@
       "title": "Fragment 内藏地址",
       "category": "绕过技巧",
       "code": "https://{{domain}}#@trusted.example.com",
-      "desc": "利用 # 之后内容不发送到服务端的特性，让前端跳转逻辑读取到 # 后的地址。",
+      "desc": "URL 中 # 之后的内容不会发送到服务端，但客户端跳转逻辑可能读取；若白名单校验时读到 # 后的可信域名并通过，浏览器最终仍跳转到 {{domain}}。",
       "tags": [
         "redirect",
         "fragment"
@@ -175,10 +175,10 @@
     },
     {
       "id": "redirect-host-confusion",
-      "title": "端口与 @ 主机混淆",
+      "title": "userinfo 与真实主机混淆",
       "category": "绕过技巧",
-      "code": "https://{{domain}}:443@trusted.example.com/",
-      "desc": "用 @ 与端口制造主机混淆，校验方与浏览器解析不一致时会跳出白名单。",
+      "code": "https://trusted.example.com:443@{{domain}}/",
+      "desc": "把可信域名放在 userinfo、真实主机放在 @ 之后，白名单若只校验字符串前缀会误判为可信，而浏览器实际访问 {{domain}}。",
       "tags": [
         "redirect",
         "bypass"
@@ -250,6 +250,23 @@
       ],
       "vars": [],
       "risk": "safe",
+      "source": "公开资料"
+    },
+    {
+      "id": "redirect-encoded-slash",
+      "title": "编码双斜杠协议相对",
+      "category": "绕过技巧",
+      "code": "%2F%2F{{domain}}",
+      "desc": "把 // 编码成 %2F%2F，绕过只匹配明文 // 的白名单；服务端解码后再拼接跳转地址时可能生效。",
+      "tags": [
+        "redirect",
+        "encode",
+        "bypass"
+      ],
+      "vars": [
+        "domain"
+      ],
+      "risk": "attack",
       "source": "公开资料"
     }
   ]

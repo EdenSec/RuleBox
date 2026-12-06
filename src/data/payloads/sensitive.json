@@ -127,10 +127,10 @@
     },
     {
       "id": "sensitive-kubernetes",
-      "title": "K8s 配置与令牌",
+      "title": "K8s 服务账号令牌（容器内路径）",
       "category": "云与容器",
       "code": "/var/run/secrets/kubernetes.io/serviceaccount/token",
-      "desc": "容器内常见挂载路径，拿到令牌可进一步访问 API Server。",
+      "desc": "容器内挂载路径，需要通过 LFI、任意文件读取或容器内访问获取；直接作为 Web 路径请求无效。拿到令牌可进一步访问 API Server。",
       "tags": ["sensitive", "kubernetes", "cloud"],
       "vars": [],
       "risk": "attack",
@@ -138,10 +138,10 @@
     },
     {
       "id": "sensitive-docker-sock",
-      "title": "Docker Socket",
+      "title": "Docker Socket（容器内路径）",
       "category": "云与容器",
       "code": "/var/run/docker.sock",
-      "desc": "可读写该套接字等同于宿主机 root 权限，属于高危配置。",
+      "desc": "可读写该套接字等同于宿主机 root；该路径是容器内文件，需通过 LFI/文件读取或已进入容器才能访问，直接请求 Web 路径无效。",
       "tags": ["sensitive", "docker", "privilege"],
       "vars": [],
       "risk": "danger",
@@ -256,7 +256,7 @@
         "heapdump"
       ],
       "vars": [],
-      "risk": "attack",
+      "risk": "danger",
       "source": "公开资料"
     },
     {
@@ -313,6 +313,36 @@
         "sensitive",
         "cloud",
         "consul"
+      ],
+      "vars": [],
+      "risk": "attack",
+      "source": "公开资料"
+    },
+    {
+      "id": "sensitive-webinf",
+      "title": "Java WEB-INF 配置",
+      "category": "源码与配置",
+      "code": "/WEB-INF/web.xml",
+      "desc": "Tomcat 等容器下 web.xml 可能泄露路由、Servlet 与安全约束；直接访问常被容器保护，需配合路径穿越或配置错误。",
+      "tags": [
+        "sensitive",
+        "java",
+        "webinf"
+      ],
+      "vars": [],
+      "risk": "attack",
+      "source": "公开资料"
+    },
+    {
+      "id": "sensitive-server-status",
+      "title": "Apache server-status",
+      "category": "源码与配置",
+      "code": "/server-status",
+      "desc": "mod_status 未限制访问时会暴露当前请求、客户端 IP 与 URL，用于确认监控页是否对外。",
+      "tags": [
+        "sensitive",
+        "apache",
+        "status"
       ],
       "vars": [],
       "risk": "attack",

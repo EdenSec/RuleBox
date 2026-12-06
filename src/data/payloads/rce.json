@@ -133,7 +133,7 @@
       "desc": "常见 PHP 一句话代码执行写法，仅用于授权测试环境验证。",
       "tags": ["rce", "php", "webshell"],
       "vars": [],
-      "risk": "attack",
+      "risk": "danger",
       "source": "PayloadsAllTheThings"
     },
     {
@@ -144,7 +144,7 @@
       "desc": "eval 可执行任意 PHP 代码，检测时注意是否被禁用函数拦截。",
       "tags": ["rce", "php", "eval"],
       "vars": [],
-      "risk": "attack",
+      "risk": "danger",
       "source": "PayloadsAllTheThings"
     },
     {
@@ -155,7 +155,7 @@
       "desc": "/e 修饰符会把替换结果当作 PHP 代码执行：PHP 5.5 起废弃并产生 E_DEPRECATED，PHP 7.0 起彻底移除，仅在老系统审计时关注。",
       "tags": ["rce", "php", "legacy"],
       "vars": [],
-      "risk": "attack",
+      "risk": "danger",
       "source": "PHP 官方文档 / 历史漏洞"
     },
     {
@@ -166,7 +166,7 @@
       "desc": "Spring Expression Language 注入的典型利用串，用于验证 SpEL 注入。",
       "tags": ["rce", "java", "spel", "spring"],
       "vars": [],
-      "risk": "attack",
+      "risk": "danger",
       "source": "Spring 官方文档 / 公开漏洞分析"
     },
     {
@@ -177,7 +177,7 @@
       "desc": "Struts2 S2 系列漏洞的通用 OGNL 执行链，仅用于授权测试。",
       "tags": ["rce", "java", "struts2", "ognl"],
       "vars": [],
-      "risk": "attack",
+      "risk": "danger",
       "source": "公开漏洞分析 / Struts2 S2-045 等"
     },
     {
@@ -252,7 +252,7 @@
         "php"
       ],
       "vars": [],
-      "risk": "attack",
+      "risk": "danger",
       "source": "PayloadsAllTheThings"
     },
     {
@@ -260,14 +260,14 @@
       "title": "PHP assert 执行代码",
       "category": "PHP 代码执行",
       "code": "assert($_POST['c']);",
-      "desc": "PHP7 之前 assert 可执行任意代码，常作为 eval 的替代写法出现。",
+      "desc": "assert 在 PHP 7.2 起弃用，8.0 起字符串参数不再作为代码执行，仅在更老的 PHP 版本中有效。",
       "tags": [
         "rce",
         "php",
         "assert"
       ],
       "vars": [],
-      "risk": "attack",
+      "risk": "danger",
       "source": "PayloadsAllTheThings"
     },
     {
@@ -284,6 +284,21 @@
       "vars": [],
       "risk": "danger",
       "source": "PayloadsAllTheThings"
+    },
+    {
+      "id": "rce-win-ping",
+      "title": "Windows 延时确认",
+      "category": "盲注带外",
+      "code": "& ping -n 6 127.0.0.1",
+      "desc": "Windows 没有 sleep 命令时，用 ping 的次数制造约 5 秒延时，确认命令是否执行。",
+      "tags": [
+        "rce",
+        "windows",
+        "blind"
+      ],
+      "vars": [],
+      "risk": "attack",
+      "source": "公开资料"
     }
   ]
 }
