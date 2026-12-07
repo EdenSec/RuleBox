@@ -260,8 +260,19 @@ export function createCookieView({ mount }) {
   }
 
   function signatureOf(list) {
+    // 同时比对会话标记与安全属性，避免 Cookie 属性变化时静默刷新漏掉更新
     return list
-      .map((cookie) => [cookie.name, cookie.value, cookie.expirationDate || 0, cookie.path || '', cookie.domain || ''].join('\u0000'))
+      .map((cookie) => [
+        cookie.name,
+        cookie.value,
+        cookie.expirationDate || 0,
+        cookie.path || '',
+        cookie.domain || '',
+        cookie.session ? 1 : 0,
+        cookie.secure ? 1 : 0,
+        cookie.httpOnly ? 1 : 0,
+        cookie.sameSite || ''
+      ].join('\u0000'))
       .join('\u0001');
   }
 

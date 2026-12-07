@@ -1790,6 +1790,11 @@ body.is-fluid {
   display: none;
 }
 
+/* 同理：编码工具切到 JWT / 时间戳后需要隐藏的「编码 / 解码」按钮 */
+.rb-tool-row > .rb-btn[hidden] {
+  display: none;
+}
+
 .rb-tool-actions > .rb-spacer {
   flex: 1 1 auto;
 }

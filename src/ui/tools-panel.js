@@ -834,11 +834,15 @@ export function createToolsPanel({
     void copyToClipboard(wechatCipher.value.trim(), wechatHint, '已复制 EncryptedData');
   });
 
+  // 清空或重复执行时让上一次异步结果失效，避免旧结果写回已清空的界面
+  let wechatRunToken = 0;
+
   async function runWechatDecrypt() {
     if (!wechatCipher.value.trim()) {
       setHint(wechatHint, '请先粘贴 EncryptedData', 'warn');
       return;
     }
+    const runToken = ++wechatRunToken;
     wechatDecryptBtn.disabled = true;
     try {
       const plain = await decryptWechatData({
@@ -846,9 +850,11 @@ export function createToolsPanel({
         iv: wechatIv.value,
         encryptedData: wechatCipher.value
       });
+      if (runToken !== wechatRunToken) return;
       wechatPlain.value = prettifyWechatPlaintext(plain);
       setHint(wechatHint, '解密完成', 'ok');
     } catch (error) {
+      if (runToken !== wechatRunToken) return;
       setHint(wechatHint, error?.message || '解密失败', 'error');
     } finally {
       wechatDecryptBtn.disabled = false;
@@ -860,6 +866,7 @@ export function createToolsPanel({
       setHint(wechatHint, '请先在左侧填写明文', 'warn');
       return;
     }
+    const runToken = ++wechatRunToken;
     wechatEncryptBtn.disabled = true;
     try {
       const cipher = await encryptWechatData({
@@ -867,9 +874,11 @@ export function createToolsPanel({
         iv: wechatIv.value,
         plaintext: wechatPlain.value
       });
+      if (runToken !== wechatRunToken) return;
       wechatCipher.value = cipher;
       setHint(wechatHint, '加密完成，已生成新的 EncryptedData', 'ok');
     } catch (error) {
+      if (runToken !== wechatRunToken) return;
       setHint(wechatHint, error?.message || '加密失败', 'error');
     } finally {
       wechatEncryptBtn.disabled = false;
@@ -912,13 +921,18 @@ export function createToolsPanel({
   let lookupConfigured = false;
   let lookupAutoChecked = false;
   let lookupResultsData = [];
+  // 切换平台会让进行中的状态查询和反查结果失效，用令牌丢弃迟到的旧响应
+  let lookupStatusToken = 0;
+  let lookupRunToken = 0;
 
   lookupProviderSelect.addEventListener('change', () => {
     onChange({ lookupProvider: lookupProviderSelect.value });
-    // 切换平台后，上一条提示和结果都属于旧平台，继续保留会造成误导
+    // 切换平台后，进行中的查询、上一条提示和结果都属于旧平台，继续保留会造成误导
+    lookupRunToken += 1;
     lookupResultsData = [];
     lookupResults.textContent = '';
     setHint(lookupHint, '');
+    lookupClearBtn.disabled = false;
     updateLookupStatus();
   });
   lookupSettingsBtn.addEventListener('click', () => onOpenSettings('tools'));
@@ -944,15 +958,18 @@ export function createToolsPanel({
   });
 
   async function updateLookupStatus() {
+    const token = ++lookupStatusToken;
     const provider = getLookupProvider(lookupProviderSelect.value);
     lookupStatus.textContent = '';
     try {
       const settings = await getSettings();
+      // 连续切换平台时，只保留最后一次调用的结果，避免旧状态覆盖新状态
+      if (token !== lookupStatusToken) return;
       const config = settings.tools?.lookup || {};
 
       if (provider.requiresKey === false) {
         lookupConfigured = true;
-        lookupStatus.textContent = `${provider.name}：免费平台，无需 Key。${provider.costNote ? `${provider.costNote}。` : ''}单批最多 ${Math.min(LOOKUP_LIMIT, provider.batchLimit)} 条。`;
+        lookupStatus.textContent = `${provider.name}：免费平台，无需 Key。${provider.costNote ? `${provider.costNote}。` : ''}单批最多 ${Math.min(LOOKUP_LIMIT, provider.batchLimit || LOOKUP_LIMIT)} 条。`;
         lookupStatus.dataset.state = 'ok';
       } else {
         const apiKey = String(config.providers?.[provider.id]?.apiKey || '').trim();
@@ -964,7 +981,7 @@ export function createToolsPanel({
           lookupStatus.textContent = `${provider.name}：已启用，但还没有填写 API Key。`;
           lookupStatus.dataset.state = 'warn';
         } else {
-          lookupStatus.textContent = `${provider.name}：已配置。单批最多 ${Math.min(LOOKUP_LIMIT, provider.batchLimit)} 条。`;
+          lookupStatus.textContent = `${provider.name}：已配置。单批最多 ${Math.min(LOOKUP_LIMIT, provider.batchLimit || LOOKUP_LIMIT)} 条。`;
           lookupStatus.dataset.state = 'ok';
         }
 
@@ -983,10 +1000,12 @@ export function createToolsPanel({
       }
       lookupAutoChecked = true;
     } catch {
+      if (token !== lookupStatusToken) return;
       lookupConfigured = false;
       lookupStatus.textContent = '无法读取本地设置，请重新打开扩展面板。';
       lookupStatus.dataset.state = 'error';
     }
+    if (token !== lookupStatusToken) return;
     lookupRunBtn.disabled = !lookupConfigured;
   }
 
@@ -1004,12 +1023,17 @@ export function createToolsPanel({
 
     const limit = Math.min(LOOKUP_LIMIT, provider.batchLimit || LOOKUP_LIMIT);
     const hashes = normalized.hashes.slice(0, limit);
-    if (normalized.hashes.length > limit) {
+    const overflowNote = normalized.hashes.length > limit
+      ? `；输入 ${normalized.hashes.length} 条，仅查询前 ${limit} 条`
+      : '';
+    if (overflowNote) {
       setHint(lookupHint, `单次最多 ${limit} 条，已截取前 ${limit} 条`, 'warn');
     } else {
       setHint(lookupHint, '正在查询…');
     }
 
+    // 查询期间切换平台时，旧响应直接丢弃，避免把旧平台结果显示到新平台下
+    const runToken = ++lookupRunToken;
     lookupRunBtn.disabled = true;
     lookupClearBtn.disabled = true;
     try {
@@ -1018,6 +1042,7 @@ export function createToolsPanel({
         provider: provider.id,
         hashes
       });
+      if (runToken !== lookupRunToken) return;
       if (!response?.ok) {
         const message = response?.error || '查询失败';
         setHint(lookupHint, message, 'error');
@@ -1029,13 +1054,16 @@ export function createToolsPanel({
       const found = lookupResultsData.filter((item) => item.found).length;
       setHint(
         lookupHint,
-        `已查询 ${response.submitted} 条，命中 ${found} 条${response.truncated ? '（已截断）' : ''}`,
+        `已查询 ${response.submitted} 条，命中 ${found} 条${response.truncated ? '（已截断）' : ''}${overflowNote}`,
         found ? 'ok' : ''
       );
     } catch (error) {
+      if (runToken !== lookupRunToken) return;
       setHint(lookupHint, error?.message || '查询失败，请确认扩展后台已加载', 'error');
     } finally {
-      lookupRunBtn.disabled = !lookupConfigured;
+      if (runToken === lookupRunToken) {
+        lookupRunBtn.disabled = !lookupConfigured;
+      }
       lookupClearBtn.disabled = false;
     }
   }
@@ -1123,15 +1151,22 @@ export function createToolsPanel({
       cryptoOutput.textContent = '';
       setHint(cryptoHint, '');
     } else if (tool === 'wechat') {
+      wechatRunToken += 1;
       wechatSessionKey.value = '';
       wechatIv.value = '';
       wechatPlain.value = '';
       wechatCipher.value = '';
+      wechatDecryptBtn.disabled = false;
+      wechatEncryptBtn.disabled = false;
       setHint(wechatHint, '');
     } else if (tool === 'lookup') {
+      // 顶部清空按钮在反查进行中仍可点击，让旧查询失效，避免结果回填到已清空的界面
+      lookupRunToken += 1;
       lookupInput.value = '';
       lookupResultsData = [];
       lookupResults.textContent = '';
+      lookupRunBtn.disabled = !lookupConfigured;
+      lookupClearBtn.disabled = false;
       setHint(lookupHint, '');
     } else {
       cookieView.clear();
