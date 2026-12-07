@@ -143,8 +143,8 @@ export function createNotebook() {
           return;
         }
         if (blockTag === 'PRE') {
-          // 再点一次代码块：退出到普通段落，方便继续写正文
-          exitCodeBlock(codeBlock);
+          // 再点一次代码块：就地转回普通段落，内容保留、光标不跳走，形成真正的开关
+          convertBlockFormat(codeBlock, 'DIV');
           return;
         }
       }
@@ -161,6 +161,14 @@ export function createNotebook() {
       // 标题里点列表：直接把标题内容转成列表，避免浏览器生成 <h2><ul> 或 <div><ul> 这类多余嵌套
       if (listCommand && headingBlock) {
         convertBlockFormat(headingBlock, command === 'insertOrderedList' ? 'OL' : 'UL');
+        return;
+      }
+      // 列表类型切换：浏览器在边界光标下会把列表拆成两段（只剩当前项变格式），
+      // 这里整块转换，保证圆点列表和数字列表互换时所有条目一起变。
+      // 同一种列表再点一次＝取消列表，回到普通段落，行为和标题按钮保持一致。
+      if (listCommand && listBlock) {
+        const target = command === 'insertOrderedList' ? 'OL' : 'UL';
+        convertBlockFormat(listBlock, listBlock.tagName === target ? 'DIV' : target);
         return;
       }
 
@@ -402,7 +410,7 @@ export function createNotebook() {
 
     // 转换后仍然保证下方有一行普通段落，光标不会又被锁在块里
     ensureParagraphAfter(replacement);
-    placeCaretIn(caretNode, false);
+    placeCaretAtEnd(caretNode);
     markDirty();
     syncToolbarState();
   }
@@ -425,6 +433,38 @@ export function createNotebook() {
     selection.addRange(range);
     savedRange = range.cloneRange();
     node.scrollIntoView({ block: 'nearest' });
+  }
+
+  /**
+   * 把光标放到某个块的内容末尾。
+   * 直接 selectNodeContents 落在元素边界上，浏览器会把它当成“块外”，
+   * 后续块级命令容易把列表拆成两段；优先定位到最后一个文本节点末尾更稳。
+   */
+  function placeCaretAtEnd(node) {
+    let target = null;
+    const walk = (parent) => {
+      for (const child of Array.from(parent.childNodes)) {
+        if (child.nodeType === Node.TEXT_NODE) {
+          if (child.nodeValue.trim()) target = child;
+        } else if (child.nodeType === Node.ELEMENT_NODE && child.tagName !== 'IMG') {
+          walk(child);
+        }
+      }
+    };
+    if (node) walk(node);
+    if (!target) {
+      placeCaretIn(node, false);
+      return;
+    }
+    editor.focus();
+    const range = document.createRange();
+    range.setStart(target, target.nodeValue.length);
+    range.collapse(true);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    savedRange = range.cloneRange();
+    if (node.scrollIntoView) node.scrollIntoView({ block: 'nearest' });
   }
 
   /** 退出代码块：光标移到代码块后面的普通段落，代码内容保持原样 */
@@ -778,6 +818,10 @@ export function createNotebook() {
         if (clean) {
           restoreSelection();
           document.execCommand('insertHTML', false, clean);
+          // 粘贴的 HTML 可能带着列表 / 标题，落进代码块会形成 <pre><ul> 这类嵌套，
+          // 立即压平，保证粘贴后块级格式仍然可以正常切换
+          const pastePre = closestBlock(window.getSelection()?.anchorNode, new Set(['PRE']));
+          if (normalizeCodeBlocks(editor) && pastePre) placeCaretAtEnd(pastePre);
           markDirty();
         } else if (plain) {
           restoreSelection();
