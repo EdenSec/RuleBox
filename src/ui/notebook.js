@@ -121,11 +121,65 @@ export function createNotebook() {
     button.addEventListener('click', () => {
       editor.focus();
       restoreSelection();
+      if (command === 'formatBlock') {
+        const tag = String(value || '').replace(/[<>]/g, '').toUpperCase();
+        let current = '';
+        try {
+          current = String(document.queryCommandValue('formatBlock') || '').replace(/[<>]/g, '').toUpperCase();
+        } catch {
+          current = '';
+        }
+        const inside = closestBlock(window.getSelection()?.anchorNode, new Set([tag]));
+        // 再次点击同一格式视为退出：代码块插入新段落，标题恢复为正文
+        if (current === tag || inside) {
+          if (tag === 'PRE') {
+            const pre = closestBlock(window.getSelection()?.anchorNode, new Set(['PRE']));
+            if (pre) exitCodeBlock(pre);
+            return;
+          }
+          document.execCommand('formatBlock', false, '<div>');
+          markDirty();
+          syncToolbarState();
+          return;
+        }
+      }
       document.execCommand(command, false, value);
       markDirty();
       syncToolbarState();
+      if (command === 'formatBlock' && String(value).toLowerCase().includes('pre')) {
+        toast('已进入代码块，按 Esc 或再次点击 </> 可退出', 'info', 2800);
+      }
     });
     return button;
+  }
+
+  /** 从光标节点向上查找指定块级标签，用于判断当前是否在代码块 / 标题里 */
+  function closestBlock(node, tags) {
+    if (!node || !editor.contains(node)) return null;
+    let nodeEl = node.nodeType === Node.TEXT_NODE ? node.parentElement : node;
+    while (nodeEl && nodeEl !== editor) {
+      if (nodeEl.nodeType === Node.ELEMENT_NODE && tags.has(nodeEl.tagName)) return nodeEl;
+      nodeEl = nodeEl.parentElement;
+    }
+    return null;
+  }
+
+  /** 退出代码块：在代码块后面插入一个普通段落并移动光标，代码内容保持原样 */
+  function exitCodeBlock(pre) {
+    // 空代码块没有任何保留价值，退出时一并删掉，避免留下点不进去的空块
+    const empty = !pre.textContent.trim() && !pre.querySelector('img');
+    const paragraph = document.createElement('div');
+    paragraph.appendChild(document.createElement('br'));
+    pre.after(paragraph);
+    if (empty) pre.remove();
+    const range = document.createRange();
+    range.setStart(paragraph, 0);
+    range.collapse(true);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    markDirty();
+    syncToolbarState();
   }
 
   /** 让工具栏按钮跟随光标处的格式状态，避免用户不知道当前是否已加粗、是否在列表里 */
@@ -270,10 +324,10 @@ export function createNotebook() {
       toolButton('B', '加粗', 'bold', null, 'rb-note-tool--bold'),
       toolButton('I', '斜体', 'italic', null, 'rb-note-tool--italic'),
       toolButton('U', '下划线', 'underline', null, 'rb-note-tool--underline'),
-      toolButton('H', '小标题', 'formatBlock', '<h2>'),
+      toolButton('H', '小标题（按 Esc 恢复正文）', 'formatBlock', '<h2>'),
       toolButton('•', '无序列表', 'insertUnorderedList'),
       toolButton('1.', '有序列表', 'insertOrderedList'),
-      toolButton('</>', '代码块', 'formatBlock', '<pre>', 'rb-note-tool--wide'),
+      toolButton('</>', '代码块（按 Esc 或再次点击退出）', 'formatBlock', '<pre>', 'rb-note-tool--wide'),
       imageButton
     ]);
     toolbar.hidden = true;
@@ -575,6 +629,23 @@ export function createNotebook() {
       searchInput.focus();
       return;
     }
+    // 编辑中先处理块级退出：代码块 / 标题里的 Esc 只退出当前格式，不离开编辑模式
+    if (editing && editor.contains(document.activeElement)) {
+      const pre = closestBlock(window.getSelection()?.anchorNode, new Set(['PRE']));
+      if (pre) {
+        event.preventDefault();
+        exitCodeBlock(pre);
+        return;
+      }
+      const heading = closestBlock(window.getSelection()?.anchorNode, new Set(['H1', 'H2', 'H3', 'H4']));
+      if (heading) {
+        event.preventDefault();
+        document.execCommand('formatBlock', false, '<div>');
+        markDirty();
+        syncToolbarState();
+        return;
+      }
+    }
     // 编辑中先退回阅读模式，再按一次才关闭面板
     if (editing) {
       event.preventDefault();
@@ -702,6 +773,8 @@ export function createNotebook() {
   async function createNew() {
     if (!(await guardUnsaved())) return;
     await clearDraftState();
+    // 先退出编辑态再替换内容，避免可编辑节点被改写后撤销栈把上一条笔记带回新笔记
+    setMode(false);
     loadNote(emptyNote());
     showDetail(true);
     setMode(true, { focus: false });
@@ -796,6 +869,12 @@ export function createNotebook() {
       editor.textContent.trim() ||
       editor.querySelector('img')
     );
+  }
+
+  /** 空列表、代码块、标题等结构即便还没有文字，也说明用户已经开始排版，不能再显示占位符 */
+  function hasBlockMarkup() {
+    if (!editor) return false;
+    return Boolean(editor.querySelector('ul, ol, pre, blockquote, h1, h2, h3, h4, table, hr'));
   }
 
   async function guardUnsaved() {
@@ -914,9 +993,10 @@ export function createNotebook() {
     toast('已删除', 'info', 1400);
 
     const next = notes[0] || emptyNote();
+    // 删除后同样先退出编辑态，避免撤销栈把已删除的内容带回新笔记
+    setMode(false);
     loadNote(next);
     showDetail(Boolean(next.id));
-    setMode(false);
     // 删除按钮随条目一起消失，焦点交还给列表或新建按钮，Esc 仍可用
     const firstItem = listEl.querySelector('.rb-note-item');
     (firstItem || searchInput).focus();
@@ -992,7 +1072,7 @@ export function createNotebook() {
     }
     statusEl.classList.toggle('is-dirty', dirty);
 
-    placeholderEl.hidden = has;
+    placeholderEl.hidden = has || hasBlockMarkup();
     if (!has) {
       placeholderEl.textContent = editing
         ? '在这里记录…可以直接输入、粘贴文字或图片'
@@ -1359,9 +1439,10 @@ export function createNotebook() {
     }
 
     await refreshList();
+    // 先退出编辑态再清空编辑器，避免撤销栈把导入前的内容带回新笔记
+    setMode(false);
     loadNote(emptyNote());
     showDetail(false);
-    setMode(false);
     const failed = parsed.notes.length - imported;
     if (failed > 0 || parsed.skipped > 0) {
       toast(
