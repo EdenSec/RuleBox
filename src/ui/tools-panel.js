@@ -348,6 +348,8 @@ export function createToolsPanel({
   const hashRunBtn = button('计算', 'rb-btn rb-btn--sm rb-btn--primary');
   const hashCopyBtn = button('复制结果');
   const hashUseBtn = button('回填');
+  const hashLookupBtn = button('去反查', 'rb-btn rb-btn--sm');
+  hashLookupBtn.hidden = true;
 
   const hashSection = el('section', {
     className: 'rb-tool-section',
@@ -363,7 +365,7 @@ export function createToolsPanel({
     hashKeyField,
     hashKeyFormatField,
     hashIdentify,
-    el('div', { className: 'rb-tool-actions' }, [hashRunBtn, hashCopyBtn, hashUseBtn]),
+    el('div', { className: 'rb-tool-actions' }, [hashRunBtn, hashCopyBtn, hashUseBtn, hashLookupBtn]),
     hashOutput,
     hashHint
   ]);
@@ -395,14 +397,28 @@ export function createToolsPanel({
     hashInput.value = hashOutput.textContent;
     setHint(hashHint, '已回填到输入', 'ok');
   });
+  // 识别到单条哈希时，提供直达反查标签页的入口；反查需要用户在设置中配置平台 Key
+  hashLookupBtn.addEventListener('click', () => {
+    const value = hashInput.value.trim().split(/\s+/)[0];
+    if (!value) return;
+    lookupInput.value = value;
+    setActiveTool('lookup');
+    setHint(lookupHint, '已带入哈希，确认平台与 Key 后点击「查询」', 'ok');
+    lookupInput.focus();
+    lookupInput.setSelectionRange(0, value.length);
+  });
 
   function updateHashIdentify() {
     hashIdentify.textContent = '';
+    hashLookupBtn.hidden = true;
+    delete hashIdentify.dataset.state;
     if (hashBatch.checked || !hashInput.value.trim()) return;
-    const matches = identifyHash(hashInput.value.trim());
+    const value = hashInput.value.trim();
+    const matches = identifyHash(value);
     if (!matches.length) return;
-    hashIdentify.textContent = `识别：${matches.map((item) => `${item.name}（${item.note}）`).join('；')}`;
+    hashIdentify.textContent = `识别：${matches.map((item) => `${item.name}（${item.note}）`).join('；')}。计算会对这段文本重新取哈希，想还原明文请用「去反查」`;
     hashIdentify.dataset.state = 'warn';
+    if (!/\s/.test(value)) hashLookupBtn.hidden = false;
   }
 
   async function runHash() {
@@ -941,7 +957,7 @@ export function createToolsPanel({
       hashInput.value = '';
       hashKey.value = '';
       hashOutput.textContent = '';
-      hashIdentify.textContent = '';
+      updateHashIdentify();
       setHint(hashHint, '');
     } else if (tool === 'crypto') {
       cryptoInput.value = '';

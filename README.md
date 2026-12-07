@@ -343,7 +343,7 @@ git clone https://github.com/EdenSec/RuleBox.git
 ### 工具（v2.3）
 
 - **编码 / 解码**：Base64、Base64URL、URL、Hex、HTML 实体、Unicode 转义、JWT、Base32、Base58、ROT13、Caesar、时间戳、任意进制互转、JSON 字符串转义；可一键交换输入输出
-- **哈希**：MD5、SHA-1 / 256 / 384 / 512 与 HMAC-MD5 / SHA1 / SHA256 / SHA512；支持批量按行计算、仅输出哈希、Base64 输出，并可根据长度与格式推测哈希类型
+- **哈希**：MD5、SHA-1 / 256 / 384 / 512 与 HMAC-MD5 / SHA1 / SHA256 / SHA512；支持批量按行计算、仅输出哈希、Base64 输出；输入形似哈希时会识别类型，并可一键带入「哈希反查」
 - **对称加密**：AES-CBC / CTR / GCM，密钥可直接输入或由口令经 PBKDF2 派生，支持 OpenSSL `Salted__` 兼容格式；另有 RC4、XOR、ROT13、Caesar
 - **哈希反查**：可选接入 md5decrypt.net 与 hashes.com，单批最多 20 条并在前端做冷却限制；Key 只存本机，导出配置时剔除，未启用时不会发出任何请求
 - **Cookie 提取**：顶部 Cookie 按钮读取当前标签页 Cookie，可搜索、隐藏值，复制为请求头 / JSON / 逐行 / curl 命令；只读取当前标签页、不读 localStorage、不落盘、不外传。Cookie 列表会自动跟随站点刷新令牌更新
