@@ -355,6 +355,14 @@ export async function exportConfig() {
       { ...config, apiKey: '' }
     ])
   );
+  // 哈希反查平台 Key 同样只留在本机
+  safeSettings.tools = { ...safeSettings.tools, lookup: { ...safeSettings.tools?.lookup } };
+  safeSettings.tools.lookup.providers = Object.fromEntries(
+    Object.entries(safeSettings.tools.lookup.providers || {}).map(([id, config]) => [
+      id,
+      { ...config, apiKey: '' }
+    ])
+  );
 
   return {
     app: 'RuleBox',
@@ -389,6 +397,12 @@ export async function applyConfig(payload) {
   settings.ai.profiles = settings.ai.profiles.map((profile) => ({ ...profile, apiKey: '' }));
   settings.search.providers = Object.fromEntries(
     Object.entries(settings.search.providers || {}).map(([id, config]) => [
+      id,
+      { ...config, apiKey: '' }
+    ])
+  );
+  settings.tools.lookup.providers = Object.fromEntries(
+    Object.entries(settings.tools.lookup.providers || {}).map(([id, config]) => [
       id,
       { ...config, apiKey: '' }
     ])

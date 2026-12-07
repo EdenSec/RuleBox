@@ -26,6 +26,11 @@ import {
   normalizePageSize,
   PROVIDER_PROBE_SIZE
 } from '../core/search-providers.js';
+import {
+  getLookupProvider,
+  normalizeLookupHashes,
+  sortLookupResults
+} from '../core/hash-lookup.js';
 
 const MENU_ID = 'rb:search-selection';
 const PENDING_SEARCH_MAX = 500; // 待搜索文本长度上限，防止超长内容撑坏界面
@@ -279,6 +284,108 @@ async function handleCyberSearch(message, sender) {
   }
 }
 
+const LOOKUP_TIMEOUT_MS = 30000;
+const LOOKUP_COOLDOWN_MS = 2000;
+const LOOKUP_MAX = 20;
+let lastLookupAt = 0;
+
+/** 错误信息脱敏：去掉可能被平台回显的 Key，并限制长度 */
+function sanitizeLookupError(message, apiKey) {
+  let text = String(message || '请求失败').trim().slice(0, 200);
+  if (apiKey) text = text.split(apiKey).join('***');
+  return text || '请求失败';
+}
+
+/**
+ * 哈希反查：Key 只从本地设置读取，不接受消息体传入。
+ * 只有用户在设置中启用、配置 Key 并授权目标域名后才会发出请求。
+ */
+async function handleHashLookup(message, sender) {
+  try {
+    if (!sender || sender.id !== chrome.runtime.id) {
+      return { ok: false, error: '请求来源校验失败' };
+    }
+
+    const settings = await getSettings();
+    const config = settings.tools?.lookup || {};
+    if (config.enabled !== true) {
+      return { ok: false, error: '哈希反查未启用，请先在设置中开启' };
+    }
+
+    const provider = getLookupProvider(String(message?.provider || config.provider || 'md5decrypt'));
+    const apiKey = String(config.providers?.[provider.id]?.apiKey || '').trim();
+    if (!apiKey) return { ok: false, error: `请先填写 ${provider.name} 的 API Key` };
+
+    const normalized = normalizeLookupHashes(message?.hashes);
+    if (!normalized.hashes.length) return { ok: false, error: '请输入至少一个合法的哈希' };
+
+    const limit = Math.min(LOOKUP_MAX, provider.batchLimit || LOOKUP_MAX);
+    const selected = normalized.hashes.slice(0, limit);
+
+    const now = Date.now();
+    if (now - lastLookupAt < LOOKUP_COOLDOWN_MS) {
+      return { ok: false, error: '操作过于频繁，请稍后再试' };
+    }
+
+    const granted = await chrome.permissions.contains({ origins: [`${provider.origin}/*`] });
+    if (!granted) {
+      return {
+        ok: false,
+        error: '未授权访问该平台，请在设置中点击“保存并授权”',
+        needPermission: true,
+        provider: provider.id
+      };
+    }
+    // 真正发起请求时才计入冷却，避免用户补授权后立刻重试被误拦
+    lastLookupAt = now;
+
+    const request = provider.buildRequest(selected, apiKey);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), LOOKUP_TIMEOUT_MS);
+
+    let data;
+    try {
+      const response = await fetch(request.url, {
+        method: request.method,
+        headers: request.headers,
+        body: request.body,
+        signal: controller.signal,
+        credentials: 'omit',
+        cache: 'no-store'
+      });
+      const raw = await response.text();
+      try {
+        data = raw ? JSON.parse(raw) : {};
+      } catch {
+        throw new Error(`返回内容不是 JSON（HTTP ${response.status}）`);
+      }
+      if (!response.ok) throw new Error(describeHttpStatus(response.status));
+    } catch (error) {
+      if (error?.name === 'AbortError') return { ok: false, error: '请求超时，请稍后重试' };
+      return { ok: false, error: sanitizeLookupError(error?.message, apiKey) };
+    } finally {
+      clearTimeout(timer);
+    }
+
+    let results;
+    try {
+      results = provider.parseResponse(data);
+    } catch (error) {
+      return { ok: false, error: sanitizeLookupError(error?.message, apiKey) };
+    }
+
+    return {
+      ok: true,
+      provider: provider.id,
+      results: sortLookupResults(results, selected),
+      submitted: selected.length,
+      truncated: normalized.hashes.length > selected.length
+    };
+  } catch (error) {
+    return { ok: false, error: sanitizeLookupError(error?.message) };
+  }
+}
+
 // 设置页修改开关后发来 rb:sync，同步菜单与侧边栏；面板发起测绘查询时走 rb:cyber-search
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type === 'rb:sync') {
@@ -292,6 +399,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
   if (message?.type === 'rb:cyber-test') {
     void handleCyberTest(message, sender).then(sendResponse);
+    return true;
+  }
+  if (message?.type === 'rb:hash-lookup') {
+    void handleHashLookup(message, sender).then(sendResponse);
     return true;
   }
 });

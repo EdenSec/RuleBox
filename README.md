@@ -2,9 +2,9 @@
 
 <div align="center">
 
-![Version](https://img.shields.io/badge/version-2.2.0-blue) ![Chrome](https://img.shields.io/badge/Chrome-116%2B-green) ![Edge](https://img.shields.io/badge/Edge-116%2B-green) ![Manifest](https://img.shields.io/badge/Manifest-V3-3fb950) ![License](https://img.shields.io/badge/license-MIT-3fb950) ![Build](https://img.shields.io/badge/build-none-3fb950) ![Backend](https://img.shields.io/badge/backend-none-3fb950) ![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)
+![Version](https://img.shields.io/badge/version-2.3.0-blue) ![Chrome](https://img.shields.io/badge/Chrome-116%2B-green) ![Edge](https://img.shields.io/badge/Edge-116%2B-green) ![Manifest](https://img.shields.io/badge/Manifest-V3-3fb950) ![License](https://img.shields.io/badge/license-MIT-3fb950) ![Build](https://img.shields.io/badge/build-none-3fb950) ![Backend](https://img.shields.io/badge/backend-none-3fb950) ![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)
 
-**面向网络安全工程师的浏览器速取面板** — 测绘语法、安全测试 Payload、聚合查询、AI 助手、中英翻译，五者合一，一键复制。
+**面向网络安全工程师的浏览器速取面板** — 测绘语法、安全测试 Payload、聚合查询、AI 助手、中英翻译、加解密工具箱，六者合一，一键复制。
 
 <sub>RuleBox — a local-first browser panel for security recon syntax, payloads, and AI-assisted query generation.</sub>
 
@@ -27,10 +27,18 @@
 - 🔎 **测绘聚合查询**：填入 FOFA / Hunter 鹰图 / Quake / ZoomEye / Shodan / DayDayMap / 0.zone 的 API Key 后，在面板内用同一语法并行检索多个平台，结果可跳转、可复制、可翻页、可导出
 - 🤖 **AI 助手**（可选）：6 家预设 + 任意 OpenAI 兼容端点，自然语言生成定制语法与 Payload
 - 🌐 **翻译**：粘贴请求包 / 响应包 / 代码 / 文档里的英文，即时给出中文；Chrome 138+ 使用内置本地模型，离线、不上传原文，也可切换 AI 精翻
+- 🧰 **加解密工具箱**：Base64 / URL / Hex / Base32 / Base58 / JWT / ROT13 等编码解码，MD5 / SHA / HMAC 哈希，AES / RC4 / XOR 加解密，支持哈希格式识别与可选的反查平台对接；另有当前站点 Cookie 提取
 
 目前内置 **963 条语法、361 条 Payload、20 条 AI 提示词**，全部可搜索、可筛选、可收藏。
 
-### v2.2 新增
+### v2.3 新增
+
+- **工具标签页**：新增编码 / 哈希 / 对称加密 / 哈希反查 / Cookie 五个子工具，全部在扩展内本地计算
+- **编码解码**：Base64、Base64URL、URL、Hex、HTML 实体、Unicode 转义、JWT 解析、Base32、Base58、ROT13、Caesar、时间戳与进制转换
+- **哈希与 HMAC**：MD5、SHA-1 / 256 / 384 / 512，以及 HMAC-MD5 / SHA1 / SHA256 / SHA512，支持批量按行计算和十六进制 / Base64 输出
+- **对称加密**：AES-CBC / CTR / GCM 支持口令 PBKDF2 派生与 OpenSSL Salted 兼容格式，另有 RC4、XOR、ROT13、Caesar
+- **哈希反查（可选）**：接入 md5decrypt.net 与 hashes.com，Key 只存本机，导出配置时剔除；只在手动点击时联网，单批最多 20 条并做冷却限制
+- **Cookie 提取**：顶部新增快捷按钮，读取当前标签页 Cookie，支持隐藏值、搜索与复制为请求头 / JSON / 逐行 / curl 命令；不读取 localStorage、不落盘、不外传
 
 - **翻译模块**：新增「翻译」标签页，粘贴英文立即翻译；自动识别中英文方向，支持整段请求包 / 响应包 / 代码 / 文档
 - **双引擎**：默认自动模式，优先使用 Chrome 138+ 内置的本地翻译模型，无需 Key、离线可用、原文不上传；版本不支持或模型不可用时自动降级到 AI 精翻
@@ -270,7 +278,7 @@ git clone https://github.com/EdenSec/RuleBox.git
 | :--- | :--- |
 | `Ctrl+Shift+Y` / `Cmd+Shift+Y` | 打开 RuleBox 面板 |
 | `Ctrl+K` / `Cmd+K` | 聚焦搜索框 |
-| `Ctrl+1` / `2` / `3` / `4` / `5` | 切换 语法库 / Payload / 聚合查询 / AI 助手 / 翻译 |
+| `Ctrl+1` / `2` / `3` / `4` / `5` / `6` | 切换 语法库 / Payload / 聚合查询 / AI 助手 / 翻译 / 工具 |
 | `Ctrl+Enter` | AI 输入框内发送请求；聚合查询中执行查询；翻译中立即翻译 |
 | `Escape` | 清空搜索 / 关闭弹窗 |
 
@@ -291,7 +299,7 @@ git clone https://github.com/EdenSec/RuleBox.git
 - **自定义条目**：筛选行的 `+` 可就地新增；自定义卡片支持直接编辑、删除，跟内置的一样用
 - **右键搜索**：选中网页文本后右键「在 RuleBox 中搜索」，关键词直接带入
 - **Wireshark 显示过滤**：内置 161 条显示过滤表达式，支持字段比较、逻辑组合、`contains` 与 `matches` 正则匹配，复制后直接粘贴到 Wireshark 过滤器栏；示例地址统一使用文档保留段与示例域名
-- **默认标签页**：可跟随上次使用（默认），也可在设置里固定为语法库 / Payload / 聚合查询 / AI 助手 / 翻译，常用哪个就停在哪
+- **默认标签页**：可跟随上次使用（默认），也可在设置里固定为语法库 / Payload / 聚合查询 / AI 助手 / 翻译 / 工具，常用哪个就停在哪
 - **侧边栏模式**：Chrome 116+ / Edge 116+ 固定常驻；低版本或侧边栏不可用时自动降级到弹窗 / 标签页
 
 ### 聚合查询（v2.0）
@@ -331,6 +339,14 @@ git clone https://github.com/EdenSec/RuleBox.git
 - **双引擎**：自动模式优先使用 Chrome 138+ 内置的本地翻译模型，离线、免 Key、原文不上传；不满足条件时自动降级到 AI 精翻，AI 精翻流式输出、质量更高
 - **术语保真**：HTTP 报文、代码、字段名、URL、IP、哈希、正则、占位符保持原样；安全术语按行业习惯翻译
 - **便捷操作**：Ctrl+Enter 立即翻译、Esc 取消、一键复制译文、清空重来；长文本按行分块，单次最多 20000 字符
+
+### 工具（v2.3）
+
+- **编码 / 解码**：Base64、Base64URL、URL、Hex、HTML 实体、Unicode 转义、JWT、Base32、Base58、ROT13、Caesar、时间戳、任意进制互转、JSON 字符串转义；可一键交换输入输出
+- **哈希**：MD5、SHA-1 / 256 / 384 / 512 与 HMAC-MD5 / SHA1 / SHA256 / SHA512；支持批量按行计算、仅输出哈希、Base64 输出，并可根据长度与格式推测哈希类型
+- **对称加密**：AES-CBC / CTR / GCM，密钥可直接输入或由口令经 PBKDF2 派生，支持 OpenSSL `Salted__` 兼容格式；另有 RC4、XOR、ROT13、Caesar
+- **哈希反查**：可选接入 md5decrypt.net 与 hashes.com，单批最多 20 条并在前端做冷却限制；Key 只存本机，导出配置时剔除，未启用或未授权时不会发出任何请求
+- **Cookie 提取**：顶部 Cookie 按钮读取当前标签页 Cookie，可搜索、隐藏值，复制为请求头 / JSON / 逐行 / curl 命令；只读取当前标签页、不读 localStorage、不落盘、不外传
 
 ### 深色终端风主题
 
@@ -376,10 +392,12 @@ RuleBox 没有后端服务，不上传语法库、Payload、收藏、历史，�
 | `clipboardWrite` | 点击复制时写入剪贴板 |
 | `contextMenus` | 提供「在 RuleBox 中搜索」右键菜单 |
 | `sidePanel` | 侧边栏常驻模式 |
+| `cookies` | 读取当前标签页 Cookie，供「工具 → Cookie 提取」使用；仅在你打开工具时读取，不写入、不删除 |
+| `activeTab` | 点击扩展图标时临时获得当前标签页访问权限，用于读取当前站点地址与 Cookie |
 | `host_permissions` | 5 家内置 AI 服务、本地 Ollama 地址，以及 FOFA / Hunter / Quake / ZoomEye / Shodan / 0.zone / DayDayMap 的 API 域名 |
-| `optional_host_permissions` | 自定义 AI 端点首次使用时按需申请，不授权则不发起请求 |
+| `optional_host_permissions` | 自定义 AI 端点与哈希反查平台首次使用时按需申请，不授权则不发起请求 |
 
-测绘查询的 API Key 与 AI Key 一样只保存在本机，不会发送给 RuleBox 作者或任何第三方中转；请求直接从扩展后台发往你选择的平台。导出配置时所有密钥都会被清空。
+测绘查询、AI 与哈希反查的 API Key 一样只保存在本机，不会发送给 RuleBox 作者或任何第三方中转；请求直接从扩展后台发往你选择的平台。导出配置时所有密钥都会被清空。哈希反查还会把待查哈希发给所选平台，只有在你手动点击「反查」时才会发生。
 
 ---
 
@@ -391,7 +409,7 @@ RuleBox 没有后端服务，不上传语法库、Payload、收藏、历史，�
 
 **会把我的数据上传吗？**
 
-不会。只有在你启用 AI 并主动发起请求时，才会把当前输入、对话历史和命中的少量示例发给你选择的 AI 供应商；不启用 AI、不使用聚合查询时，扩展不会向外部服务器发起请求。
+不会。只有在你启用 AI 并主动发起请求时，才会把当前输入、对话历史和命中的少量示例发给你选择的 AI 供应商；只有在你手动点击哈希反查时，才会把待查哈希发给所选反查平台。不启用 AI、不使用聚合查询与哈希反查时，扩展不会向外部服务器发起请求；编码、哈希与加解密均在本地完成。
 
 **有 Chrome 应用商店版本吗？**
 

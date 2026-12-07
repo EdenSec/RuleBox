@@ -28,7 +28,8 @@ export const ICONS = {
   moon: `<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M13.2 9.8A5.6 5.6 0 0 1 6.2 2.8a5.6 5.6 0 1 0 7 7z"/></svg>`,
   monitor: `<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="1.8" y="2.6" width="12.4" height="8.2" rx="1.2"/><path d="M5.5 13.4h5M8 10.8v2.6"/></svg>`,
   stop: `<svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor"><rect x="4" y="4" width="8" height="8" rx="1.2"/></svg>`,
-  warning: `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.2 14.4 13H1.6z"/><path d="M8 6.2v3.2M8 11.4v.1"/></svg>`
+  warning: `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.2 14.4 13H1.6z"/><path d="M8 6.2v3.2M8 11.4v.1"/></svg>`,
+  cookie: `<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.9a6.1 6.1 0 1 0 6.1 6.1 2.6 2.6 0 0 1-3.4-3.4A6 6 0 0 0 8 1.9z"/><circle cx="6" cy="6.2" r=".8"/><circle cx="5.4" cy="9.6" r=".8"/><circle cx="8.6" cy="10.8" r=".8"/><circle cx="9.4" cy="7.4" r=".8"/></svg>`
 };
 
 /** 创建图标节点（静态内容，可信） */

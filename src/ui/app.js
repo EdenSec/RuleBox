@@ -66,6 +66,8 @@ import {
   copyWithVariables,
   downloadWithVariables
 } from './components.js';
+import { createToolsPanel } from './tools-panel.js';
+import { LOOKUP_PROVIDERS } from '../core/hash-lookup.js';
 
 const hasChrome = typeof chrome !== 'undefined';
 
@@ -76,8 +78,10 @@ const hasChrome = typeof chrome !== 'undefined';
  * 平台判定统一走 core/utils.js 的 isMacPlatform，设置页的快捷键弹窗复用同一实现。
  */
 const IS_MAC = isMacPlatform();
-// 面板的五个标签页，初始化与切换共用同一份白名单
-const TAB_IDS = ['snippets', 'payloads', 'cyber', 'ai', 'translate'];
+// 面板的六个标签页，初始化与切换共用同一份白名单
+const TAB_IDS = ['snippets', 'payloads', 'cyber', 'ai', 'translate', 'tools'];
+// 工具面板的子工具白名单，用于恢复上次选择
+const TOOL_IDS = ['codec', 'hash', 'crypto', 'lookup', 'cookie'];
 const SHORTCUT = {
   search: IS_MAC ? '⌘K' : 'Ctrl+K',
   searchKbd: IS_MAC ? '⌘ K' : 'Ctrl K',
@@ -137,8 +141,17 @@ const state = {
     // 预热状态：首次下载模型耗时较长，提前在用户操作时触发，避免粘贴后干等
     prewarmed: false,
     prewarmFailed: false
+  },
+  tools: {
+    // 工具面板当前子工具：codec / hash / crypto / lookup / cookie
+    activeTool: 'codec',
+    // 哈希反查平台：md5decrypt / hashes
+    lookupProvider: 'md5decrypt'
   }
 };
+
+// 工具面板实例在初始化时创建，头部 Cookie 按钮与标签切换都通过它操作
+let toolsPanel = null;
 
 /* ------------------------------------------------------------------ */
 /* 初始化                                                              */
@@ -231,6 +244,17 @@ async function init() {
   // 恢复上次的筛选条件与阅读位置：类型、分类、只看收藏、加载进度、各标签滚动位置
   restoreUiState((await getItems(STORAGE_KEYS.uiState))[STORAGE_KEYS.uiState]);
 
+  toolsPanel = createToolsPanel({
+    root: $('#tools-root'),
+    activeTool: state.tools.activeTool,
+    lookupProvider: state.tools.lookupProvider,
+    onChange: (patch) => {
+      Object.assign(state.tools, patch);
+      scheduleUiSave();
+    },
+    onOpenSettings: (section) => openOptions(section || 'tools')
+  });
+
   bindHeader();
   bindSearch();
   bindSnippetFilters();
@@ -269,6 +293,7 @@ async function init() {
         renderAiProfileSelect();
         updateAiStatus();
         refreshTranslateStatus();
+        if (toolsPanel) toolsPanel.refreshLookupStatus();
         renderAll();
       });
     }
@@ -403,6 +428,15 @@ function applyContextLayout() {
 
 function bindHeader() {
   $('#btn-options').addEventListener('click', openOptions);
+
+  // Cookie 快捷按钮：切到工具标签并直接打开 Cookie 子工具读取当前站点
+  const cookieButton = $('#btn-cookie');
+  if (cookieButton) {
+    cookieButton.addEventListener('click', () => {
+      switchTab('tools');
+      if (toolsPanel) toolsPanel.showCookie();
+    });
+  }
 
   $('#btn-theme').addEventListener('click', async () => {
     const next = nextTheme(state.settings.theme);
@@ -612,14 +646,14 @@ function bindTabs() {
     const mod = event.ctrlKey || event.metaKey;
     if (mod && event.key.toLowerCase() === 'k') {
       event.preventDefault();
-      // AI / 聚合查询 / 翻译标签下搜索栏是隐藏的，直接 focus 会静默失败；先切回语法库
-      if (state.tab === 'ai' || state.tab === 'cyber' || state.tab === 'translate') switchTab('snippets');
+      // AI / 聚合查询 / 翻译 / 工具标签下搜索栏是隐藏的，直接 focus 会静默失败；先切回语法库
+      if (state.tab === 'ai' || state.tab === 'cyber' || state.tab === 'translate' || state.tab === 'tools') switchTab('snippets');
       $('#search-input').focus();
       $('#search-input').select();
     }
-    if (mod && ['1', '2', '3', '4', '5'].includes(event.key)) {
+    if (mod && ['1', '2', '3', '4', '5', '6'].includes(event.key)) {
       event.preventDefault();
-      switchTab(['snippets', 'payloads', 'cyber', 'ai', 'translate'][Number(event.key) - 1]);
+      switchTab(['snippets', 'payloads', 'cyber', 'ai', 'translate', 'tools'][Number(event.key) - 1]);
     }
   });
 }
@@ -630,7 +664,7 @@ function bindTabs() {
  * 用户从“语法库”滚动到中段、去 Payload 看一眼再回来，位置就丢了，
  * 需要重新滚动查找——与筛选导航条丢失滚动位置是同一类“操作不连续”问题。
  */
-const tabScroll = { snippets: 0, payloads: 0, cyber: 0, ai: 0, translate: 0 };
+const tabScroll = { snippets: 0, payloads: 0, cyber: 0, ai: 0, translate: 0, tools: 0 };
 
 /**
  * AI 会话区的内部滚动位置。
@@ -669,7 +703,7 @@ function switchTab(tab, { silent = false } = {}) {
     panel.hidden = panel.dataset.panel !== tab;
   }
 
-  $('#searchbar').hidden = tab === 'ai' || tab === 'cyber' || tab === 'translate';
+  $('#searchbar').hidden = tab === 'ai' || tab === 'cyber' || tab === 'translate' || tab === 'tools';
 
   // 切回标签时恢复该标签上次的阅读位置（首次进入为 0）
   if (content) content.scrollTop = tabScroll[tab] || 0;
@@ -728,6 +762,7 @@ function uiStateSnapshot() {
     favoritesOnly: state.favoritesOnly,
     limit: state.limit,
     translateEngine: state.translate.engine,
+    tools: { activeTool: state.tools.activeTool, lookupProvider: state.tools.lookupProvider },
     scroll: { ...tabScroll },
     aiScroll
   };
@@ -761,6 +796,12 @@ function restoreUiState(saved) {
   state.favoritesOnly = Boolean(saved.favoritesOnly);
   if (saved.translateEngine === 'local' || saved.translateEngine === 'ai' || saved.translateEngine === 'auto') {
     state.translate.engine = saved.translateEngine;
+  }
+  if (saved.tools && typeof saved.tools === 'object') {
+    if (TOOL_IDS.includes(saved.tools.activeTool)) state.tools.activeTool = saved.tools.activeTool;
+    if (LOOKUP_PROVIDERS.some((provider) => provider.id === saved.tools.lookupProvider)) {
+      state.tools.lookupProvider = saved.tools.lookupProvider;
+    }
   }
   if (Number.isFinite(saved.limit) && saved.limit >= 60) state.limit = Math.floor(saved.limit);
   if (saved.scroll && typeof saved.scroll === 'object') {
@@ -3820,6 +3861,12 @@ function renderFooter() {
       ? '正在翻译，结果会边生成边显示…'
       : '粘贴英文自动翻译 · 本地引擎不上传原文';
     hint.textContent = state.translate.busy ? 'Esc 取消' : `${SHORTCUT.send} 立即翻译`;
+    return;
+  }
+
+  if (state.tab === 'tools') {
+    count.textContent = '编解码 / 哈希 / 加解密均在本地完成';
+    hint.textContent = 'Ctrl+1..6 切换标签';
     return;
   }
 

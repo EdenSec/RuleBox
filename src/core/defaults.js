@@ -108,6 +108,17 @@ export const DEFAULT_SETTINGS = {
     maxImportBytes: 512000,
     // 自定义条目上限
     maxCustomItems: 500
+  },
+  tools: {
+    // 哈希反查：默认关闭，只有用户明确启用并配置 Key 后才会发出网络请求
+    lookup: {
+      enabled: false,
+      provider: 'md5decrypt',
+      providers: {
+        md5decrypt: { apiKey: '' },
+        hashes: { apiKey: '' }
+      }
+    }
   }
 };
 
@@ -152,8 +163,23 @@ export function mergeSettings(input) {
     }
   }
 
+  // 工具反查：逐项校验，避免手改配置写入不存在的平台或超长 Key
+  const tools = input.tools && typeof input.tools === 'object' ? input.tools : {};
+  const lookup = tools.lookup && typeof tools.lookup === 'object' ? tools.lookup : {};
+  merged.tools.lookup.enabled = lookup.enabled === true;
+  merged.tools.lookup.provider = ['md5decrypt', 'hashes'].includes(lookup.provider)
+    ? lookup.provider
+    : 'md5decrypt';
+  merged.tools.lookup.providers = {};
+  for (const id of ['md5decrypt', 'hashes']) {
+    const saved = lookup.providers?.[id];
+    merged.tools.lookup.providers[id] = {
+      apiKey: saved && typeof saved === 'object' ? String(saved.apiKey || '').trim().slice(0, 512) : ''
+    };
+  }
+
   // 标签页设置逐项校验，避免手改配置后写出不存在的 tab 或打开方式
-  const TAB_IDS = ['snippets', 'payloads', 'cyber', 'ai', 'translate'];
+  const TAB_IDS = ['snippets', 'payloads', 'cyber', 'ai', 'translate', 'tools'];
   merged.ui.defaultTab = TAB_IDS.includes(merged.ui.defaultTab) ? merged.ui.defaultTab : 'snippets';
   merged.ui.openMode = merged.ui.openMode === 'fixed' ? 'fixed' : 'last';
   merged.ui.frequentFirst = merged.ui.frequentFirst !== false;

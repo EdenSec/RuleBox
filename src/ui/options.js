@@ -29,6 +29,7 @@ import {
 } from '../core/storage.js';
 import { PROVIDERS, getProvider, getProviderModels } from '../core/providers.js';
 import { SEARCH_PROVIDERS, SEARCH_PAGE_SIZES } from '../core/search-providers.js';
+import { LOOKUP_PROVIDERS } from '../core/hash-lookup.js';
 import { testConnection, hasEndpointPermission, DEFAULT_SYSTEM_PROMPT } from '../core/ai-client.js';
 import { loadAll, invalidateCache } from '../core/data.js';
 import { applyTheme, nextTheme, themeMeta } from './theme.js';
@@ -38,7 +39,7 @@ import { openFormDialog, openInfoDialog } from './form-dialog.js';
 import { openItemDialog } from './item-dialog.js';
 
 const hasChrome = typeof chrome !== 'undefined';
-const SECTIONS = ['general', 'cyber', 'ai', 'data', 'builtin', 'import', 'about'];
+const SECTIONS = ['general', 'cyber', 'tools', 'ai', 'data', 'builtin', 'import', 'about'];
 
 const PLATFORM_ID_PATTERN = /^[a-zA-Z0-9_-]{2,32}$/;
 const COLOR_PATTERN = /^#[0-9a-fA-F]{3,8}$/;
@@ -1299,6 +1300,13 @@ function fillAll() {
     if (input) input.value = settings.search.providers?.[provider.id]?.apiKey || '';
   }
 
+  $('#opt-tools-lookup-enabled').checked = Boolean(settings.tools?.lookup?.enabled);
+  $('#opt-tools-lookup-provider').value = settings.tools?.lookup?.provider || 'md5decrypt';
+  for (const provider of LOOKUP_PROVIDERS) {
+    const input = $(`#opt-tools-key-${provider.id}`);
+    if (input) input.value = settings.tools?.lookup?.providers?.[provider.id]?.apiKey || '';
+  }
+
   syncAiSwitches();
   renderProviderOptions();
   renderProfileOptions();
@@ -1558,6 +1566,97 @@ function bindCyber() {
   });
 }
 
+/* ------------------------------------------------------------------ */
+/* 工具 - 哈希反查                                                      */
+/* ------------------------------------------------------------------ */
+
+/** 反查平台 Key 的防抖保存定时器 */
+const toolsKeyTimers = new Map();
+
+function saveToolsKey(providerId, value, { silent = true } = {}) {
+  const trimmed = String(value || '').trim();
+  return updateSettings((draft) => {
+    draft.tools.lookup.providers[providerId] = {
+      ...(draft.tools.lookup.providers[providerId] || {}),
+      apiKey: trimmed
+    };
+  }, { silent });
+}
+
+function queueToolsKeySave(providerId, value) {
+  const timer = toolsKeyTimers.get(providerId);
+  if (timer) clearTimeout(timer);
+  toolsKeyTimers.set(providerId, setTimeout(() => {
+    toolsKeyTimers.delete(providerId);
+    void saveToolsKey(providerId, value);
+  }, 500));
+}
+
+function flushToolsKeySaves() {
+  if (!toolsKeyTimers.size) return;
+  for (const [providerId, timer] of toolsKeyTimers) {
+    clearTimeout(timer);
+    const input = $(`#opt-tools-key-${providerId}`);
+    void saveToolsKey(providerId, input?.value || '');
+  }
+  toolsKeyTimers.clear();
+}
+
+/** 反查域名属于可选权限，首次使用前由用户点击按钮显式授权 */
+async function requestLookupPermission(provider) {
+  if (!hasChrome || !chrome.permissions?.request) return false;
+  try {
+    return await chrome.permissions.request({ origins: [`${provider.origin}/*`] });
+  } catch {
+    return false;
+  }
+}
+
+function bindTools() {
+  bindCheckbox('#opt-tools-lookup-enabled', (draft, checked) => { draft.tools.lookup.enabled = checked; });
+
+  $('#opt-tools-lookup-provider').addEventListener('change', () => {
+    const value = $('#opt-tools-lookup-provider').value;
+    if (!LOOKUP_PROVIDERS.some((provider) => provider.id === value)) return;
+    void updateSettings((draft) => { draft.tools.lookup.provider = value; });
+  });
+
+  for (const provider of LOOKUP_PROVIDERS) {
+    const input = $(`#opt-tools-key-${provider.id}`);
+    const button = $(`#btn-tools-auth-${provider.id}`);
+    const status = $(`#tools-key-status-${provider.id}`);
+    if (!input || !button || !status) continue;
+
+    input.addEventListener('input', () => queueToolsKeySave(provider.id, input.value));
+    button.addEventListener('click', async () => {
+      button.disabled = true;
+      const original = button.textContent;
+      button.textContent = '授权中…';
+      try {
+        const granted = await requestLookupPermission(provider);
+        await saveToolsKey(provider.id, input.value, { silent: true });
+        if (!granted) {
+          showCyberTestResult(status, 'error', '授权被拒绝，反查将无法联网');
+        } else if (!input.value.trim()) {
+          showCyberTestResult(status, 'ok', '已授权 · 请填写 API Key');
+        } else {
+          showCyberTestResult(status, 'ok', '已保存并授权');
+        }
+      } catch (error) {
+        showCyberTestResult(status, 'error', error?.message || '授权失败');
+      } finally {
+        button.disabled = false;
+        button.textContent = original;
+      }
+    });
+  }
+
+  window.addEventListener('pagehide', flushToolsKeySaves);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flushToolsKeySaves();
+  });
+}
+
 function bindAi() {
   $('#opt-ai-enabled').addEventListener('change', async () => {
     const checked = $('#opt-ai-enabled').checked;
@@ -1775,6 +1874,7 @@ async function init() {
   bindNav();
   bindGeneral();
   bindCyber();
+  bindTools();
   bindAi();
   bindData();
   bindImport();

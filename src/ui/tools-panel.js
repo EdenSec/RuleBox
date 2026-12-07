@@ -1,0 +1,977 @@
+/**
+ * 工具主面板：编码 / 哈希 / 加解密 / 哈希反查。
+ * 所有计算优先在本地完成，只有哈希反查会在用户显式点击后经 Service Worker 发出请求。
+ */
+import { el, copyText } from '../core/utils.js';
+import {
+  CODEC_METHODS,
+  getCodecMethod,
+  decodeJwt,
+  timestampToDate,
+  dateToTimestamp,
+  convertRadix,
+  caesarShift,
+  caesarDecode,
+  bytesToHex,
+  bytesToBase64,
+  hexToBytes,
+  base64ToBytes,
+  utf8Encode,
+  utf8Decode
+} from '../core/codec.js';
+import {
+  HASH_ALGOS,
+  computeHash,
+  computeHmacBytes,
+  splitBatch,
+  identifyHash
+} from '../core/hash.js';
+import {
+  CIPHER_ALGOS,
+  runSymmetricTransform,
+  parseBytes,
+  formatBytes,
+  isOpenSslSalted,
+  decryptOpenSslSalted
+} from '../core/symmetric.js';
+import { getSettings } from '../core/storage.js';
+import { LOOKUP_PROVIDERS, getLookupProvider, normalizeLookupHashes } from '../core/hash-lookup.js';
+import { createCookieView } from './cookie-view.js';
+
+const TOOL_META = {
+  codec: { label: '编码 / 解码', hint: '选择方法后粘贴内容，点击执行或 Ctrl+Enter' },
+  hash: { label: '哈希', hint: '单条或批量计算，输入像哈希时会自动识别类型' },
+  crypto: { label: '对称加解密', hint: 'Key、IV 只存在当前页面，不会保存' },
+  lookup: { label: '哈希反查', hint: '只有点击查询才会把哈希发送到第三方平台' },
+  cookie: { label: 'Cookie', hint: '只读取当前标签页站点，不写入、不联网' }
+};
+
+const LOOKUP_LIMIT = 20;
+const BASE64_HINT = /^[A-Za-z0-9+/_-]+={0,2}$/;
+
+function field(label, control, extraClass = '') {
+  return el('div', { className: `rb-field${extraClass ? ` ${extraClass}` : ''}` }, [
+    el('label', { className: 'rb-field-label', text: label }),
+    control
+  ]);
+}
+
+function textarea(placeholder, rows = 3) {
+  return el('textarea', {
+    className: 'rb-textarea rb-tool-textarea',
+    attrs: { placeholder, rows, spellcheck: 'false' }
+  });
+}
+
+function outputBox(placeholder) {
+  return el('pre', { className: 'rb-tool-output', attrs: { 'data-placeholder': placeholder } });
+}
+
+function hintBox() {
+  return el('div', { className: 'rb-tool-hint' });
+}
+
+function makeSelect(options, value) {
+  const select = el('select', { className: 'rb-select' });
+  for (const option of options) {
+    select.append(el('option', { attrs: { value: option.value }, text: option.label }));
+  }
+  select.value = value;
+  return select;
+}
+
+function numberInput(value, min, max) {
+  return el('input', {
+    className: 'rb-input',
+    attrs: { type: 'number', min, max, value: String(value) }
+  });
+}
+
+function button(text, className = 'rb-btn rb-btn--sm') {
+  return el('button', { className, attrs: { type: 'button' }, text });
+}
+
+function setHint(node, text, state = '') {
+  node.textContent = text;
+  node.dataset.state = state;
+}
+
+async function copyToClipboard(text, hintNode, okText) {
+  try {
+    await copyText(text);
+    setHint(hintNode, okText, 'ok');
+  } catch {
+    setHint(hintNode, '复制失败，请手动选择文本复制', 'error');
+  }
+}
+
+function detectCodec(text) {
+  const raw = String(text || '').trim();
+  if (!raw) return null;
+
+  if (/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*$/.test(raw)) {
+    try {
+      decodeJwt(raw);
+      return { id: 'jwt' };
+    } catch {
+      // 继续尝试其他规则
+    }
+  }
+
+  if (/^\d{10}$|^\d{13}$/.test(raw)) {
+    const year = new Date(raw.length === 13 ? Number(raw) : Number(raw) * 1000).getFullYear();
+    if (year >= 1970 && year <= 2100) return { id: 'timestamp' };
+  }
+
+  if (/^(\\["\\/bfnrtu])/.test(raw)) return { id: 'json', direction: 'decode' };
+  if (/%[0-9a-f]{2}/i.test(raw)) return { id: 'url', direction: 'decode' };
+  if (/^[0-9a-f]+$/i.test(raw) && raw.length % 2 === 0) return { id: 'hex', direction: 'decode' };
+  if (BASE64_HINT.test(raw) && raw.length >= 4) return { id: 'base64', direction: 'decode' };
+  return null;
+}
+
+export function createToolsPanel({
+  root,
+  activeTool = 'codec',
+  lookupProvider = 'md5decrypt',
+  onChange = () => {},
+  onOpenSettings = () => {}
+}) {
+  root.textContent = '';
+
+  const navButtons = new Map();
+  const sections = new Map();
+
+  const nav = el('div', { className: 'rb-tool-nav', attrs: { role: 'tablist', 'aria-label': '工具分类' } });
+  const topbar = el('div', { className: 'rb-tool-topbar' });
+  const titleNode = el('span', { className: 'rb-tool-title' });
+  const clearBtn = button('清空当前工具', 'rb-btn rb-btn--sm rb-btn--ghost');
+  topbar.append(titleNode, clearBtn);
+
+  const body = el('div', { className: 'rb-tool-body' });
+  root.append(nav, topbar, body);
+
+  for (const [id, meta] of Object.entries(TOOL_META)) {
+    const btn = el('button', {
+      className: 'rb-tool-tab',
+      attrs: { type: 'button', role: 'tab', 'aria-selected': 'false', 'data-tool': id },
+      text: meta.label
+    });
+    btn.addEventListener('click', () => setActiveTool(id));
+    navButtons.set(id, btn);
+    nav.append(btn);
+  }
+
+  /* ------------------------------ 编码 / 解码 ------------------------------ */
+
+  const codecSelect = makeSelect(CODEC_METHODS.map((item) => ({ value: item.id, label: item.name })), 'base64');
+  const codecDirectionBtn = button('编码');
+  const codecAutoBtn = button('自动识别');
+  const codecInput = textarea('输入要编码或解码的内容…', 4);
+  const codecOutput = outputBox('结果会显示在这里');
+  const codecHint = hintBox();
+  const codecExtras = el('div', { className: 'rb-tool-row' });
+  const codecSwapBtn = button('交换');
+  const codecUseBtn = button('回填');
+  const codecCopyBtn = button('复制');
+  const codecRunBtn = button('执行', 'rb-btn rb-btn--sm rb-btn--primary');
+
+  let codecDirection = 'encode';
+
+  const codecSection = el('section', {
+    className: 'rb-tool-section',
+    attrs: { role: 'tabpanel' },
+    dataset: { toolSection: 'codec' }
+  }, [
+    el('div', { className: 'rb-tool-row' }, [
+      field('方法', codecSelect, 'rb-grow'),
+      codecDirectionBtn,
+      codecAutoBtn
+    ]),
+    el('div', { className: 'rb-tool-row' }, [codecExtras]),
+    el('div', { className: 'rb-split' }, [
+      el('div', { className: 'rb-pane' }, [
+        el('div', { className: 'rb-pane-head' }, [el('span', { text: '输入' })]),
+        codecInput
+      ]),
+      el('div', { className: 'rb-pane' }, [
+        el('div', { className: 'rb-pane-head' }, [
+          el('span', { text: '输出' }),
+          el('span', { className: 'rb-tool-actions' }, [codecCopyBtn, codecUseBtn, codecSwapBtn])
+        ]),
+        codecOutput
+      ])
+    ]),
+    el('div', { className: 'rb-tool-actions' }, [codecRunBtn]),
+    codecHint
+  ]);
+
+  codecDirectionBtn.addEventListener('click', () => {
+    codecDirection = codecDirection === 'encode' ? 'decode' : 'encode';
+    syncCodecForm();
+  });
+
+  codecSelect.addEventListener('change', () => {
+    syncCodecForm();
+  });
+
+  codecRunBtn.addEventListener('click', runCodec);
+  codecAutoBtn.addEventListener('click', () => {
+    const detected = detectCodec(codecInput.value);
+    if (!detected) {
+      setHint(codecHint, '未识别出明确编码，保持当前方法', 'warn');
+      return;
+    }
+    codecSelect.value = detected.id;
+    if (detected.direction) codecDirection = detected.direction;
+    syncCodecForm();
+    runCodec();
+  });
+  codecCopyBtn.addEventListener('click', () => {
+    if (!codecOutput.textContent) return;
+    void copyToClipboard(codecOutput.textContent, codecHint, '已复制结果');
+  });
+  codecUseBtn.addEventListener('click', () => {
+    if (!codecOutput.textContent) return;
+    codecInput.value = codecOutput.textContent;
+    setHint(codecHint, '已回填到输入', 'ok');
+  });
+  codecSwapBtn.addEventListener('click', () => {
+    const temp = codecInput.value;
+    codecInput.value = codecOutput.textContent;
+    codecOutput.textContent = temp;
+    setHint(codecHint, '已交换输入与输出', 'ok');
+  });
+
+  function syncCodecForm() {
+    const method = getCodecMethod(codecSelect.value);
+    codecDirectionBtn.hidden = Boolean(method.special);
+    codecDirectionBtn.textContent = codecDirection === 'decode' ? '解码' : '编码';
+    codecExtras.textContent = '';
+
+    if (method.id === 'caesar') {
+      const shift = numberInput(3, 1, 25);
+      shift.dataset.role = 'codec-caesar-shift';
+      codecExtras.append(field('位移量（1-25）', shift));
+    } else if (method.id === 'radix') {
+      const from = numberInput(16, 2, 36);
+      const to = numberInput(10, 2, 36);
+      from.dataset.role = 'codec-radix-from';
+      to.dataset.role = 'codec-radix-to';
+      codecExtras.append(field('源进制', from), field('目标进制', to));
+    } else if (method.id === 'timestamp') {
+      const unit = makeSelect([
+        { value: 'seconds', label: '秒级时间戳' },
+        { value: 'ms', label: '毫秒时间戳' }
+      ], 'seconds');
+      unit.dataset.role = 'codec-timestamp-unit';
+      codecExtras.append(field('日期转时间戳时使用', unit));
+    } else if (method.id === 'jwt') {
+      codecExtras.append(el('div', { className: 'rb-tool-hint', text: '只解析 header 与 payload，不校验签名。' }));
+    }
+
+    codecInput.placeholder = method.special === 'timestamp'
+      ? '输入 Unix 时间戳或日期时间，例如 1700000000 / 2023-11-14 22:13:20'
+      : '输入要编码或解码的内容…';
+  }
+
+  function runCodec() {
+    const method = getCodecMethod(codecSelect.value);
+    const input = codecInput.value;
+    if (!input.trim()) {
+      setHint(codecHint, '请先输入内容', 'warn');
+      return;
+    }
+
+    try {
+      let output = '';
+      if (method.special === 'jwt') {
+        const parsed = decodeJwt(input);
+        output = `${parsed.header}\n\n${parsed.payload}`;
+        setHint(codecHint, '签名未校验，仅用于查看声明内容', 'warn');
+      } else if (method.special === 'caesar') {
+        const shift = Number(codecExtras.querySelector('[data-role="codec-caesar-shift"]')?.value || 3);
+        output = codecDirection === 'decode' ? caesarDecode(input, shift) : caesarShift(input, shift);
+        setHint(codecHint, '完成', 'ok');
+      } else if (method.special === 'timestamp') {
+        output = convertTimestamp(input);
+        setHint(codecHint, '完成', 'ok');
+      } else if (method.special === 'radix') {
+        const from = Number(codecExtras.querySelector('[data-role="codec-radix-from"]')?.value || 10);
+        const to = Number(codecExtras.querySelector('[data-role="codec-radix-to"]')?.value || 10);
+        output = convertRadix(input, from, to);
+        setHint(codecHint, '完成', 'ok');
+      } else {
+        output = codecDirection === 'decode' ? method.decode(input) : method.encode(input);
+        setHint(codecHint, '完成', 'ok');
+      }
+      codecOutput.textContent = output;
+    } catch (error) {
+      codecOutput.textContent = '';
+      setHint(codecHint, error?.message || '处理失败', 'error');
+    }
+  }
+
+  function convertTimestamp(input) {
+    const raw = input.trim();
+    if (/^\d{9,14}$/.test(raw)) {
+      const result = timestampToDate(raw);
+      return `ISO：${result.iso}\n本地：${result.local}\n毫秒：${result.ms}`;
+    }
+    const unit = codecExtras.querySelector('[data-role="codec-timestamp-unit"]')?.value || 'seconds';
+    const seconds = dateToTimestamp(raw, 'seconds');
+    const ms = dateToTimestamp(raw, 'ms');
+    return `秒：${seconds}\n毫秒：${ms}${unit === 'ms' ? '（按毫秒输入）' : ''}`;
+  }
+
+  /* --------------------------------- 哈希 --------------------------------- */
+
+  const hashAlgo = makeSelect(HASH_ALGOS.map((item) => ({ value: item.id, label: item.name })), 'md5');
+  const hashFormat = makeSelect([
+    { value: 'hex', label: 'Hex' },
+    { value: 'base64', label: 'Base64' }
+  ], 'hex');
+  const hashBatch = el('input', { attrs: { type: 'checkbox' } });
+  const hashOnly = el('input', { attrs: { type: 'checkbox' } });
+  const hashInput = textarea('输入要计算哈希的文本，批量模式下一行一条…', 4);
+  const hashKey = textarea('HMAC 密钥…', 1);
+  const hashKeyFormat = makeSelect([
+    { value: 'utf8', label: 'UTF-8' },
+    { value: 'hex', label: 'Hex' },
+    { value: 'base64', label: 'Base64' }
+  ], 'utf8');
+  const hashOutput = outputBox('哈希结果会显示在这里');
+  const hashHint = hintBox();
+  const hashIdentify = el('div', { className: 'rb-tool-hint' });
+  const hashKeyField = field('密钥', hashKey);
+  const hashKeyFormatField = field('密钥格式', hashKeyFormat);
+  const hashRunBtn = button('计算', 'rb-btn rb-btn--sm rb-btn--primary');
+  const hashCopyBtn = button('复制结果');
+  const hashUseBtn = button('回填');
+
+  const hashSection = el('section', {
+    className: 'rb-tool-section',
+    attrs: { role: 'tabpanel' },
+    dataset: { toolSection: 'hash' }
+  }, [
+    el('div', { className: 'rb-tool-row' }, [field('算法', hashAlgo), field('输出格式', hashFormat)]),
+    el('div', { className: 'rb-tool-inline' }, [
+      el('label', { className: 'rb-tool-check' }, [hashBatch, '批量模式']),
+      el('label', { className: 'rb-tool-check' }, [hashOnly, '仅输出哈希'])
+    ]),
+    field('输入', hashInput),
+    hashKeyField,
+    hashKeyFormatField,
+    hashIdentify,
+    el('div', { className: 'rb-tool-actions' }, [hashRunBtn, hashCopyBtn, hashUseBtn]),
+    hashOutput,
+    hashHint
+  ]);
+
+  function syncHashForm() {
+    const algo = HASH_ALGOS.find((item) => item.id === hashAlgo.value) || HASH_ALGOS[0];
+    const isHmac = algo.kind === 'hmac';
+    hashKeyField.hidden = !isHmac;
+    hashKeyFormatField.hidden = !isHmac;
+  }
+
+  hashAlgo.addEventListener('change', syncHashForm);
+  hashBatch.addEventListener('change', () => {
+    hashInput.placeholder = hashBatch.checked
+      ? '一行一条，结果按行输出…'
+      : '输入要计算哈希的文本…';
+    updateHashIdentify();
+  });
+  hashInput.addEventListener('input', updateHashIdentify);
+  hashRunBtn.addEventListener('click', () => {
+    void runHash();
+  });
+  hashCopyBtn.addEventListener('click', () => {
+    if (!hashOutput.textContent) return;
+    void copyToClipboard(hashOutput.textContent, hashHint, '已复制哈希');
+  });
+  hashUseBtn.addEventListener('click', () => {
+    if (!hashOutput.textContent) return;
+    hashInput.value = hashOutput.textContent;
+    setHint(hashHint, '已回填到输入', 'ok');
+  });
+
+  function updateHashIdentify() {
+    hashIdentify.textContent = '';
+    if (hashBatch.checked || !hashInput.value.trim()) return;
+    const matches = identifyHash(hashInput.value.trim());
+    if (!matches.length) return;
+    hashIdentify.textContent = `识别：${matches.map((item) => `${item.name}（${item.note}）`).join('；')}`;
+    hashIdentify.dataset.state = 'warn';
+  }
+
+  async function runHash() {
+    const algo = HASH_ALGOS.find((item) => item.id === hashAlgo.value) || HASH_ALGOS[0];
+    const isHmac = algo.kind === 'hmac';
+    const lines = hashBatch.checked ? splitBatch(hashInput.value) : [hashInput.value];
+
+    if (!hashBatch.checked && !hashInput.value.trim()) {
+      setHint(hashHint, '请先输入内容', 'warn');
+      return;
+    }
+    if (!lines.length) {
+      setHint(hashHint, '没有可计算的非空行', 'warn');
+      return;
+    }
+    if (isHmac && !hashKey.value) {
+      setHint(hashHint, 'HMAC 需要填写密钥', 'warn');
+      return;
+    }
+
+    hashRunBtn.disabled = true;
+    try {
+      let keyBytes = null;
+      if (isHmac) keyBytes = parseKeyBytes(hashKey.value, hashKeyFormat.value);
+
+      const results = [];
+      for (const line of lines) {
+        const hex = isHmac
+          ? await computeHmacBytes(algo.id.replace(/^hmac-/, ''), line, keyBytes)
+          : await computeHash(algo.id, line);
+        const value = hashFormat.value === 'base64' ? bytesToBase64(hexToBytes(hex)) : hex;
+        results.push({ line, value });
+      }
+
+      if (hashBatch.checked) {
+        hashOutput.textContent = results
+          .map((item) => (hashOnly.checked ? item.value : `${item.line}\t${item.value}`))
+          .join('\n');
+      } else {
+        hashOutput.textContent = results[0].value;
+      }
+      setHint(hashHint, `已计算 ${results.length} 条`, 'ok');
+    } catch (error) {
+      hashOutput.textContent = '';
+      setHint(hashHint, error?.message || '计算失败', 'error');
+    } finally {
+      hashRunBtn.disabled = false;
+    }
+  }
+
+  function parseKeyBytes(text, format) {
+    if (format === 'hex') return hexToBytes(text);
+    if (format === 'base64') return base64ToBytes(text);
+    return utf8Encode(text);
+  }
+
+  /* ------------------------------- 对称加解密 ------------------------------ */
+
+  const cryptoAlgo = makeSelect(CIPHER_ALGOS.map((item) => ({ value: item.id, label: item.name })), 'aes-cbc');
+  const cryptoDirectionBtn = button('加密');
+  const cryptoInputFormat = makeSelect([
+    { value: 'utf8', label: 'UTF-8' },
+    { value: 'hex', label: 'Hex' },
+    { value: 'base64', label: 'Base64' }
+  ], 'utf8');
+  const cryptoOutputFormat = makeSelect([
+    { value: 'utf8', label: 'UTF-8' },
+    { value: 'hex', label: 'Hex' },
+    { value: 'base64', label: 'Base64' }
+  ], 'base64');
+  const cryptoKeySource = makeSelect([
+    { value: 'text', label: '原始 Key' },
+    { value: 'password', label: '口令派生（PBKDF2）' }
+  ], 'text');
+  const cryptoKeyText = textarea('Key 内容…', 1);
+  const cryptoKeyFormat = makeSelect([
+    { value: 'utf8', label: 'UTF-8' },
+    { value: 'hex', label: 'Hex' },
+    { value: 'base64', label: 'Base64' }
+  ], 'utf8');
+  const cryptoPassword = el('input', {
+    className: 'rb-input',
+    attrs: { type: 'password', placeholder: '口令', autocomplete: 'off' }
+  });
+  const cryptoSalt = el('input', {
+    className: 'rb-input',
+    attrs: { type: 'text', placeholder: '盐（留空自动生成 8 字节）', autocomplete: 'off' }
+  });
+  const cryptoSaltFormat = makeSelect([
+    { value: 'utf8', label: 'UTF-8' },
+    { value: 'hex', label: 'Hex' },
+    { value: 'base64', label: 'Base64' }
+  ], 'utf8');
+  const cryptoIterations = numberInput(100000, 1000, 1000000);
+  const cryptoKeyLength = makeSelect([
+    { value: '16', label: '16 字节（AES-128）' },
+    { value: '24', label: '24 字节（AES-192）' },
+    { value: '32', label: '32 字节（AES-256）' }
+  ], '32');
+  const cryptoIv = el('input', {
+    className: 'rb-input',
+    attrs: { type: 'text', placeholder: 'IV（留空加密时自动生成）', autocomplete: 'off' }
+  });
+  const cryptoIvFormat = makeSelect([
+    { value: 'hex', label: 'Hex' },
+    { value: 'utf8', label: 'UTF-8' },
+    { value: 'base64', label: 'Base64' }
+  ], 'hex');
+  const cryptoCaesar = numberInput(3, 1, 25);
+  const cryptoOpenSsl = el('input', { attrs: { type: 'checkbox' } });
+  const cryptoInput = textarea('输入要加密或解密的内容…', 4);
+  const cryptoOutput = outputBox('结果会显示在这里');
+  const cryptoHint = hintBox();
+
+  const cryptoKeyField = field('Key', cryptoKeyText);
+  const cryptoKeyFormatField = field('Key 格式', cryptoKeyFormat);
+  const cryptoPasswordField = field('口令', cryptoPassword);
+  const cryptoSaltField = field('盐', cryptoSalt);
+  const cryptoSaltFormatField = field('盐格式', cryptoSaltFormat);
+  const cryptoIterationsField = field('迭代次数', cryptoIterations);
+  const cryptoKeyLengthField = field('派生长度', cryptoKeyLength);
+  const cryptoIvField = field('IV', cryptoIv);
+  const cryptoIvFormatField = field('IV 格式', cryptoIvFormat);
+  const cryptoCaesarField = field('位移量（1-25）', cryptoCaesar);
+  const cryptoOpenSslField = el('label', { className: 'rb-tool-check' }, [cryptoOpenSsl, '输出 OpenSSL Salted 格式']);
+  const cryptoExtras = el('div', { className: 'rb-tool-row' });
+  const cryptoRunBtn = button('执行', 'rb-btn rb-btn--sm rb-btn--primary');
+  const cryptoGenIvBtn = button('生成 IV');
+
+  let cryptoDirection = 'encrypt';
+
+  const cryptoSection = el('section', {
+    className: 'rb-tool-section',
+    attrs: { role: 'tabpanel' },
+    dataset: { toolSection: 'crypto' }
+  }, [
+    el('div', { className: 'rb-tool-row' }, [field('算法', cryptoAlgo), cryptoDirectionBtn]),
+    el('div', { className: 'rb-tool-row' }, [field('输入格式', cryptoInputFormat), field('输出格式', cryptoOutputFormat)]),
+    field('Key 来源', cryptoKeySource),
+    cryptoKeyField,
+    cryptoKeyFormatField,
+    el('div', { className: 'rb-tool-row' }, [
+      cryptoPasswordField,
+      cryptoSaltField,
+      cryptoSaltFormatField
+    ]),
+    el('div', { className: 'rb-tool-row' }, [cryptoIterationsField, cryptoKeyLengthField]),
+    el('div', { className: 'rb-tool-row' }, [cryptoIvField, cryptoIvFormatField, cryptoGenIvBtn]),
+    cryptoExtras,
+    cryptoOpenSslField,
+    el('div', { className: 'rb-split' }, [
+      el('div', { className: 'rb-pane' }, [
+        el('div', { className: 'rb-pane-head' }, [el('span', { text: '输入' })]),
+        cryptoInput
+      ]),
+      el('div', { className: 'rb-pane' }, [
+        el('div', { className: 'rb-pane-head' }, [
+          el('span', { text: '输出' }),
+          el('span', { className: 'rb-tool-actions' }, [
+            button('复制'),
+            button('回填')
+          ])
+        ]),
+        cryptoOutput
+      ])
+    ]),
+    el('div', { className: 'rb-tool-actions' }, [cryptoRunBtn]),
+    cryptoHint
+  ]);
+
+  const cryptoActionButtons = cryptoSection.querySelectorAll('.rb-pane .rb-tool-actions .rb-btn');
+  const cryptoCopyBtn = cryptoActionButtons[0];
+  const cryptoUseBtn = cryptoActionButtons[1];
+
+  cryptoAlgo.addEventListener('change', syncCryptoForm);
+  cryptoKeySource.addEventListener('change', syncCryptoForm);
+  cryptoDirectionBtn.addEventListener('click', () => {
+    cryptoDirection = cryptoDirection === 'encrypt' ? 'decrypt' : 'encrypt';
+    syncCryptoForm();
+  });
+  cryptoGenIvBtn.addEventListener('click', () => {
+    const cipher = CIPHER_ALGOS.find((item) => item.id === cryptoAlgo.value);
+    if (!cipher?.ivLength) return;
+    cryptoIv.value = randomHex(cipher.ivLength);
+    setHint(cryptoHint, '已生成随机 IV', 'ok');
+  });
+  cryptoRunBtn.addEventListener('click', () => {
+    void runCrypto();
+  });
+  cryptoCopyBtn.addEventListener('click', () => {
+    if (!cryptoOutput.textContent) return;
+    void copyToClipboard(cryptoOutput.textContent, cryptoHint, '已复制结果');
+  });
+  cryptoUseBtn.addEventListener('click', () => {
+    if (!cryptoOutput.textContent) return;
+    cryptoInput.value = cryptoOutput.textContent;
+    setHint(cryptoHint, '已回填到输入', 'ok');
+  });
+
+  function syncCryptoForm() {
+    const cipher = CIPHER_ALGOS.find((item) => item.id === cryptoAlgo.value) || CIPHER_ALGOS[0];
+    cryptoDirectionBtn.textContent = cryptoDirection === 'decrypt' ? '解密' : '加密';
+
+    const isText = cipher.type === 'text';
+    const isAes = cipher.type === 'aes';
+    const usePassword = isAes && cryptoKeySource.value === 'password';
+    const openSsl = isAes && cipher.mode === 'CBC' && usePassword && cryptoDirection === 'encrypt' && cryptoOpenSsl.checked;
+
+    cryptoKeySource.closest('.rb-field').hidden = isText || cipher.type === 'stream';
+    cryptoKeyField.hidden = isText || usePassword;
+    cryptoKeyFormatField.hidden = isText || usePassword;
+    cryptoPasswordField.hidden = isText || !usePassword;
+    cryptoSaltField.hidden = isText || !usePassword;
+    cryptoSaltFormatField.hidden = isText || !usePassword;
+    cryptoIterationsField.hidden = isText || !usePassword;
+    cryptoKeyLengthField.hidden = isText || !usePassword;
+    cryptoInputFormat.closest('.rb-field').hidden = isText;
+    cryptoOutputFormat.closest('.rb-field').hidden = isText;
+
+    const showIv = isAes && !openSsl;
+    cryptoIvField.hidden = !showIv;
+    cryptoIvFormatField.hidden = !showIv;
+    cryptoGenIvBtn.hidden = !showIv;
+
+    cryptoOpenSslField.hidden = !(isAes && cipher.mode === 'CBC' && usePassword && cryptoDirection === 'encrypt');
+    cryptoCaesarField.hidden = cipher.id !== 'caesar';
+
+    cryptoExtras.textContent = '';
+    if (cipher.id === 'caesar') {
+      cryptoExtras.append(cryptoCaesarField);
+    }
+  }
+
+  async function runCrypto() {
+    const cipher = CIPHER_ALGOS.find((item) => item.id === cryptoAlgo.value) || CIPHER_ALGOS[0];
+    const usePassword = cipher.type === 'aes' && cryptoKeySource.value === 'password';
+    const openSsl = cipher.type === 'aes' && cipher.mode === 'CBC' && usePassword
+      && cryptoDirection === 'encrypt' && cryptoOpenSsl.checked;
+
+    if (!cryptoInput.value.trim()) {
+      setHint(cryptoHint, '请先输入内容', 'warn');
+      return;
+    }
+
+    // 解密时优先识别 CryptoJS / OpenSSL Salted 密文（Base64 解码后以 Salted__ 开头）
+    if (cryptoDirection === 'decrypt') {
+      const saltedBytes = detectOpenSslSalted(cryptoInput.value, cryptoInputFormat.value);
+      if (saltedBytes) {
+        if (!cryptoPassword.value) {
+          setHint(cryptoHint, '检测到 OpenSSL Salted 密文，请把 Key 来源切到“口令派生”并输入口令', 'warn');
+          return;
+        }
+        cryptoRunBtn.disabled = true;
+        try {
+          const bytes = await decryptOpenSslSalted(saltedBytes, cryptoPassword.value);
+          cryptoOutput.textContent = formatBytes(bytes, cryptoOutputFormat.value || 'utf8');
+          setHint(cryptoHint, '已按 OpenSSL Salted（AES-256-CBC）解密', 'ok');
+        } catch (error) {
+          cryptoOutput.textContent = '';
+          setHint(cryptoHint, error?.message || '解密失败：请检查口令或密文格式', 'error');
+        } finally {
+          cryptoRunBtn.disabled = false;
+        }
+        return;
+      }
+    }
+
+    if (cipher.type === 'aes' && cryptoDirection === 'encrypt' && !openSsl && !cryptoIv.value.trim()) {
+      cryptoIv.value = randomHex(cipher.ivLength);
+      setHint(cryptoHint, '已自动生成随机 IV 并回填', 'ok');
+    }
+    // 口令派生需要盐值：留空时生成一次并回填，否则解密方无从复现同一个密钥
+    if (cipher.type === 'aes' && usePassword && cryptoDirection === 'encrypt'
+      && !openSsl && !cryptoSalt.value.trim()) {
+      cryptoSalt.value = randomHex(8);
+      cryptoSaltFormat.value = 'hex';
+      setHint(cryptoHint, '已自动生成随机盐并回填', 'ok');
+    }
+
+    cryptoRunBtn.disabled = true;
+    try {
+      const result = await runSymmetricTransform({
+        algorithm: cipher.id,
+        direction: cryptoDirection,
+        input: cryptoInput.value,
+        inputFormat: cryptoInputFormat.value,
+        outputFormat: cryptoOutputFormat.value,
+        keySource: usePassword ? 'password' : 'text',
+        keyText: cryptoKeyText.value,
+        keyFormat: cryptoKeyFormat.value,
+        password: cryptoPassword.value,
+        saltText: cryptoSalt.value,
+        saltFormat: cryptoSaltFormat.value,
+        iterations: Number(cryptoIterations.value),
+        keyLength: Number(cryptoKeyLength.value),
+        ivText: cryptoIv.value,
+        ivFormat: cryptoIvFormat.value,
+        openSslCompat: openSsl,
+        caesarShiftValue: Number(cryptoCaesar.value)
+      });
+      cryptoOutput.textContent = result;
+      setHint(cryptoHint, cryptoDirection === 'decrypt' ? '解密完成' : '加密完成', 'ok');
+    } catch (error) {
+      cryptoOutput.textContent = '';
+      const fallback = cryptoDirection === 'decrypt'
+        ? '解密失败：请检查 Key、IV、模式和输入格式'
+        : '加密失败：请检查 Key、IV 和输入格式';
+      setHint(cryptoHint, error?.message || fallback, 'error');
+    } finally {
+      cryptoRunBtn.disabled = false;
+    }
+  }
+
+  function randomHex(length) {
+    const bytes = new Uint8Array(length);
+    crypto.getRandomValues(bytes);
+    return bytesToHex(bytes);
+  }
+
+  /** 尝试把输入按 Base64 解析成字节，并判断是否为 OpenSSL Salted 密文 */
+  function detectOpenSslSalted(text, format) {
+    const raw = String(text || '').trim();
+    if (!raw) return null;
+    try {
+      let bytes = null;
+      if (format === 'base64' || format === 'base64url') {
+        bytes = parseBytes(raw, format);
+      } else if (BASE64_HINT.test(raw)) {
+        bytes = base64ToBytes(raw);
+      }
+      return bytes && isOpenSslSalted(bytes) ? bytes : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /* --------------------------------- 反查 --------------------------------- */
+
+  const lookupProviderSelect = makeSelect(
+    LOOKUP_PROVIDERS.map((item) => ({ value: item.id, label: item.name })),
+    lookupProvider
+  );
+  const lookupStatus = el('div', { className: 'rb-tool-hint' });
+  const lookupInput = textarea('一行一个哈希，也支持逗号或分号分隔…', 4);
+  const lookupNotice = el('div', {
+    className: 'rb-tool-notice',
+    text: '哈希会发送到第三方平台，请确认内容不含敏感信息。'
+  });
+  const lookupResults = el('div', { className: 'rb-lookup-list' });
+  const lookupHint = hintBox();
+  const lookupRunBtn = button('查询', 'rb-btn rb-btn--sm rb-btn--primary');
+  const lookupClearBtn = button('清空');
+  const lookupSettingsBtn = button('去设置');
+  const lookupCopyAllBtn = button('复制全部结果');
+
+  const lookupSection = el('section', {
+    className: 'rb-tool-section',
+    attrs: { role: 'tabpanel' },
+    dataset: { toolSection: 'lookup' }
+  }, [
+    el('div', { className: 'rb-tool-row' }, [field('平台', lookupProviderSelect), lookupSettingsBtn]),
+    lookupStatus,
+    field('哈希', lookupInput),
+    lookupNotice,
+    el('div', { className: 'rb-tool-actions' }, [lookupRunBtn, lookupClearBtn, lookupCopyAllBtn]),
+    lookupHint,
+    lookupResults
+  ]);
+
+  let lookupConfigured = false;
+  let lookupResultsData = [];
+
+  lookupProviderSelect.addEventListener('change', () => {
+    onChange({ lookupProvider: lookupProviderSelect.value });
+    updateLookupStatus();
+  });
+  lookupSettingsBtn.addEventListener('click', () => onOpenSettings('tools'));
+  lookupClearBtn.addEventListener('click', () => {
+    lookupInput.value = '';
+    lookupResultsData = [];
+    lookupResults.textContent = '';
+    setHint(lookupHint, '');
+  });
+  lookupRunBtn.addEventListener('click', () => {
+    void runLookup();
+  });
+  lookupCopyAllBtn.addEventListener('click', () => {
+    if (!lookupResultsData.length) return;
+    const payload = lookupResultsData
+      .filter((item) => item.status === 'found')
+      .map((item) => ({ hash: item.hash, plaintext: item.plaintext, algorithm: item.algorithm }));
+    void copyToClipboard(JSON.stringify(payload, null, 2), lookupHint, '已复制全部命中结果为 JSON');
+  });
+
+  async function updateLookupStatus() {
+    const provider = getLookupProvider(lookupProviderSelect.value);
+    lookupStatus.textContent = '';
+    try {
+      const settings = await getSettings();
+      const config = settings.tools?.lookup || {};
+      const apiKey = String(config.providers?.[provider.id]?.apiKey || '').trim();
+      lookupConfigured = config.enabled === true && Boolean(apiKey);
+      if (config.enabled !== true) {
+        lookupStatus.textContent = `${provider.name}：未启用。请到设置 → 工具开启并填写 API Key。`;
+        lookupStatus.dataset.state = 'warn';
+      } else if (!apiKey) {
+        lookupStatus.textContent = `${provider.name}：已启用，但还没有填写 API Key。`;
+        lookupStatus.dataset.state = 'warn';
+      } else {
+        lookupStatus.textContent = `${provider.name}：已配置。单批最多 ${Math.min(LOOKUP_LIMIT, provider.batchLimit)} 条。`;
+        lookupStatus.dataset.state = 'ok';
+      }
+    } catch {
+      lookupConfigured = false;
+      lookupStatus.textContent = '无法读取本地设置，请重新打开扩展面板。';
+      lookupStatus.dataset.state = 'error';
+    }
+    lookupRunBtn.disabled = !lookupConfigured;
+  }
+
+  async function runLookup() {
+    if (!lookupConfigured) {
+      setHint(lookupHint, '请先在设置 → 工具中启用并配置 API Key', 'warn');
+      return;
+    }
+    const provider = getLookupProvider(lookupProviderSelect.value);
+    const normalized = normalizeLookupHashes(lookupInput.value);
+    if (!normalized.hashes.length) {
+      setHint(lookupHint, '请输入至少一个合法的哈希', 'warn');
+      return;
+    }
+
+    const limit = Math.min(LOOKUP_LIMIT, provider.batchLimit || LOOKUP_LIMIT);
+    const hashes = normalized.hashes.slice(0, limit);
+    if (normalized.hashes.length > limit) {
+      setHint(lookupHint, `单次最多 ${limit} 条，已截取前 ${limit} 条`, 'warn');
+    } else {
+      setHint(lookupHint, '正在查询…');
+    }
+
+    lookupRunBtn.disabled = true;
+    lookupClearBtn.disabled = true;
+    try {
+      const response = await chrome.runtime.sendMessage({
+        type: 'rb:hash-lookup',
+        provider: provider.id,
+        hashes
+      });
+      if (!response?.ok) {
+        const message = response?.error || '查询失败';
+        setHint(lookupHint, message, 'error');
+        if (response?.needPermission) onOpenSettings('tools');
+        return;
+      }
+      lookupResultsData = response.results || [];
+      renderLookupResults();
+      const found = lookupResultsData.filter((item) => item.status === 'found').length;
+      setHint(
+        lookupHint,
+        `已查询 ${response.submitted} 条，命中 ${found} 条${response.truncated ? '（已截断）' : ''}`,
+        found ? 'ok' : ''
+      );
+    } catch (error) {
+      setHint(lookupHint, error?.message || '查询失败，请确认扩展后台已加载', 'error');
+    } finally {
+      lookupRunBtn.disabled = !lookupConfigured;
+      lookupClearBtn.disabled = false;
+    }
+  }
+
+  function renderLookupResults() {
+    lookupResults.textContent = '';
+    if (!lookupResultsData.length) return;
+
+    for (const item of lookupResultsData) {
+      const statusText = item.status === 'found'
+        ? `已找到 · ${item.algorithm || '未知算法'}`
+        : (item.status === 'error' ? '错误' : '未找到');
+      const plain = item.status === 'found' ? item.plaintext : (item.message || statusText);
+      const copyBtn = button('复制明文');
+      copyBtn.disabled = item.status !== 'found';
+      copyBtn.addEventListener('click', () => {
+        void copyToClipboard(item.plaintext, lookupHint, '已复制明文');
+      });
+
+      lookupResults.append(el('div', {
+        className: 'rb-lookup-item',
+        dataset: { state: item.status }
+      }, [
+        el('div', { className: 'rb-lookup-hash', text: item.hash }),
+        el('div', { className: 'rb-lookup-plain', text: plain }),
+        el('div', { className: 'rb-lookup-meta' }, [
+          el('span', { text: statusText }),
+          copyBtn
+        ])
+      ]));
+    }
+  }
+
+  /* --------------------------------- Cookie -------------------------------- */
+
+  const cookieView = createCookieView({ mount: body });
+
+  /* --------------------------------- 组装 --------------------------------- */
+
+  sections.set('codec', codecSection);
+  sections.set('hash', hashSection);
+  sections.set('crypto', cryptoSection);
+  sections.set('lookup', lookupSection);
+  sections.set('cookie', cookieView.element);
+  for (const section of sections.values()) body.append(section);
+
+  function setActiveTool(id) {
+    const tool = TOOL_META[id] ? id : 'codec';
+    for (const [key, btn] of navButtons) {
+      const active = key === tool;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-selected', active ? 'true' : 'false');
+    }
+    for (const [key, section] of sections) {
+      section.classList.toggle('is-active', key === tool);
+    }
+    titleNode.textContent = TOOL_META[tool].label;
+    onChange({ activeTool: tool });
+
+    if (tool === 'cookie') void cookieView.activate();
+  }
+
+  clearBtn.addEventListener('click', () => {
+    const tool = [...sections.entries()].find(([, section]) => section.classList.contains('is-active'))?.[0] || 'codec';
+    if (tool === 'codec') {
+      codecInput.value = '';
+      codecOutput.textContent = '';
+      setHint(codecHint, '');
+    } else if (tool === 'hash') {
+      hashInput.value = '';
+      hashKey.value = '';
+      hashOutput.textContent = '';
+      hashIdentify.textContent = '';
+      setHint(hashHint, '');
+    } else if (tool === 'crypto') {
+      cryptoInput.value = '';
+      cryptoKeyText.value = '';
+      cryptoPassword.value = '';
+      cryptoSalt.value = '';
+      cryptoIv.value = '';
+      cryptoOutput.textContent = '';
+      setHint(cryptoHint, '');
+    } else if (tool === 'lookup') {
+      lookupInput.value = '';
+      lookupResultsData = [];
+      lookupResults.textContent = '';
+      setHint(lookupHint, '');
+    } else {
+      cookieView.clear();
+    }
+  });
+
+  syncCodecForm();
+  syncHashForm();
+  syncCryptoForm();
+  setActiveTool(activeTool);
+  void updateLookupStatus();
+
+  return {
+    element: root,
+    setActiveTool,
+    showCookie: () => setActiveTool('cookie'),
+    refreshLookupStatus: updateLookupStatus,
+    clearCurrent: () => clearBtn.click()
+  };
+}

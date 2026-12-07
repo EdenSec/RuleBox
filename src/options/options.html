@@ -39,6 +39,7 @@
       <nav class="rb-opt-nav" id="opt-nav" aria-label="设置分区">
         <button class="rb-opt-nav-item is-active" type="button" data-section="general">通用</button>
         <button class="rb-opt-nav-item" type="button" data-section="cyber">测绘查询</button>
+        <button class="rb-opt-nav-item" type="button" data-section="tools">工具</button>
         <button class="rb-opt-nav-item" type="button" data-section="ai">AI 助手</button>
         <button class="rb-opt-nav-item" type="button" data-section="data">自定义数据</button>
         <button class="rb-opt-nav-item" type="button" data-section="builtin">内置条目显示</button>
@@ -82,6 +83,7 @@
                   <option value="cyber">固定：聚合查询</option>
                   <option value="ai">固定：AI 助手</option>
                   <option value="translate">固定：翻译</option>
+                  <option value="tools">固定：工具</option>
                 </select>
               </label>
             </div>
@@ -243,6 +245,88 @@
             <h3 class="rb-card-title">平台 API Key</h3>
             <p class="rb-note">密钥写入浏览器本地存储（chrome.storage.local），不会上传到任何服务器，也不会写入导出的配置文件。不同平台语法不完全通用，建议勾选语法对应的平台。</p>
             <div id="opt-cyber-providers" class="rb-cyber-key-list"></div>
+          </div>
+        </section>
+
+        <!-- 工具 -->
+        <section class="rb-opt-section" data-section="tools" hidden>
+          <header class="rb-section-head">
+            <h2>工具</h2>
+            <p>编码、哈希与加解密全部在本地完成；只有哈希反查会在你手动点击时联网。密钥仅保存在本机，导出配置时自动剔除。</p>
+          </header>
+
+          <div class="rb-card">
+            <h3 class="rb-card-title">哈希反查</h3>
+            <div class="rb-opt-row">
+              <div class="rb-opt-row-main">
+                <span class="rb-opt-row-title">启用哈希反查</span>
+                <span class="rb-opt-row-desc">关闭后工具面板仍保留入口，但不会向任何反查平台发起请求。反查只针对 MD5 / SHA 等哈希，且每次需要你在面板中手动触发。</span>
+              </div>
+              <label class="rb-switch">
+                <input id="opt-tools-lookup-enabled" type="checkbox" aria-label="启用哈希反查">
+                <span></span>
+              </label>
+            </div>
+            <div class="rb-opt-row">
+              <div class="rb-opt-row-main">
+                <span class="rb-opt-row-title">默认反查平台</span>
+                <span class="rb-opt-row-desc">面板中可随时切换。两个平台的计费方式不同，建议先看清额度说明。</span>
+              </div>
+              <label class="rb-opt-control">
+                <select id="opt-tools-lookup-provider" class="rb-select" aria-label="默认反查平台">
+                  <option value="md5decrypt">md5decrypt.net</option>
+                  <option value="hashes">hashes.com</option>
+                </select>
+              </label>
+            </div>
+            <p class="rb-note">
+              反查会把你输入的哈希发送到对应平台，属于主动联网操作；只有在你点击“反查”时才发生。命中与否可能消耗平台额度，请勿批量刷接口。
+            </p>
+          </div>
+
+          <div class="rb-card">
+            <h3 class="rb-card-title">反查平台 API Key</h3>
+            <p class="rb-note">密钥写入浏览器本地存储（chrome.storage.local），不会上传到 RuleBox 之外，也不会写入导出的配置文件。首次使用前需要点击“保存并授权”授予对应域名访问权限。</p>
+
+            <div class="rb-opt-row">
+              <div class="rb-opt-row-main">
+                <span class="rb-opt-row-title">md5decrypt.net</span>
+                <span class="rb-opt-row-desc">免费额度 100 次/月，单次最多 10 条；命中与否都会消耗额度。
+                  <a class="rb-field-link" href="https://md5decrypt.net/en/Api/" target="_blank"
+                    rel="noopener noreferrer">获取 Key</a>
+                </span>
+              </div>
+              <div class="rb-opt-control rb-cyber-key-control">
+                <div class="rb-cyber-key-inline">
+                  <input id="opt-tools-key-md5decrypt" class="rb-input rb-cyber-key" type="password"
+                    placeholder="粘贴 API Key" autocomplete="off" spellcheck="false">
+                  <button id="btn-tools-auth-md5decrypt" class="rb-btn rb-btn--ghost rb-btn--sm"
+                    type="button">保存并授权</button>
+                </div>
+                <span id="tools-key-status-md5decrypt" class="rb-cyber-test-result" role="status"
+                  aria-live="polite"></span>
+              </div>
+            </div>
+
+            <div class="rb-opt-row">
+              <div class="rb-opt-row-main">
+                <span class="rb-opt-row-title">hashes.com</span>
+                <span class="rb-opt-row-desc">每成功解出 1 条扣 1 积分，未命中不扣费；单次上限 250 条。
+                  <a class="rb-field-link" href="https://hashes.com/en/api" target="_blank"
+                    rel="noopener noreferrer">获取 Key</a>
+                </span>
+              </div>
+              <div class="rb-opt-control rb-cyber-key-control">
+                <div class="rb-cyber-key-inline">
+                  <input id="opt-tools-key-hashes" class="rb-input rb-cyber-key" type="password"
+                    placeholder="粘贴 API Key" autocomplete="off" spellcheck="false">
+                  <button id="btn-tools-auth-hashes" class="rb-btn rb-btn--ghost rb-btn--sm"
+                    type="button">保存并授权</button>
+                </div>
+                <span id="tools-key-status-hashes" class="rb-cyber-test-result" role="status"
+                  aria-live="polite"></span>
+              </div>
+            </div>
           </div>
         </section>
 
