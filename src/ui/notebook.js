@@ -110,8 +110,12 @@ export function createNotebook() {
       text: label,
       attrs: { type: 'button', title, 'aria-label': title }
     });
-    // 阻止默认行为，避免点击工具栏时编辑器失焦、选区丢失
-    button.addEventListener('mousedown', (event) => event.preventDefault());
+    // 阻止默认行为，避免点击工具栏时编辑器失焦；同时记录点击前的真实选区，
+    // 否则会沿用陈旧选区，导致加粗/斜体等命令作用在错误的位置（表现为“点了没反应”）
+    button.addEventListener('mousedown', (event) => {
+      event.preventDefault();
+      rememberSelection();
+    });
     button.addEventListener('click', () => {
       editor.focus();
       restoreSelection();
@@ -423,6 +427,14 @@ export function createNotebook() {
     window.addEventListener('pagehide', flushDraft);
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) flushDraft();
+    });
+
+    // 实时记录编辑器内的选区：工具栏命令、粘贴、插图都依赖 savedRange，
+    // 若只在进入编辑时记录一次，之后移动光标或选中文字都会失效
+    document.addEventListener('selectionchange', () => {
+      if (!overlay || overlay.hidden || !editing) return;
+      const range = currentRange();
+      if (range) savedRange = range;
     });
   }
 
