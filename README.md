@@ -2,9 +2,9 @@
 
 <div align="center">
 
-![Version](https://img.shields.io/badge/version-2.1.0-blue) ![Chrome](https://img.shields.io/badge/Chrome-116%2B-green) ![Edge](https://img.shields.io/badge/Edge-116%2B-green) ![Manifest](https://img.shields.io/badge/Manifest-V3-3fb950) ![License](https://img.shields.io/badge/license-MIT-3fb950) ![Build](https://img.shields.io/badge/build-none-3fb950) ![Backend](https://img.shields.io/badge/backend-none-3fb950) ![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)
+![Version](https://img.shields.io/badge/version-2.2.0-blue) ![Chrome](https://img.shields.io/badge/Chrome-116%2B-green) ![Edge](https://img.shields.io/badge/Edge-116%2B-green) ![Manifest](https://img.shields.io/badge/Manifest-V3-3fb950) ![License](https://img.shields.io/badge/license-MIT-3fb950) ![Build](https://img.shields.io/badge/build-none-3fb950) ![Backend](https://img.shields.io/badge/backend-none-3fb950) ![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)
 
-**面向网络安全工程师的浏览器速取面板** — 测绘语法、安全测试 Payload、聚合查询、AI 助手，四者合一，一键复制。
+**面向网络安全工程师的浏览器速取面板** — 测绘语法、安全测试 Payload、聚合查询、AI 助手、中英翻译，五者合一，一键复制。
 
 <sub>RuleBox — a local-first browser panel for security recon syntax, payloads, and AI-assisted query generation.</sub>
 
@@ -26,8 +26,16 @@
 - 💣 **20 类安全测试 Payload / 361 条**：SQLi / XSS / SSRF / CSRF / RCE / LFI / XXE / SSTI / Deserialization / JWT / NoSQL / LDAP / CRLF / Redirect / Upload / JNDI / Shell / Webshell / Sensitive / WAF
 - 🔎 **测绘聚合查询**：填入 FOFA / Hunter 鹰图 / Quake / ZoomEye / Shodan / DayDayMap / 0.zone 的 API Key 后，在面板内用同一语法并行检索多个平台，结果可跳转、可复制、可翻页、可导出
 - 🤖 **AI 助手**（可选）：6 家预设 + 任意 OpenAI 兼容端点，自然语言生成定制语法与 Payload
+- 🌐 **翻译**：粘贴请求包 / 响应包 / 代码 / 文档里的英文，即时给出中文；Chrome 138+ 使用内置本地模型，离线、不上传原文，也可切换 AI 精翻
 
 目前内置 **963 条语法、361 条 Payload、20 条 AI 提示词**，全部可搜索、可筛选、可收藏。
+
+### v2.2 新增
+
+- **翻译模块**：新增「翻译」标签页，粘贴英文立即翻译；自动识别中英文方向，支持整段请求包 / 响应包 / 代码 / 文档
+- **双引擎**：默认自动模式，优先使用 Chrome 138+ 内置的本地翻译模型，无需 Key、离线可用、原文不上传；版本不支持或模型不可用时自动降级到 AI 精翻
+- **安全术语约束**：AI 精翻内置安全术语表，漏洞利用、暴力破解、载荷等按行业习惯翻译，协议名、工具名、CVE 编号、字段名、URL、IP、哈希等保持原样
+- **长文本分块**：本地引擎按行分块、流式输出，粘贴后约 120ms 自动开始翻译，单次最多 20000 字符
 
 ### v2.1 新增
 
@@ -262,8 +270,8 @@ git clone https://github.com/EdenSec/RuleBox.git
 | :--- | :--- |
 | `Ctrl+Shift+Y` / `Cmd+Shift+Y` | 打开 RuleBox 面板 |
 | `Ctrl+K` / `Cmd+K` | 聚焦搜索框 |
-| `Ctrl+1` / `2` / `3` / `4` | 切换 语法库 / Payload / 聚合查询 / AI 助手 |
-| `Ctrl+Enter` | AI 输入框内发送请求；聚合查询中执行查询 |
+| `Ctrl+1` / `2` / `3` / `4` / `5` | 切换 语法库 / Payload / 聚合查询 / AI 助手 / 翻译 |
+| `Ctrl+Enter` | AI 输入框内发送请求；聚合查询中执行查询；翻译中立即翻译 |
 | `Escape` | 清空搜索 / 关闭弹窗 |
 
 > 如果 `Ctrl+Shift+Y` 与其它扩展冲突，可在 `chrome://extensions/shortcuts` 中修改。
@@ -283,7 +291,7 @@ git clone https://github.com/EdenSec/RuleBox.git
 - **自定义条目**：筛选行的 `+` 可就地新增；自定义卡片支持直接编辑、删除，跟内置的一样用
 - **右键搜索**：选中网页文本后右键「在 RuleBox 中搜索」，关键词直接带入
 - **Wireshark 显示过滤**：内置 161 条显示过滤表达式，支持字段比较、逻辑组合、`contains` 与 `matches` 正则匹配，复制后直接粘贴到 Wireshark 过滤器栏；示例地址统一使用文档保留段与示例域名
-- **默认标签页**：可跟随上次使用（默认），也可在设置里固定为语法库 / Payload / 聚合查询 / AI 助手，常用哪个就停在哪
+- **默认标签页**：可跟随上次使用（默认），也可在设置里固定为语法库 / Payload / 聚合查询 / AI 助手 / 翻译，常用哪个就停在哪
 - **侧边栏模式**：Chrome 116+ / Edge 116+ 固定常驻；低版本或侧边栏不可用时自动降级到弹窗 / 标签页
 
 ### 聚合查询（v2.0）
@@ -314,6 +322,14 @@ git clone https://github.com/EdenSec/RuleBox.git
 - **本地召回示例**：请求前从库内检索最相关的少量条目作为参考，让生成风格贴近库内写法；只发送命中的少量示例，不上传全库
 - **安全**：API Key 仅保存在本地 `chrome.storage.local`，请求时只发往你选择的供应商，导出配置时自动剔除；请求有域名授权、每日限额、最小间隔三重防护
 - **错误即时提示**：额度不足、鉴权失败、限流等在对话里直接显示原因
+
+### 翻译（v2.2）
+
+- **粘贴即译**：在输入框粘贴请求包 / 响应包 / 代码 / 文档片段，约 120ms 后自动开始翻译，无需点按钮
+- **自动识别方向**：根据中英文字符占比自动判断中译英还是英译中，也可手动选引擎
+- **双引擎**：自动模式优先使用 Chrome 138+ 内置的本地翻译模型，离线、免 Key、原文不上传；不满足条件时自动降级到 AI 精翻，AI 精翻流式输出、质量更高
+- **术语保真**：HTTP 报文、代码、字段名、URL、IP、哈希、正则、占位符保持原样；安全术语按行业习惯翻译
+- **便捷操作**：Ctrl+Enter 立即翻译、Esc 取消、一键复制译文、清空重来；长文本按行分块，单次最多 20000 字符
 
 ### 深色终端风主题
 

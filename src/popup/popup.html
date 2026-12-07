@@ -77,6 +77,8 @@
         aria-selected="false" aria-controls="panel-cyber">聚合查询</button>
       <button id="tab-ai" class="rb-tab" type="button" role="tab" data-tab="ai"
         aria-selected="false" aria-controls="panel-ai">AI 助手</button>
+      <button id="tab-translate" class="rb-tab" type="button" role="tab" data-tab="translate"
+        aria-selected="false" aria-controls="panel-translate">翻译</button>
     </nav>
 
     <!-- 内容区 -->
@@ -229,6 +231,54 @@
             <span>发送</span>
           </button>
         </form>
+      </section>
+
+      <!-- 翻译：粘贴即译，英文 → 中文（也支持中文 → 英文） -->
+      <section id="panel-translate" class="rb-panel rb-translate" data-panel="translate" role="tabpanel"
+        aria-labelledby="tab-translate" hidden>
+        <div class="rb-translate-toolbar">
+          <label class="rb-select-wrap">
+            <span class="rb-select-label">引擎</span>
+            <select id="translate-engine" class="rb-select rb-select--sm" aria-label="翻译引擎">
+              <option value="auto">自动（快）</option>
+              <option value="local">内置翻译</option>
+              <option value="ai">AI 精翻</option>
+            </select>
+          </label>
+          <span id="translate-status" class="rb-translate-status" data-state="off"
+            role="status" aria-live="polite">检测中…</span>
+          <button id="translate-ai" class="rb-btn rb-btn--ghost rb-btn--sm" type="button"
+            title="用已配置的 AI 模型重新翻译，技术术语更准确">AI 精翻</button>
+          <button id="translate-clear" class="rb-btn rb-btn--ghost rb-btn--sm" type="button">清空</button>
+        </div>
+
+        <div id="translate-notice" class="rb-translate-notice" hidden>
+          <span id="translate-notice-text" class="rb-translate-notice-text"></span>
+          <button id="translate-notice-action" class="rb-btn rb-btn--ghost rb-btn--sm" type="button"
+            hidden></button>
+        </div>
+
+        <div class="rb-translate-body">
+          <div class="rb-translate-pane rb-translate-pane--in">
+            <div class="rb-translate-pane-head">
+              <span>原文</span>
+              <span id="translate-meta" class="rb-translate-meta">英文 → 中文</span>
+            </div>
+            <textarea id="translate-input" class="rb-input rb-translate-input" rows="6"
+              placeholder="粘贴请求包、响应包、代码或文档中的英文，自动翻译…"
+              autocomplete="off" spellcheck="false" aria-label="待翻译文本"></textarea>
+          </div>
+
+          <div class="rb-translate-pane rb-translate-pane--out">
+            <div class="rb-translate-pane-head">
+              <span>译文</span>
+              <button id="translate-copy" class="rb-btn rb-btn--ghost rb-btn--sm" type="button"
+                disabled>复制</button>
+            </div>
+            <pre id="translate-output" class="rb-translate-output" tabindex="0"></pre>
+            <div id="translate-placeholder" class="rb-translate-placeholder">译文会显示在这里</div>
+          </div>
+        </div>
       </section>
     </main>
 

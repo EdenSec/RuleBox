@@ -35,6 +35,13 @@ import {
   setHidden
 } from '../core/storage.js';
 import { requestAI, AIError, getActiveProfile } from '../core/ai-client.js';
+import {
+  MAX_INPUT_CHARS,
+  detectDirection,
+  localAvailability,
+  translateLocal,
+  translateAI
+} from '../core/translate.js';
 import { retrieveExamples } from '../core/retrieve.js';
 import { getProvider } from '../core/providers.js';
 import { applyVars } from '../core/template.js';
@@ -68,8 +75,8 @@ const hasChrome = typeof chrome !== 'undefined';
  * 平台判定统一走 core/utils.js 的 isMacPlatform，设置页的快捷键弹窗复用同一实现。
  */
 const IS_MAC = isMacPlatform();
-// 面板的四个标签页，初始化与切换共用同一份白名单
-const TAB_IDS = ['snippets', 'payloads', 'cyber', 'ai'];
+// 面板的五个标签页，初始化与切换共用同一份白名单
+const TAB_IDS = ['snippets', 'payloads', 'cyber', 'ai', 'translate'];
 const SHORTCUT = {
   search: IS_MAC ? '⌘K' : 'Ctrl+K',
   searchKbd: IS_MAC ? '⌘ K' : 'Ctrl K',
@@ -116,6 +123,16 @@ const state = {
     // 结果来自上次会话快照时为 true，状态栏会标注“上次查询”，避免误以为是刚查的
     restored: false,
     savedAt: 0
+  },
+  translate: {
+    // auto = 内置优先、不可用时自动降级 AI；local = 只用内置；ai = 只用 AI
+    engine: 'auto',
+    // 内置语言模型状态：checking / available / downloadable / downloading / unavailable / unsupported
+    localState: 'checking',
+    busy: false,
+    controller: null,
+    // 每次翻译递增，用于丢弃过期请求的流式回调
+    runId: 0
   }
 };
 
@@ -217,10 +234,12 @@ async function init() {
   bindPayloads();
   bindCyber();
   bindAi();
+  bindTranslate();
   renderPromptLibrary();
   renderAiProfileSelect();
   updateAiStatus();
   renderAiMessages();
+  void initTranslateStatus();
 
   renderAll();
   switchTab(state.tab, { silent: true });
@@ -242,6 +261,7 @@ async function init() {
         updateSidePanelButton();
         renderAiProfileSelect();
         updateAiStatus();
+        refreshTranslateStatus();
         renderAll();
       });
     }
@@ -585,14 +605,14 @@ function bindTabs() {
     const mod = event.ctrlKey || event.metaKey;
     if (mod && event.key.toLowerCase() === 'k') {
       event.preventDefault();
-      // AI / 聚合查询标签下搜索栏是隐藏的，直接 focus 会静默失败；先切回语法库
-      if (state.tab === 'ai' || state.tab === 'cyber') switchTab('snippets');
+      // AI / 聚合查询 / 翻译标签下搜索栏是隐藏的，直接 focus 会静默失败；先切回语法库
+      if (state.tab === 'ai' || state.tab === 'cyber' || state.tab === 'translate') switchTab('snippets');
       $('#search-input').focus();
       $('#search-input').select();
     }
-    if (mod && ['1', '2', '3', '4'].includes(event.key)) {
+    if (mod && ['1', '2', '3', '4', '5'].includes(event.key)) {
       event.preventDefault();
-      switchTab(['snippets', 'payloads', 'cyber', 'ai'][Number(event.key) - 1]);
+      switchTab(['snippets', 'payloads', 'cyber', 'ai', 'translate'][Number(event.key) - 1]);
     }
   });
 }
@@ -603,7 +623,7 @@ function bindTabs() {
  * 用户从“语法库”滚动到中段、去 Payload 看一眼再回来，位置就丢了，
  * 需要重新滚动查找——与筛选导航条丢失滚动位置是同一类“操作不连续”问题。
  */
-const tabScroll = { snippets: 0, payloads: 0, cyber: 0, ai: 0 };
+const tabScroll = { snippets: 0, payloads: 0, cyber: 0, ai: 0, translate: 0 };
 
 /**
  * AI 会话区的内部滚动位置。
@@ -642,7 +662,7 @@ function switchTab(tab, { silent = false } = {}) {
     panel.hidden = panel.dataset.panel !== tab;
   }
 
-  $('#searchbar').hidden = tab === 'ai' || tab === 'cyber';
+  $('#searchbar').hidden = tab === 'ai' || tab === 'cyber' || tab === 'translate';
 
   // 切回标签时恢复该标签上次的阅读位置（首次进入为 0）
   if (content) content.scrollTop = tabScroll[tab] || 0;
@@ -653,6 +673,7 @@ function switchTab(tab, { silent = false } = {}) {
   if (tab === 'cyber') renderCyber();
   if (!silent && tab === 'ai') $('#ai-input').focus();
   if (!silent && tab === 'cyber') $('#cyber-query').focus();
+  if (!silent && tab === 'translate') $('#translate-input').focus();
   renderFooter();
   // 切换完成后才落盘：此时滚动位置已经恢复，记录的是新标签的真实位置
   if (!silent) persistUiState();
@@ -695,6 +716,7 @@ function uiStateSnapshot() {
     payloadCategory: state.payloadCategory,
     favoritesOnly: state.favoritesOnly,
     limit: state.limit,
+    translateEngine: state.translate.engine,
     scroll: { ...tabScroll },
     aiScroll
   };
@@ -726,6 +748,9 @@ function restoreUiState(saved) {
   state.payloadGroup = text(saved.payloadGroup, state.payloadGroup);
   state.payloadCategory = text(saved.payloadCategory, state.payloadCategory);
   state.favoritesOnly = Boolean(saved.favoritesOnly);
+  if (saved.translateEngine === 'local' || saved.translateEngine === 'ai' || saved.translateEngine === 'auto') {
+    state.translate.engine = saved.translateEngine;
+  }
   if (Number.isFinite(saved.limit) && saved.limit >= 60) state.limit = Math.floor(saved.limit);
   if (saved.scroll && typeof saved.scroll === 'object') {
     for (const tab of TAB_IDS) {
@@ -3334,6 +3359,365 @@ function scrollAiBottom() {
 }
 
 /* ------------------------------------------------------------------ */
+/* 翻译                                                                */
+/* ------------------------------------------------------------------ */
+
+const TRANSLATE_ENGINES = ['auto', 'local', 'ai'];
+const TRANSLATE_TYPING_DELAY = 700;
+const TRANSLATE_PASTE_DELAY = 120;
+
+let translateTimer = null;
+
+/** 排定一次翻译：打字用较长防抖，粘贴用短延迟，保证“粘完马上出结果” */
+function scheduleTranslate(delay = TRANSLATE_TYPING_DELAY) {
+  if (translateTimer) clearTimeout(translateTimer);
+  translateTimer = setTimeout(() => {
+    translateTimer = null;
+    void runTranslate();
+  }, delay);
+}
+
+/** 取消进行中的翻译，并让所有未完成的回调失效 */
+function cancelTranslate() {
+  if (translateTimer) {
+    clearTimeout(translateTimer);
+    translateTimer = null;
+  }
+  state.translate.controller?.abort();
+  state.translate.controller = null;
+  state.translate.busy = false;
+  state.translate.runId += 1;
+}
+
+function updateTranslateMeta(direction) {
+  const node = $('#translate-meta');
+  if (!node) return;
+  const dir = direction || currentTranslateDirection();
+  const length = ($('#translate-input')?.value || '').trim().length;
+  node.textContent = length ? `${dir.label} · ${length} 字符` : dir.label;
+}
+
+function currentTranslateDirection() {
+  return detectDirection($('#translate-input')?.value || '');
+}
+
+function setTranslateOutput(text, { pending = false } = {}) {
+  const output = $('#translate-output');
+  const placeholder = $('#translate-placeholder');
+  const copyButton = $('#translate-copy');
+  if (!output) return;
+
+  const value = String(text || '');
+  output.textContent = value;
+  output.classList.toggle('is-pending', pending);
+  if (placeholder) {
+    placeholder.hidden = Boolean(value);
+    placeholder.textContent = pending ? '正在翻译…' : '译文会显示在这里';
+  }
+  if (copyButton) copyButton.disabled = !value.trim();
+  if (value) output.scrollTop = output.scrollHeight;
+}
+
+function resetTranslateOutput() {
+  setTranslateOutput('');
+  refreshTranslateStatus();
+}
+
+function setTranslateStatus(text, stateName = 'off') {
+  const node = $('#translate-status');
+  if (!node) return;
+  node.textContent = text;
+  node.dataset.state = stateName;
+}
+
+/**
+ * 顶部的引擎状态：优先展示当前选择实际会走哪条链路，
+ * 避免用户选了“自动”却不知道这次到底用的本地还是 AI。
+ */
+function refreshTranslateStatus() {
+  if (state.translate.busy) return;
+  const local = state.translate.localState;
+  const ai = aiReadiness();
+  const engine = state.translate.engine;
+
+  if (engine === 'ai') {
+    const profile = getActiveProfile(state.settings);
+    if (ai.ready) setTranslateStatus(`AI · ${profile?.model || ''}`.trim(), 'ok');
+    else setTranslateStatus('AI 未配置', 'warn');
+    return;
+  }
+
+  if (engine === 'local') {
+    if (local === 'available') setTranslateStatus('内置引擎 · 就绪', 'ok');
+    else if (local === 'downloadable') setTranslateStatus('内置引擎 · 首次需下载模型', 'warn');
+    else if (local === 'downloading') setTranslateStatus('内置引擎 · 模型下载中', 'warn');
+    else if (local === 'unsupported') setTranslateStatus('当前浏览器不支持内置引擎', 'warn');
+    else setTranslateStatus('内置语言模型不可用', 'warn');
+    return;
+  }
+
+  if (local === 'available') setTranslateStatus('内置引擎 · 就绪', 'ok');
+  else if (local === 'downloadable' || local === 'downloading') setTranslateStatus('内置引擎 · 首次需下载模型', 'warn');
+  else if (ai.ready) setTranslateStatus('内置不可用 · 自动用 AI', 'warn');
+  else setTranslateStatus('需 Chrome 138+ 或配置 AI', 'warn');
+}
+
+/**
+ * 面板内提示条：文案与操作按钮由一个入口统一写入，
+ * 避免多个错误分支各自拼 DOM 造成文案与按钮错位。
+ */
+function renderTranslateNotice(text = '', actionLabel = '', action = null) {
+  const notice = $('#translate-notice');
+  const textNode = $('#translate-notice-text');
+  const actionButton = $('#translate-notice-action');
+  if (!notice || !textNode || !actionButton) return;
+
+  if (!text) {
+    notice.hidden = true;
+    actionButton.hidden = true;
+    actionButton.onclick = null;
+    return;
+  }
+
+  notice.hidden = false;
+  textNode.textContent = text;
+  actionButton.hidden = !actionLabel;
+  actionButton.textContent = actionLabel || '';
+  actionButton.onclick = actionLabel && typeof action === 'function' ? action : null;
+}
+
+/** 初始化：恢复引擎选择，并探测内置语言模型的本机状态 */
+async function initTranslateStatus() {
+  const select = $('#translate-engine');
+  if (select) select.value = state.translate.engine;
+  updateTranslateMeta();
+  refreshTranslateStatus();
+  state.translate.localState = await localAvailability({ source: 'en', target: 'zh' });
+  refreshTranslateStatus();
+}
+
+/**
+ * 执行一次翻译。
+ * 自动模式的处理顺序：内置模型可用就用内置（快、离线），
+ * 不可用或创建失败时退回 AI（准、需要 Key），全程只发一次结果。
+ */
+async function runTranslate({ engine: forcedEngine = '' } = {}) {
+  const input = $('#translate-input');
+  if (!input) return;
+
+  if (translateTimer) {
+    clearTimeout(translateTimer);
+    translateTimer = null;
+  }
+  state.translate.controller?.abort();
+  state.translate.controller = null;
+  const runId = ++state.translate.runId;
+
+  const raw = input.value.trim();
+  updateTranslateMeta();
+  if (!raw) {
+    resetTranslateOutput();
+    return;
+  }
+
+  const direction = detectDirection(raw);
+  updateTranslateMeta(direction);
+  const clipped = raw.length > MAX_INPUT_CHARS ? raw.slice(0, MAX_INPUT_CHARS) : raw;
+  const clipNote = raw.length > MAX_INPUT_CHARS
+    ? `文本较长，本次只翻译前 ${MAX_INPUT_CHARS} 个字符；可分段粘贴获取完整译文。`
+    : '';
+
+  // 语言方向会影响语言包可用性，每次翻译前都按当前文本探测一次
+  const availability = await localAvailability(direction);
+  if (runId !== state.translate.runId) return;
+  if (direction.target === 'zh') {
+    state.translate.localState = availability;
+  }
+
+  const pref = forcedEngine || state.translate.engine;
+  const ai = aiReadiness();
+  const localUsable = availability === 'available' || availability === 'downloadable' || availability === 'downloading';
+  let engine = '';
+  if (pref === 'ai') engine = ai.ready ? 'ai' : '';
+  else if (pref === 'local') engine = localUsable ? 'local' : '';
+  else engine = localUsable ? 'local' : ai.ready ? 'ai' : '';
+
+  if (!engine) {
+    const message = pref === 'ai'
+      ? ai.notice || 'AI 精翻尚未就绪，请先在设置中配置模型。'
+      : '内置翻译当前不可用（需要 Chrome 138+ 且可下载语言模型）。可升级浏览器，或在设置中配置 AI 模型后使用“AI 精翻”。';
+    setTranslateOutput('');
+    renderTranslateNotice(message, '去设置 AI', () => openOptions('ai'));
+    setTranslateStatus(pref === 'ai' ? 'AI 未配置' : '引擎不可用', 'danger');
+    return;
+  }
+
+  renderTranslateNotice(clipNote);
+  state.translate.busy = true;
+  state.translate.controller = new AbortController();
+  const { signal } = state.translate.controller;
+  setTranslateOutput('', { pending: true });
+  setTranslateStatus(engine === 'ai' ? 'AI 翻译中…' : '翻译中…', 'loading');
+  renderFooter();
+
+  try {
+    if (engine === 'local') {
+      const result = await translateLocal(clipped, {
+        signal,
+        onProgress: (progress) => {
+          if (runId !== state.translate.runId) return;
+          setTranslateStatus(`下载语言模型 ${Math.round(progress * 100)}%`, 'loading');
+        },
+        onChunk: (partial) => {
+          if (runId !== state.translate.runId) return;
+          setTranslateOutput(partial, { pending: true });
+        }
+      });
+      if (runId !== state.translate.runId) return;
+      setTranslateOutput(result.text);
+      state.translate.localState = 'available';
+      setTranslateStatus(`内置翻译 · ${result.direction.label}`, 'ok');
+    } else {
+      let buffer = '';
+      const result = await translateAI({
+        settings: state.settings,
+        text: clipped,
+        direction,
+        signal,
+        onDelta: (delta) => {
+          if (runId !== state.translate.runId) return;
+          buffer += delta;
+          setTranslateOutput(buffer, { pending: true });
+        }
+      });
+      if (runId !== state.translate.runId) return;
+      setTranslateOutput(result || buffer);
+      const profile = getActiveProfile(state.settings);
+      setTranslateStatus(`AI 精翻 · ${profile?.model || '完成'}`, 'ok');
+    }
+  } catch (error) {
+    if (runId !== state.translate.runId) return;
+    if (error?.name === 'AbortError') return;
+
+    // 自动模式下内置引擎临时失败（模型损坏、下载中断等）时静默改用 AI
+    if (engine === 'local' && pref === 'auto' && aiReadiness().ready) {
+      state.translate.busy = false;
+      state.translate.controller = null;
+      void runTranslate({ engine: 'ai' });
+      return;
+    }
+
+    setTranslateOutput('');
+    const aiReady = aiReadiness().ready;
+    const canUseAi = engine === 'local' && aiReady;
+    renderTranslateNotice(
+      `翻译失败：${error?.message || '请稍后重试。'}`,
+      canUseAi ? '改用 AI 精翻' : '去设置',
+      () => {
+        if (canUseAi) void runTranslate({ engine: 'ai' });
+        else openOptions('ai');
+      }
+    );
+    setTranslateStatus('翻译失败', 'danger');
+  } finally {
+    if (runId === state.translate.runId) {
+      state.translate.busy = false;
+      state.translate.controller = null;
+      renderFooter();
+    }
+  }
+}
+
+function bindTranslate() {
+  const input = $('#translate-input');
+  const select = $('#translate-engine');
+  if (!input || !select) return;
+
+  select.value = state.translate.engine;
+  select.addEventListener('change', () => {
+    state.translate.engine = TRANSLATE_ENGINES.includes(select.value) ? select.value : 'auto';
+    renderTranslateNotice('');
+    refreshTranslateStatus();
+    persistUiState();
+    if (input.value.trim()) scheduleTranslate(0);
+  });
+
+  input.addEventListener('input', () => {
+    updateTranslateMeta();
+    if (!input.value.trim()) {
+      cancelTranslate();
+      resetTranslateOutput();
+      renderTranslateNotice('');
+      return;
+    }
+    scheduleTranslate(TRANSLATE_TYPING_DELAY);
+  });
+
+  // paste 事件触发时 textarea 的值还没更新，放到下一轮事件循环读取
+  input.addEventListener('paste', () => {
+    setTimeout(() => {
+      updateTranslateMeta();
+      scheduleTranslate(TRANSLATE_PASTE_DELAY);
+    }, 0);
+  });
+
+  input.addEventListener('keydown', (event) => {
+    const mod = event.ctrlKey || event.metaKey;
+    if (mod && event.key === 'Enter') {
+      event.preventDefault();
+      void runTranslate();
+    }
+  });
+
+  const aiButton = $('#translate-ai');
+  if (aiButton) {
+    aiButton.addEventListener('click', () => {
+      const readiness = aiReadiness();
+      if (!readiness.ready) {
+        renderTranslateNotice(readiness.notice || 'AI 精翻尚未就绪，请先在设置中配置模型。', '去设置', () => openOptions('ai'));
+        setTranslateStatus('AI 未配置', 'danger');
+        return;
+      }
+      if (!input.value.trim()) {
+        input.focus();
+        return;
+      }
+      void runTranslate({ engine: 'ai' });
+    });
+  }
+
+  const copyButton = $('#translate-copy');
+  if (copyButton) {
+    copyButton.addEventListener('click', async () => {
+      const text = $('#translate-output')?.textContent || '';
+      if (!text.trim()) return;
+      const ok = await copyText(text);
+      toast(ok ? '译文已复制' : '复制失败，请手动选择文本复制');
+    });
+  }
+
+  const clearButton = $('#translate-clear');
+  if (clearButton) {
+    clearButton.addEventListener('click', () => {
+      cancelTranslate();
+      input.value = '';
+      updateTranslateMeta();
+      resetTranslateOutput();
+      renderTranslateNotice('');
+      input.focus();
+    });
+  }
+
+  // Esc 取消正在进行的翻译，与 AI 面板的操作习惯保持一致
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || state.tab !== 'translate' || !state.translate.busy) return;
+    cancelTranslate();
+    setTranslateStatus('已取消', 'off');
+    renderFooter();
+  });
+}
+
+/* ------------------------------------------------------------------ */
 /* 页脚与整体渲染                                                      */
 /* ------------------------------------------------------------------ */
 
@@ -3366,6 +3750,14 @@ function renderFooter() {
       ? '正在向所选平台发起查询…'
       : `聚合查询：已配置 ${configured} / ${SEARCH_PROVIDERS.length} 个平台`;
     hint.textContent = 'Ctrl+Enter 查询 · 可多选平台';
+    return;
+  }
+
+  if (state.tab === 'translate') {
+    count.textContent = state.translate.busy
+      ? '正在翻译，结果会边生成边显示…'
+      : '粘贴英文自动翻译 · 本地引擎不上传原文';
+    hint.textContent = state.translate.busy ? 'Esc 取消' : `${SHORTCUT.send} 立即翻译`;
     return;
   }
 

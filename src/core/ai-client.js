@@ -269,9 +269,20 @@ function classifyHttpError(status, bodyText, profile) {
 
 /**
  * 发起请求
- * @param {object} params { settings, platform, examples, question, history, signal, onDelta }
+ * @param {object} params { settings, platform, examples, question, history, signal, onDelta, systemPrompt }
+ * systemPrompt 用于翻译等独立场景：传入后完全替代默认的安全语法提示词，
+ * 不再拼接平台上下文与库内示例，避免无关规则干扰任务。
  */
-export async function requestAI({ settings, platform, examples = [], question, history = [], signal, onDelta }) {
+export async function requestAI({
+  settings,
+  platform,
+  examples = [],
+  question,
+  history = [],
+  signal,
+  onDelta,
+  systemPrompt = ''
+}) {
   const profile = await preflight(settings);
   const ai = settings.ai;
 
@@ -286,7 +297,13 @@ export async function requestAI({ settings, platform, examples = [], question, h
   }
 
   const endpoint = `${trimTrailingSlash(profile.baseUrl)}/chat/completions`;
-  const messages = buildMessages({ settings, platform, examples, question, history });
+  const customPrompt = String(systemPrompt || '').trim();
+  const messages = customPrompt
+    ? [
+        { role: 'system', content: customPrompt },
+        { role: 'user', content: String(question || '') }
+      ]
+    : buildMessages({ settings, platform, examples, question, history });
 
   // 导入的配置文件可能带来字符串或空值，转成 NaN 后 JSON 会变成 null 触发 400；
   // 这里统一回落默认值，保证请求体始终是合法数字

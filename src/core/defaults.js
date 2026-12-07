@@ -153,7 +153,7 @@ export function mergeSettings(input) {
   }
 
   // 标签页设置逐项校验，避免手改配置后写出不存在的 tab 或打开方式
-  const TAB_IDS = ['snippets', 'payloads', 'cyber', 'ai'];
+  const TAB_IDS = ['snippets', 'payloads', 'cyber', 'ai', 'translate'];
   merged.ui.defaultTab = TAB_IDS.includes(merged.ui.defaultTab) ? merged.ui.defaultTab : 'snippets';
   merged.ui.openMode = merged.ui.openMode === 'fixed' ? 'fixed' : 'last';
   merged.ui.frequentFirst = merged.ui.frequentFirst !== false;
