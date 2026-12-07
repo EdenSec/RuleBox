@@ -27,7 +27,7 @@ export const UPDATE_DEFAULT_PAGE = 'https://github.com/EdenSec/RuleBox';
 
 /**
  * 发布仓库的 manifest.json 直链。
- * 国内访问 GitHub raw 可能不稳定，因此同时准备 Gitee 与 GitCode 镜像，
+ * 国内访问 GitHub raw 可能不稳定，因此同时准备 jsDelivr 镜像、Gitee 与 GitCode，
  * 并行请求后取版本号最高的一个；任何单个来源失败都不影响其他来源。
  */
 export const UPDATE_SOURCES = [
@@ -35,6 +35,13 @@ export const UPDATE_SOURCES = [
     id: 'github',
     label: 'GitHub',
     manifestUrl: 'https://raw.githubusercontent.com/EdenSec/RuleBox/main/manifest.json',
+    pageUrl: 'https://github.com/EdenSec/RuleBox'
+  },
+  {
+    id: 'jsdelivr',
+    label: 'jsDelivr 镜像',
+    // jsDelivr 的 GitHub 镜像，国内访问通常比 raw.githubusercontent.com 稳定
+    manifestUrl: 'https://cdn.jsdelivr.net/gh/EdenSec/RuleBox@main/manifest.json',
     pageUrl: 'https://github.com/EdenSec/RuleBox'
   },
   {
