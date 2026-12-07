@@ -126,21 +126,48 @@ export function createNotebook() {
         : '';
       const listCommand = command === 'insertUnorderedList' || command === 'insertOrderedList';
       const headingCommand = Boolean(blockTag) && blockTag !== 'PRE';
-      const anchorNode = () => window.getSelection()?.anchorNode;
-      // 点代码块下方空白处时，浏览器会把光标放在 pre 末尾，看起来像在外面、实际还在里面。
-      // 列表和标题属于代码块外的普通排版，先退出代码块再执行，避免生成 <pre><ul> / <pre><h2> 这种嵌套结构。
-      const codeBlock = closestBlock(anchorNode(), new Set(['PRE']));
-      if (codeBlock && (listCommand || headingCommand)) {
-        exitCodeBlock(codeBlock);
-      } else if (listCommand) {
-        // 标题里点列表：先把标题恢复成普通段落，否则会生成 <h2><ul> 这样的嵌套
-        const heading = closestBlock(anchorNode(), new Set(['H1', 'H2', 'H3', 'H4']));
-        if (heading) document.execCommand('formatBlock', false, '<div>');
-      } else if (headingCommand) {
+      const anchorNode = window.getSelection()?.anchorNode || null;
+      const codeBlock = closestBlock(anchorNode, new Set(['PRE']));
+      const listBlock = closestBlock(anchorNode, new Set(['UL', 'OL']));
+      const headingBlock = closestBlock(anchorNode, new Set(['H1', 'H2', 'H3', 'H4']));
+
+      // 代码块内点列表 / 标题：就地转换代码块，保留内容，不再把光标甩到代码块外面。
+      // 这样 •、1.、</>、H 四个块级格式在同一个位置可以互相切换，不会出现“点了没反应”或跳走。
+      if (codeBlock) {
+        if (listCommand) {
+          convertBlockFormat(codeBlock, command === 'insertOrderedList' ? 'OL' : 'UL');
+          return;
+        }
+        if (headingCommand) {
+          convertBlockFormat(codeBlock, blockTag);
+          return;
+        }
+        if (blockTag === 'PRE') {
+          // 再点一次代码块：退出到普通段落，方便继续写正文
+          exitCodeBlock(codeBlock);
+          return;
+        }
+      }
+
+      // 列表 / 标题里点代码块：整块转成代码块，每行一条，避免生成 <pre><ul> 这种嵌套
+      if (blockTag === 'PRE' && listBlock) {
+        convertBlockFormat(listBlock, 'PRE');
+        return;
+      }
+      if (blockTag === 'PRE' && headingBlock) {
+        convertBlockFormat(headingBlock, 'PRE');
+        return;
+      }
+      // 标题里点列表：直接把标题内容转成列表，避免浏览器生成 <h2><ul> 或 <div><ul> 这类多余嵌套
+      if (listCommand && headingBlock) {
+        convertBlockFormat(headingBlock, command === 'insertOrderedList' ? 'OL' : 'UL');
+        return;
+      }
+
+      if (headingCommand) {
         // 列表里点标题：先取消列表，否则会生成 <h2><ul> 这样的嵌套
-        const list = closestBlock(anchorNode(), new Set(['UL', 'OL']));
-        if (list) {
-          document.execCommand(list.tagName === 'UL' ? 'insertUnorderedList' : 'insertOrderedList', false, null);
+        if (listBlock) {
+          document.execCommand(listBlock.tagName === 'UL' ? 'insertUnorderedList' : 'insertOrderedList', false, null);
         }
       }
       if (blockTag) {
@@ -290,6 +317,94 @@ export function createNotebook() {
       if (normalizeCodeBlock(pre)) changed = true;
     }
     return changed;
+  }
+
+  /**
+   * 把一个块里的内容按“行”取出来：文本里的换行、<br>、列表项、嵌套块都算换行。
+   * 转换格式时用行来重建结构，避免把多行代码揉成一行，也避免把列表项粘在一起。
+   */
+  function blockTextLines(block) {
+    let out = '';
+    const walk = (node) => {
+      for (const child of Array.from(node.childNodes)) {
+        if (child.nodeType === Node.TEXT_NODE) {
+          out += child.nodeValue;
+          continue;
+        }
+        if (child.nodeType !== Node.ELEMENT_NODE) continue;
+        const tag = child.tagName;
+        if (tag === 'BR') {
+          out += '\n';
+        } else if (tag === 'IMG') {
+          // 图片不参与文本转换，由调用方单独搬运
+          continue;
+        } else if (CODE_BLOCK_TAGS.has(tag)) {
+          walk(child);
+          out += '\n';
+        } else {
+          walk(child);
+        }
+      }
+    };
+    walk(block);
+
+    const lines = out.replace(/\r\n?/g, '\n').split('\n');
+    // 结构标签会在末尾留下额外换行，去掉尾部空行，避免转换后多一行空白
+    while (lines.length > 1 && !lines[lines.length - 1].trim()) lines.pop();
+    return lines.length ? lines : [''];
+  }
+
+  /**
+   * 就地转换块级格式：代码块、圆点列表、数字列表、标题之间互相切换。
+   * target 取 'UL' | 'OL' | 'PRE' | 'H2' 等标题标签；内容按行迁移，图片搬到新块后面，避免丢失。
+   */
+  function convertBlockFormat(block, target) {
+    if (!block || !block.isConnected) return;
+    const lines = blockTextLines(block);
+    const images = Array.from(block.querySelectorAll('img')).map((img) => img.cloneNode(true));
+
+    let replacement = null;
+    let caretNode = null;
+
+    if (target === 'UL' || target === 'OL') {
+      replacement = document.createElement(target);
+      lines.forEach((line) => {
+        const item = document.createElement('li');
+        if (line) {
+          item.textContent = line;
+        } else {
+          item.appendChild(document.createElement('br'));
+        }
+        replacement.appendChild(item);
+      });
+      caretNode = replacement.lastElementChild || replacement;
+    } else if (target === 'PRE') {
+      replacement = document.createElement('pre');
+      replacement.textContent = lines.join('\n');
+      caretNode = replacement;
+    } else {
+      replacement = document.createElement(target);
+      lines.forEach((line, index) => {
+        if (index > 0) replacement.appendChild(document.createElement('br'));
+        if (line) replacement.appendChild(document.createTextNode(line));
+      });
+      if (!replacement.firstChild) replacement.appendChild(document.createElement('br'));
+      caretNode = replacement;
+    }
+
+    block.replaceWith(replacement);
+
+    if (images.length) {
+      const holder = document.createElement('div');
+      images.forEach((img) => holder.appendChild(img));
+      replacement.after(holder);
+    }
+
+    // 转换后仍然保证下方有一行普通段落，光标不会又被锁在块里
+    ensureParagraphAfter(replacement);
+    placeCaretIn(caretNode, false);
+    markDirty();
+    syncToolbarState();
   }
 
   /** 打开笔记时给每个代码块补上可点击的普通段落，避免“看起来在外面、光标其实在 pre 里” */
