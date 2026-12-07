@@ -128,7 +128,9 @@ function detectCodec(text) {
   if (/^(\\["\\/bfnrtu])/.test(raw)) return { id: 'json', direction: 'decode' };
   if (/%[0-9a-f]{2}/i.test(raw)) return { id: 'url', direction: 'decode' };
   if (/^[0-9a-f]+$/i.test(raw) && raw.length % 2 === 0) return { id: 'hex', direction: 'decode' };
-  if (BASE64_HINT.test(raw) && raw.length >= 4) return { id: 'base64', direction: 'decode' };
+  if (BASE64_HINT.test(raw) && raw.length >= 4 && raw.length % 4 !== 1 && /[A-Za-z+/_-]/.test(raw)) {
+    return { id: 'base64', direction: 'decode' };
+  }
   return null;
 }
 
@@ -305,7 +307,12 @@ export function createToolsPanel({
         setHint(codecHint, '完成', 'ok');
       } else {
         output = codecDirection === 'decode' ? method.decode(input) : method.encode(input);
-        setHint(codecHint, '完成', 'ok');
+        if (codecDirection === 'decode' && output.includes('\uFFFD')) {
+          // 输入只是恰好由 Base64 / Hex 字符组成时也能“解开”，但结果是二进制而非文本
+          setHint(codecHint, '解码结果是二进制或非 UTF-8 文本，乱码属正常；可切到 Hex 查看真实字节，或确认输入是否选错了方法', 'warn');
+        } else {
+          setHint(codecHint, '完成', 'ok');
+        }
       }
       codecOutput.textContent = output;
     } catch (error) {
