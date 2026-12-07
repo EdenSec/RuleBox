@@ -1861,6 +1861,48 @@ body.is-fluid {
   display: none;
 }
 
+/* .rb-field 的 flex 布局会覆盖 UA 的 [hidden]，隐藏方向选择字段时必须显式处理 */
+.rb-field[hidden] {
+  display: none;
+}
+
+/* 编码 / 解码方向：分段控件，选中段即点击执行时的动作，避免按钮文字歧义 */
+.rb-seg {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  overflow: hidden;
+  border: 1px solid var(--rb-border);
+  border-radius: var(--rb-radius-sm);
+  background: var(--rb-bg-input);
+}
+
+.rb-seg-btn {
+  min-width: 0;
+  padding: 6px 4px;
+  border: 0;
+  border-right: 1px solid var(--rb-border);
+  background: transparent;
+  color: var(--rb-fg-muted);
+  font-size: 11px;
+  white-space: nowrap;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.rb-seg-btn:last-child {
+  border-right: 0;
+}
+
+.rb-seg-btn:hover {
+  background: var(--rb-bg-hover);
+  color: var(--rb-fg);
+}
+
+.rb-seg-btn.is-active {
+  background: var(--rb-accent-weak);
+  color: var(--rb-accent);
+  font-weight: 600;
+}
+
 .rb-tool-actions > .rb-spacer {
   flex: 1 1 auto;
 }

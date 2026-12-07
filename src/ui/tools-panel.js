@@ -171,18 +171,41 @@ export function createToolsPanel({
   /* ------------------------------ 编码 / 解码 ------------------------------ */
 
   const codecSelect = makeSelect(CODEC_METHODS.map((item) => ({ value: item.id, label: item.name })), 'base64');
-  const codecDirectionBtn = button('编码');
-  const codecAutoBtn = button('自动识别');
   const codecInput = textarea('输入要编码或解码的内容…', 4);
   const codecOutput = outputBox('结果会显示在这里');
   const codecHint = hintBox();
   const codecExtras = el('div', { className: 'rb-tool-row' });
+  const codecInLabel = el('span', { text: '输入' });
+  const codecOutLabel = el('span', { text: '输出' });
   const codecSwapBtn = button('交换');
   const codecUseBtn = button('回填');
   const codecCopyBtn = button('复制');
-  const codecRunBtn = button('执行', 'rb-btn rb-btn--sm rb-btn--primary');
+  const codecRunBtn = button('编码', 'rb-btn rb-btn--sm rb-btn--primary');
 
-  let codecDirection = 'encode';
+  // 方向用分段控件显式展示：选中的那一段就是点击执行时会做的事，避免“按钮文字是状态还是动作”的歧义
+  const CODEC_MODES = [
+    { id: 'encode', label: '编码' },
+    { id: 'decode', label: '解码' },
+    { id: 'auto', label: '自动识别' }
+  ];
+  const codecModeButtons = new Map();
+  const codecModeSeg = el('div', { className: 'rb-seg', attrs: { role: 'group', 'aria-label': '选择编码或解码' } });
+  for (const mode of CODEC_MODES) {
+    const btn = el('button', {
+      className: 'rb-seg-btn',
+      attrs: { type: 'button', 'aria-pressed': 'false', 'data-codec-mode': mode.id },
+      text: mode.label
+    });
+    btn.addEventListener('click', () => {
+      codecMode = mode.id;
+      syncCodecForm();
+    });
+    codecModeButtons.set(mode.id, btn);
+    codecModeSeg.append(btn);
+  }
+  const codecModeField = field('操作', codecModeSeg);
+
+  let codecMode = 'encode';
 
   const codecSection = el('section', {
     className: 'rb-tool-section',
@@ -190,19 +213,18 @@ export function createToolsPanel({
     dataset: { toolSection: 'codec' }
   }, [
     el('div', { className: 'rb-tool-row' }, [
-      field('方法', codecSelect, 'rb-grow'),
-      codecDirectionBtn,
-      codecAutoBtn
+      field('方法', codecSelect, 'rb-grow')
     ]),
+    codecModeField,
     el('div', { className: 'rb-tool-row' }, [codecExtras]),
     el('div', { className: 'rb-split' }, [
       el('div', { className: 'rb-pane' }, [
-        el('div', { className: 'rb-pane-head' }, [el('span', { text: '输入' })]),
+        el('div', { className: 'rb-pane-head' }, [codecInLabel]),
         codecInput
       ]),
       el('div', { className: 'rb-pane' }, [
         el('div', { className: 'rb-pane-head' }, [
-          el('span', { text: '输出' }),
+          codecOutLabel,
           el('span', { className: 'rb-tool-actions' }, [codecCopyBtn, codecUseBtn, codecSwapBtn])
         ]),
         codecOutput
@@ -212,26 +234,16 @@ export function createToolsPanel({
     codecHint
   ]);
 
-  codecDirectionBtn.addEventListener('click', () => {
-    codecDirection = codecDirection === 'encode' ? 'decode' : 'encode';
-    syncCodecForm();
-  });
-
   codecSelect.addEventListener('change', () => {
     syncCodecForm();
   });
 
   codecRunBtn.addEventListener('click', runCodec);
-  codecAutoBtn.addEventListener('click', () => {
-    const detected = detectCodec(codecInput.value);
-    if (!detected) {
-      setHint(codecHint, '未识别出明确编码，保持当前方法', 'warn');
-      return;
+  codecInput.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+      event.preventDefault();
+      runCodec();
     }
-    codecSelect.value = detected.id;
-    if (detected.direction) codecDirection = detected.direction;
-    syncCodecForm();
-    runCodec();
   });
   codecCopyBtn.addEventListener('click', () => {
     if (!codecOutput.textContent) return;
@@ -251,8 +263,15 @@ export function createToolsPanel({
 
   function syncCodecForm() {
     const method = getCodecMethod(codecSelect.value);
-    codecDirectionBtn.hidden = Boolean(method.special);
-    codecDirectionBtn.textContent = codecDirection === 'decode' ? '解码' : '编码';
+    // JWT / 时间戳 / 进制转换只有单一动作，没有编码、解码之分，此时隐藏方向选择
+    const hasDirection = !method.special || method.special === 'caesar';
+
+    codecModeField.hidden = !hasDirection;
+    for (const [id, btn] of codecModeButtons) {
+      const active = id === codecMode;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    }
     codecExtras.textContent = '';
 
     if (method.id === 'caesar') {
@@ -276,44 +295,91 @@ export function createToolsPanel({
       codecExtras.append(el('div', { className: 'rb-tool-hint', text: '只解析 header 与 payload，不校验签名。' }));
     }
 
-    codecInput.placeholder = method.special === 'timestamp'
-      ? '输入 Unix 时间戳或日期时间，例如 1700000000 / 2023-11-14 22:13:20'
-      : '输入要编码或解码的内容…';
+    // 执行按钮直接写明点击后会发生什么，不再使用含糊的“执行”
+    if (method.special === 'jwt') {
+      codecRunBtn.textContent = '解析 JWT';
+    } else if (method.special === 'timestamp') {
+      codecRunBtn.textContent = '转换时间';
+    } else if (method.special === 'radix') {
+      codecRunBtn.textContent = '转换进制';
+    } else if (codecMode === 'auto') {
+      codecRunBtn.textContent = '自动识别并执行';
+    } else {
+      codecRunBtn.textContent = codecMode === 'decode' ? '解码' : '编码';
+    }
+
+    codecOutLabel.textContent = hasDirection
+      ? (codecMode === 'auto' ? '输出（自动识别）' : codecMode === 'decode' ? '输出（解码结果）' : '输出（编码结果）')
+      : '输出';
+
+    if (method.special === 'timestamp') {
+      codecInput.placeholder = '输入 Unix 时间戳或日期时间，例如 1700000000 / 2023-11-14 22:13:20';
+    } else if (method.special === 'jwt') {
+      codecInput.placeholder = '粘贴 JWT，例如 eyJhbGciOiJIUzI1NiIs…';
+    } else if (method.special === 'radix') {
+      codecInput.placeholder = '输入要转换的数字，例如 FF';
+    } else if (method.special === 'caesar') {
+      codecInput.placeholder = '输入要位移的文本…';
+    } else if (codecMode === 'auto') {
+      codecInput.placeholder = '粘贴内容，自动识别编码类型并执行…';
+    } else if (codecMode === 'decode') {
+      codecInput.placeholder = '输入要解码的内容…';
+    } else {
+      codecInput.placeholder = '输入要编码的内容…';
+    }
   }
 
   function runCodec() {
-    const method = getCodecMethod(codecSelect.value);
     const input = codecInput.value;
     if (!input.trim()) {
       setHint(codecHint, '请先输入内容', 'warn');
       return;
     }
 
+    let autoNote = '';
+    let detected = null;
+    if (codecMode === 'auto') {
+      detected = detectCodec(input);
+      if (!detected) {
+        setHint(codecHint, '未能识别编码类型，请手动选择方法，或切换为「编码 / 解码」后重试', 'warn');
+        return;
+      }
+      if (detected.id !== codecSelect.value) codecSelect.value = detected.id;
+      autoNote = `已自动识别为 ${getCodecMethod(codecSelect.value).name}`;
+      syncCodecForm();
+    }
+
+    const method = getCodecMethod(codecSelect.value);
+    // 自动模式由识别结果决定方向；识别不出方向时按解码处理，粘贴的通常是已编码内容
+    const direction = method.special ? 'decode' : codecMode === 'auto' ? (detected?.direction || 'decode') : codecMode;
+    const prefix = autoNote ? `${autoNote}，` : '';
+
     try {
       let output = '';
       if (method.special === 'jwt') {
         const parsed = decodeJwt(input);
         output = `${parsed.header}\n\n${parsed.payload}`;
-        setHint(codecHint, '签名未校验，仅用于查看声明内容', 'warn');
+        setHint(codecHint, `${prefix}签名未校验，仅用于查看声明内容`, 'warn');
       } else if (method.special === 'caesar') {
         const shift = Number(codecExtras.querySelector('[data-role="codec-caesar-shift"]')?.value || 3);
-        output = codecDirection === 'decode' ? caesarDecode(input, shift) : caesarShift(input, shift);
-        setHint(codecHint, '完成', 'ok');
+        output = direction === 'decode' ? caesarDecode(input, shift) : caesarShift(input, shift);
+        setHint(codecHint, `${prefix}${direction === 'decode' ? '位移解码' : '位移编码'}完成`, 'ok');
       } else if (method.special === 'timestamp') {
         output = convertTimestamp(input);
-        setHint(codecHint, '完成', 'ok');
+        setHint(codecHint, `${prefix}时间转换完成`, 'ok');
       } else if (method.special === 'radix') {
         const from = Number(codecExtras.querySelector('[data-role="codec-radix-from"]')?.value || 10);
         const to = Number(codecExtras.querySelector('[data-role="codec-radix-to"]')?.value || 10);
         output = convertRadix(input, from, to);
-        setHint(codecHint, '完成', 'ok');
+        setHint(codecHint, `${prefix}进制转换完成`, 'ok');
       } else {
-        output = codecDirection === 'decode' ? method.decode(input) : method.encode(input);
-        if (codecDirection === 'decode' && output.includes('\uFFFD')) {
+        output = direction === 'decode' ? method.decode(input) : method.encode(input);
+        if (direction === 'decode' && output.includes('\uFFFD')) {
           // 输入只是恰好由 Base64 / Hex 字符组成时也能“解开”，但结果是二进制而非文本
-          setHint(codecHint, '解码结果是二进制或非 UTF-8 文本，乱码属正常；可切到 Hex 查看真实字节，或确认输入是否选错了方法', 'warn');
+          setHint(codecHint, `${prefix}解码结果是二进制或非 UTF-8 文本，乱码属正常；可切到 Hex 查看真实字节，或确认方法是否选错`, 'warn');
         } else {
-          setHint(codecHint, '完成', 'ok');
+          const action = direction === 'decode' ? '解码' : '编码';
+          setHint(codecHint, autoNote ? `${autoNote}，已按${action}执行` : `${method.name}${action}完成`, 'ok');
         }
       }
       codecOutput.textContent = output;
