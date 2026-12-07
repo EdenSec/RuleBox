@@ -35,6 +35,11 @@ export function createCookieView({ mount }) {
   let loading = false;
   let lastStatus = '';
   let pendingOrigin = '';
+  let lastSignature = '';
+
+  // 侧边栏常驻时 Cookie 会被站点在后台刷新（如登录态轮换），定时对比一次，
+  // 有变化才重绘，避免用户看到过期令牌；popup 单次打开也有兜底。
+  const AUTO_REFRESH_MS = 5000;
 
   const originNode = el('span', { className: 'rb-cookie-origin', text: '未读取当前站点' });
   const titleNode = el('span', { text: '' });
@@ -222,6 +227,7 @@ export function createCookieView({ mount }) {
       authBtn.hidden = true;
       const list = await chrome.cookies.getAll({ url: pageUrl });
       cookies = sortCookies(list || []);
+      lastSignature = signatureOf(cookies);
       renderList();
       if (!cookies.length) setHint('当前站点没有可读取的 Cookie', '');
     } catch (error) {
@@ -234,6 +240,12 @@ export function createCookieView({ mount }) {
     } finally {
       setBusy(false);
     }
+  }
+
+  function signatureOf(list) {
+    return list
+      .map((cookie) => [cookie.name, cookie.value, cookie.expirationDate || 0, cookie.path || '', cookie.domain || ''].join('\u0000'))
+      .join('\u0001');
   }
 
   async function hasOriginPermission(origin) {
@@ -268,12 +280,54 @@ export function createCookieView({ mount }) {
     }
   }
 
+  /**
+   * 静默刷新：切回工具面板、页面可见或定时触发时，只在 Cookie 真正变化时重绘，
+   * 不打断用户的筛选、隐藏值和滚动位置。
+   */
+  async function refreshQuietly() {
+    if (loading) return;
+    if (document.visibilityState !== 'visible' || !wrap.classList.contains('is-active')) return;
+    const hostPanel = wrap.closest('.rb-panel');
+    if (hostPanel && hostPanel.hidden) return;
+    if (!chrome.cookies?.getAll || !chrome.tabs?.query) return;
+
+    try {
+      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      const url = tab?.url || '';
+      if (!url || isRestrictedUrl(url) || !/^https?:/i.test(url)) return;
+
+      const origin = new URL(url).origin;
+      // 切换到了另一个站点：走完整读取流程，必要时重新提示授权
+      if (!pageUrl || new URL(pageUrl).origin !== origin) {
+        await readCookies();
+        return;
+      }
+      // 未授权时不要自动重试，等用户点「授权本站」
+      if (!authBtn.hidden) return;
+      if (!(await hasOriginPermission(origin))) return;
+
+      const list = sortCookies((await chrome.cookies.getAll({ url })) || []);
+      const signature = signatureOf(list);
+      if (signature === lastSignature) return;
+
+      lastSignature = signature;
+      cookies = list;
+      if (!cookies.length) lastStatus = '';
+      pageTitle = tab?.title || '';
+      titleNode.textContent = pageTitle && pageTitle !== pageUrl ? pageTitle : '';
+      renderList();
+    } catch {
+      /* 自动刷新失败时保持现状，用户仍可点「刷新」手动读取 */
+    }
+  }
+
   function reset() {
     cookies = [];
     keyword = '';
     hideValues = false;
     lastStatus = '';
     pendingOrigin = '';
+    lastSignature = '';
     authBtn.hidden = true;
     searchInput.value = '';
     hideCheck.checked = false;
@@ -290,6 +344,16 @@ export function createCookieView({ mount }) {
   // 初始化时先给一个空状态提示
   reset();
   setHint('点击“刷新”读取当前站点 Cookie');
+
+  window.setInterval(() => {
+    void refreshQuietly();
+  }, AUTO_REFRESH_MS);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') void refreshQuietly();
+  });
+  window.addEventListener('focus', () => {
+    void refreshQuietly();
+  });
 
   return {
     element: wrap,
