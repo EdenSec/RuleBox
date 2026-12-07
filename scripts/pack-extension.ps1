@@ -44,13 +44,17 @@ Get-ChildItem $stage -Recurse -Force -ErrorAction SilentlyContinue |
 Write-Host "== 敏感信息扫描 ==" -ForegroundColor Cyan
 $rules = @(
   @{ Name = '本机绝对路径'; Pattern = '[A-Za-z]:\\\\?(Users|Temp|RuleBox)' },
-  @{ Name = '个人标识';     Pattern = 'YOUR_WINDOWS_USERNAME|YOUR_REAL_NAME' },
   @{ Name = '邮箱地址';     Pattern = '[A-Za-z0-9._%+-]+@(?!example\.(com|org|net))[A-Za-z0-9.-]+\.(com|cn|net|org)' },
   @{ Name = 'OpenAI 密钥';  Pattern = 'sk-[A-Za-z0-9]{20,}' },
   @{ Name = 'GitHub Token'; Pattern = 'gh[pousr]_[A-Za-z0-9]{20,}' },
   @{ Name = 'AWS AccessKey'; Pattern = 'AKIA[0-9A-Z]{16}' },
   @{ Name = '私钥文件头';   Pattern = 'BEGIN (RSA|OPENSSH|EC|PRIVATE) KEY' }
 )
+# 个人标识：运行时通过环境变量 RULEBOX_PRIVATE_MARKERS 提供（多个用 | 分隔），
+# 不把真实姓名或本机用户名写进仓库，未设置时跳过该规则
+if ($env:RULEBOX_PRIVATE_MARKERS) {
+  $rules += @{ Name = '个人标识'; Pattern = $env:RULEBOX_PRIVATE_MARKERS }
+}
 $hits = @()
 $textExt = @('.js', '.json', '.html', '.css', '.md', '.txt')
 foreach ($file in Get-ChildItem $stage -Recurse -File) {
