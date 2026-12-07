@@ -41,7 +41,7 @@
 ### Task 1: 编码基础与编码方法
 
 **Files:**
-- Create: `d:\RuleBox\src\core\codec.js`
+- Create: `src/core/codec.js`
 - Test: `%TEMP%\rulebox-crypto-tests\codec.test.mjs`（临时文件，不提交）
 
 - [ ] **Step 1: 写失败测试**
@@ -57,7 +57,7 @@ import {
   htmlEntityEncode, htmlEntityDecode, unicodeEscape, unicodeUnescape,
   rot13, caesarShift, caesarDecode, timestampToDate, dateToTimestamp,
   convertRadix, jsonEscape, jsonUnescape, decodeJwt, getCodecMethod
-} from 'file:///D:/RuleBox/src/core/codec.js';
+} from 'src/core/codec.js';
 
 assert.equal(bytesToHex(utf8Encode('中')), 'e4b8ad');
 assert.equal(utf8Decode(hexToBytes('e4b8ad')), '中');
@@ -126,7 +126,7 @@ Expected: `ERR_MODULE_NOT_FOUND`，提示找不到 `codec.js`。
 
 - [ ] **Step 3: 实现 codec.js**
 
-创建 `d:\RuleBox\src\core\codec.js`：
+创建 `src/core/codec.js`：
 
 ```js
 /**
@@ -586,7 +586,7 @@ git commit -m "feat(tools): 新增编码解码核心模块"
 ### Task 2: 纯 JS MD5
 
 **Files:**
-- Create: `d:\RuleBox\src\core\md5.js`
+- Create: `src/core/md5.js`
 - Test: `%TEMP%\rulebox-crypto-tests\md5.test.mjs`（临时文件，不提交）
 
 - [ ] **Step 1: 写失败测试**
@@ -596,8 +596,8 @@ git commit -m "feat(tools): 新增编码解码核心模块"
 ```js
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
-import { md5Bytes, md5Hex } from 'file:///D:/RuleBox/src/core/md5.js';
-import { bytesToHex, utf8Encode } from 'file:///D:/RuleBox/src/core/codec.js';
+import { md5Bytes, md5Hex } from 'src/core/md5.js';
+import { bytesToHex, utf8Encode } from 'src/core/codec.js';
 
 assert.equal(md5Hex(''), 'd41d8cd98f00b204e9800998ecf8427e');
 assert.equal(md5Hex('abc'), '900150983cd24fb0d6963f7d28e17f72');
@@ -622,7 +622,7 @@ Expected: `ERR_MODULE_NOT_FOUND`。
 
 - [ ] **Step 3: 实现 md5.js**
 
-创建 `d:\RuleBox\src\core\md5.js`：
+创建 `src/core/md5.js`：
 
 ```js
 /**
@@ -742,7 +742,7 @@ git commit -m "feat(tools): 新增纯 JS MD5 实现"
 ### Task 3: 哈希计算、HMAC 与格式识别
 
 **Files:**
-- Create: `d:\RuleBox\src\core\hash.js`
+- Create: `src/core/hash.js`
 - Test: `%TEMP%\rulebox-crypto-tests\hash.test.mjs`（临时文件，不提交）
 
 - [ ] **Step 1: 写失败测试**
@@ -754,7 +754,7 @@ import assert from 'node:assert/strict';
 import { createHash, createHmac } from 'node:crypto';
 import {
   HASH_ALGOS, computeHash, computeHmac, computeHashes, splitBatch, identifyHash
-} from 'file:///D:/RuleBox/src/core/hash.js';
+} from 'src/core/hash.js';
 
 assert.equal(await computeHash('md5', 'abc'), '900150983cd24fb0d6963f7d28e17f72');
 assert.equal(
@@ -806,7 +806,7 @@ Expected: `ERR_MODULE_NOT_FOUND`。
 
 - [ ] **Step 3: 实现 hash.js**
 
-创建 `d:\RuleBox\src\core\hash.js`：
+创建 `src/core/hash.js`：
 
 ```js
 /**
@@ -985,7 +985,7 @@ git commit -m "feat(tools): 新增哈希计算与格式识别"
 ### Task 4: 对称加解密
 
 **Files:**
-- Create: `d:\RuleBox\src\core\symmetric.js`
+- Create: `src/core/symmetric.js`
 - Test: `%TEMP%\rulebox-crypto-tests\symmetric.test.mjs`（临时文件，不提交）
 
 - [ ] **Step 1: 写失败测试**
@@ -997,8 +997,8 @@ import assert from 'node:assert/strict';
 import {
   CIPHER_ALGOS, parseBytes, formatBytes, deriveKeyFromPassword,
   rc4, xorBytes, runSymmetricTransform, isOpenSslSalted
-} from 'file:///D:/RuleBox/src/core/symmetric.js';
-import { bytesToHex } from 'file:///D:/RuleBox/src/core/codec.js';
+} from 'src/core/symmetric.js';
+import { bytesToHex } from 'src/core/codec.js';
 
 assert.equal(formatBytes(parseBytes('00ff10', 'hex'), 'hex'), '00ff10');
 assert.equal(formatBytes(parseBytes('aGVsbG8=', 'base64'), 'utf8'), 'hello');
@@ -1109,7 +1109,7 @@ Expected: `ERR_MODULE_NOT_FOUND`。
 
 - [ ] **Step 3: 实现 symmetric.js**
 
-创建 `d:\RuleBox\src\core\symmetric.js`：
+创建 `src/core/symmetric.js`：
 
 ```js
 /**
@@ -1437,7 +1437,7 @@ git commit -m "feat(tools): 新增对称加解密与口令派生"
 ### Task 5: 哈希反查适配器
 
 **Files:**
-- Create: `d:\RuleBox\src\core\hash-lookup.js`
+- Create: `src/core/hash-lookup.js`
 - Test: `%TEMP%\rulebox-crypto-tests\hash-lookup.test.mjs`（临时文件，不提交）
 
 - [ ] **Step 1: 写失败测试**
@@ -1448,7 +1448,7 @@ git commit -m "feat(tools): 新增对称加解密与口令派生"
 import assert from 'node:assert/strict';
 import {
   LOOKUP_PROVIDERS, getLookupProvider, normalizeLookupHashes, sortLookupResults
-} from 'file:///D:/RuleBox/src/core/hash-lookup.js';
+} from 'src/core/hash-lookup.js';
 
 const md5 = '900150983cd24fb0d6963f7d28e17f72';
 const md5b = '0cc175b9c0f1b6a831c399e269772661';
@@ -1503,7 +1503,7 @@ Expected: `ERR_MODULE_NOT_FOUND`。
 
 - [ ] **Step 3: 实现 hash-lookup.js**
 
-创建 `d:\RuleBox\src\core\hash-lookup.js`：
+创建 `src/core/hash-lookup.js`：
 
 ```js
 /**
@@ -1669,7 +1669,7 @@ git commit -m "feat(tools): 新增哈希反查平台适配器"
 ### Task 6: Cookie 格式化
 
 **Files:**
-- Create: `d:\RuleBox\src\core\cookie.js`
+- Create: `src/core/cookie.js`
 - Test: `%TEMP%\rulebox-crypto-tests\cookie.test.mjs`（临时文件，不提交）
 
 - [ ] **Step 1: 写失败测试**
@@ -1681,7 +1681,7 @@ import assert from 'node:assert/strict';
 import {
   sortCookies, filterCookies, formatCookieHeader, formatCookieLines,
   formatCookieJson, formatCookieCurl, cookieFlags, maskCookieValue
-} from 'file:///D:/RuleBox/src/core/cookie.js';
+} from 'src/core/cookie.js';
 
 const cookies = [
   { name: 'sid', value: 'abc123', domain: '.example.com', path: '/', secure: true, httpOnly: true, sameSite: 'lax', session: true },
@@ -1727,7 +1727,7 @@ Expected: `ERR_MODULE_NOT_FOUND`。
 
 - [ ] **Step 3: 实现 cookie.js**
 
-创建 `d:\RuleBox\src\core\cookie.js`：
+创建 `src/core/cookie.js`：
 
 ```js
 /**
