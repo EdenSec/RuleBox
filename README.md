@@ -2,7 +2,7 @@
 
 <div align="center">
 
-![Version](https://img.shields.io/badge/version-2.3.0-blue) ![Chrome](https://img.shields.io/badge/Chrome-116%2B-green) ![Edge](https://img.shields.io/badge/Edge-116%2B-green) ![Manifest](https://img.shields.io/badge/Manifest-V3-3fb950) ![License](https://img.shields.io/badge/license-MIT-3fb950) ![Build](https://img.shields.io/badge/build-none-3fb950) ![Backend](https://img.shields.io/badge/backend-none-3fb950) ![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)
+![Version](https://img.shields.io/badge/version-2.4.2-blue) ![Chrome](https://img.shields.io/badge/Chrome-116%2B-green) ![Edge](https://img.shields.io/badge/Edge-116%2B-green) ![Manifest](https://img.shields.io/badge/Manifest-V3-3fb950) ![License](https://img.shields.io/badge/license-MIT-3fb950) ![Build](https://img.shields.io/badge/build-none-3fb950) ![Backend](https://img.shields.io/badge/backend-none-3fb950) ![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)
 
 **面向网络安全工程师的浏览器速取面板** — 测绘语法、安全测试 Payload、聚合查询、AI 助手、中英翻译、加解密工具箱，六者合一，一键复制。
 
@@ -30,6 +30,17 @@
 - 🧰 **加解密工具箱**：Base64 / URL / Hex / Base32 / Base58 / JWT / ROT13 等编码解码，MD5 / SHA / HMAC 哈希，AES / RC4 / XOR 加解密，支持哈希格式识别与可选的反查平台对接；另有当前站点 Cookie 提取
 
 目前内置 **963 条语法、361 条 Payload、20 条 AI 提示词**，全部可搜索、可筛选、可收藏。
+
+### v2.4 新增
+
+- **版本更新提醒**：扩展安装、浏览器启动时各检查一次，之后每 6 小时自动检查发布仓库的版本号
+- **面板顶部横幅**：发现新版本时在面板顶部显示「发现新版本 vX.Y.Z」，可直接打开发布页，点「忽略」后不再提示该版本（出现更高版本会重新提醒）
+- **多个检查来源**：GitHub raw、jsDelivr 镜像、Gitee、GitCode 并行读取 `manifest.json`，取版本号最高的一个；单个来源失败不影响其他来源
+- **只读版本号**：检查过程只读取 `manifest.json` 里的版本字段，不下载、不执行任何远端代码
+- **设置页更新分区**：可关闭自动检查、手动点「检查更新」、查看当前版本与上次检查时间，并提供 GitHub / GitCode 项目地址
+- **手动检查更新**：面板打开时若距上次检查超过 24 小时，会顺手补查一次
+
+> 新版本只在面板顶部以横幅提示，工具栏图标不做任何改动，避免图标变化造成困惑。
 
 ### v2.3 新增
 
@@ -241,10 +252,17 @@
 本项目是标准的 Manifest V3 扩展，**无需构建、无需打包**，直接加载源码目录即可。
 
 ```bash
+# GitHub
 git clone https://github.com/EdenSec/RuleBox.git
+
+# GitCode 镜像（国内访问更快）
+git clone https://gitcode.com/EdenSec/RuleBox.git
 ```
 
 也可以直接下载仓库 ZIP 后解压。
+
+- GitHub：https://github.com/EdenSec/RuleBox
+- GitCode：https://gitcode.com/EdenSec/RuleBox
 
 ### Chrome
 
@@ -264,9 +282,13 @@ git clone https://github.com/EdenSec/RuleBox.git
 
 ### 更新
 
-- 通过 Git 使用：`git pull` 后，在扩展管理页点击 RuleBox 卡片上的刷新按钮
-- 通过 ZIP 使用：重新下载并解压覆盖原目录，再点击刷新
-- 如果界面没有变化，关闭并重新打开面板
+RuleBox 以源码方式分发，没有应用商店的自动更新，拉到新代码后需要手动重新加载扩展：
+
+- 通过 Git 使用：`git pull` 后，在扩展管理页点击 RuleBox 卡片上的刷新按钮（重新加载）
+- 通过 ZIP 使用：重新下载并解压覆盖原目录，再点击刷新按钮
+- 如果界面没有变化，关闭并重新打开面板；修改 `manifest.json` 后必须重新加载扩展才会生效
+- 自动检查到新版本时，面板顶部会出现横幅；也可以到「设置 → 更新」手动点「检查更新」
+- 更新完成后横幅会按新的版本号自动消失，不需要手动清理
 
 ---
 
@@ -392,6 +414,7 @@ RuleBox 没有后端服务，不上传语法库、Payload、收藏、历史，�
 | `clipboardWrite` | 点击复制时写入剪贴板 |
 | `contextMenus` | 提供「在 RuleBox 中搜索」右键菜单 |
 | `sidePanel` | 侧边栏常驻模式 |
+| `alarms` | 每 6 小时定时检查一次新版本，只读取发布仓库 `manifest.json` 的版本号 |
 | `cookies` | 读取当前标签页 Cookie，供「工具 → Cookie 提取」使用；仅在你打开工具时读取，不写入、不删除 |
 | `activeTab` | 点击扩展图标时临时获得当前标签页访问权限，用于读取当前站点地址 |
 | `host_permissions` | 所有 http / https 站点（Cookie 提取需要任意站点可读；同时用于自定义 AI 端点与哈希反查域名），以及各测绘平台与本地 Ollama 的 API 域名 |
@@ -410,7 +433,7 @@ RuleBox 没有后端服务，不上传语法库、Payload、收藏、历史，�
 
 **会把我的数据上传吗？**
 
-不会。只有在你启用 AI 并主动发起请求时，才会把当前输入、对话历史和命中的少量示例发给你选择的 AI 供应商；只有在你手动点击哈希反查时，才会把待查哈希发给所选反查平台。不启用 AI、不使用聚合查询与哈希反查时，扩展不会向外部服务器发起请求；编码、哈希与加解密均在本地完成。
+不会。只有在你启用 AI 并主动发起请求时，才会把当前输入、对话历史和命中的少量示例发给你选择的 AI 供应商；只有在你手动点击哈希反查时，才会把待查哈希发给所选反查平台；只有在你执行测绘查询时，才会把语法发往所选平台。除此之外，更新检查会定期请求发布仓库的 `manifest.json`，只读取版本号，不上传本地任何数据。不启用这些功能时，编码、哈希与加解密均在本地完成，扩展不会向外部服务器发起请求。
 
 **有 Chrome 应用商店版本吗？**
 
@@ -465,7 +488,7 @@ RuleBox/
 ├─ icons/                     # 扩展图标（16/32/48/128）
 ├─ assets/                    # README 截图与动图
 ├─ src/
-│  ├─ background/             # Service Worker（右键菜单 / 侧边栏 / 聚合查询）
+│  ├─ background/             # Service Worker（右键菜单 / 侧边栏 / 聚合查询 / 更新检查）
 │  ├─ core/                   # 核心逻辑（存储、数据、搜索、模板、AI、平台适配…）
 │  ├─ data/                   # 内置 JSON 数据（平台 / 语法 / Payload / 提示词）
 │  ├─ options/                # 设置页（HTML/CSS）

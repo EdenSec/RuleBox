@@ -461,7 +461,7 @@ async function renderUpdateBanner() {
   banner.hidden = false;
 }
 
-/** 忽略当前提示的版本；后台同时会清掉工具栏角标 */
+/** 忽略当前提示的版本；后台记录该版本后，面板不再显示横幅 */
 async function dismissUpdateBanner() {
   const banner = $('#update-banner');
   const stored = await getItems(STORAGE_KEYS.updateInfo);

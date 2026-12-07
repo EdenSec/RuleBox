@@ -5,7 +5,7 @@
  * 2. 维护右键菜单：选中网页文本 → 写入 rb.pendingSearch 并打开面板搜索；
  * 3. 维护侧边栏可用性（跟随设置里的 features.sidePanel 开关）；
  * 4. 响应设置页的 rb:sync 消息，保持菜单 / 侧边栏与设置一致；
- * 5. 定时读取发布仓库的 manifest.json，发现新版本时点亮工具栏角标。
+ * 5. 定时读取发布仓库的 manifest.json，发现新版本时写入缓存，由面板顶部横幅提示。
  *
  * 约束：本文件不得引入任何依赖 document / window 的模块，
  * 避免 Service Worker 环境下报错；只允许 chrome.* API 与纯逻辑模块。
@@ -17,13 +17,10 @@ import {
   UPDATE_ALARM_NAME,
   UPDATE_CHECK_INTERVAL_MINUTES,
   UPDATE_FETCH_TIMEOUT_MS,
-  UPDATE_BADGE_TEXT,
-  UPDATE_BADGE_COLOR,
   UPDATE_SOURCES,
   readManifestVersion,
   compareVersions,
-  isNewerVersion,
-  resolveUpdateState
+  isNewerVersion
 } from '../core/update-check.js';
 import {
   isSearchProviderId,
@@ -114,23 +111,6 @@ async function readUpdateInfo() {
   }
 }
 
-/**
- * 按“缓存版本 vs 真实当前版本”重算并刷新工具栏角标。
- * 用户手动更新扩展后，旧缓存不能再显示“有新版本”，因此角标不直接信任缓存。
- */
-async function syncUpdateBadge() {
-  if (!chrome.action?.setBadgeText) return;
-  try {
-    const [settings, info] = await Promise.all([getSettings(), readUpdateInfo()]);
-    const updateState = resolveUpdateState(info, getCurrentVersion());
-    const show = settings.features.updateCheck !== false && updateState.show;
-    await chrome.action.setBadgeText({ text: show ? UPDATE_BADGE_TEXT : '' });
-    if (show) await chrome.action.setBadgeBackgroundColor({ color: UPDATE_BADGE_COLOR });
-  } catch (error) {
-    console.error('[RuleBox] 刷新更新角标失败', error);
-  }
-}
-
 /** 拉取单个发布仓库的 manifest.json；网络失败或内容异常一律返回 null */
 async function fetchRemoteVersion(source) {
   const controller = new AbortController();
@@ -186,7 +166,6 @@ async function checkForUpdate({ manual = false } = {}) {
       checkedAt: Date.now()
     };
     await setItems({ [STORAGE_KEYS.updateInfo]: info });
-    await syncUpdateBadge();
     return { ok: true, ...info };
   } catch (error) {
     console.error('[RuleBox] 检查更新失败', error);
@@ -201,7 +180,6 @@ async function dismissUpdate(version) {
   const target = String(version || info.latestVersion || '').trim();
   if (!target) return { ok: true };
   await setItems({ [STORAGE_KEYS.updateInfo]: { ...info, dismissedVersion: target } });
-  await syncUpdateBadge();
   return { ok: true, dismissedVersion: target };
 }
 
@@ -257,22 +235,17 @@ chrome.runtime.onInstalled.addListener(async () => {
   }
   await syncFeatures();
   ensureUpdateAlarm();
-  // 刚完成更新时先按新版本清掉旧角标，再检查远端是否还有更高版本
-  await syncUpdateBadge();
   await checkForUpdate();
 });
 
 // 浏览器启动：补建定时任务并立即检查一次，保证长期不重装也能收到提醒
 chrome.runtime.onStartup.addListener(() => {
   ensureUpdateAlarm();
-  void syncUpdateBadge();
   void checkForUpdate();
 });
 
 // Service Worker 每次被唤醒都同步一次，保证菜单 / 侧边栏与存储设置一致
 void syncFeatures();
-// 角标跟随真实当前版本重算，避免手动更新扩展后仍显示旧提醒
-void syncUpdateBadge();
 
 const SEARCH_TIMEOUT_MS = 20000;
 const SEARCH_MAX_PROVIDERS = 7;
@@ -594,7 +567,6 @@ async function handleHashLookup(message, sender) {
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type === 'rb:sync') {
     void syncFeatures();
-    void syncUpdateBadge();
     return;
   }
   if (message?.type === 'rb:check-update') {

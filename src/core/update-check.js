@@ -18,10 +18,6 @@ export const UPDATE_FETCH_TIMEOUT_MS = 8000;
 // 面板打开时若距上次检查超过该时长，则顺手触发一次后台检查
 export const UPDATE_REQUEST_STALE_MS = 24 * 60 * 60 * 1000;
 
-// 工具栏角标
-export const UPDATE_BADGE_TEXT = 'NEW';
-export const UPDATE_BADGE_COLOR = '#d29922';
-
 // 兜底跳转地址（没有记录来源时使用）
 export const UPDATE_DEFAULT_PAGE = 'https://github.com/EdenSec/RuleBox';
 
