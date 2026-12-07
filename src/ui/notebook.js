@@ -121,18 +121,20 @@ export function createNotebook() {
     button.addEventListener('click', () => {
       editor.focus();
       restoreSelection();
-      if (command === 'formatBlock') {
-        const tag = String(value || '').replace(/[<>]/g, '').toUpperCase();
+      const blockTag = command === 'formatBlock'
+        ? String(value || '').replace(/[<>]/g, '').toUpperCase()
+        : '';
+      if (blockTag) {
         let current = '';
         try {
           current = String(document.queryCommandValue('formatBlock') || '').replace(/[<>]/g, '').toUpperCase();
         } catch {
           current = '';
         }
-        const inside = closestBlock(window.getSelection()?.anchorNode, new Set([tag]));
+        const inside = closestBlock(window.getSelection()?.anchorNode, new Set([blockTag]));
         // 再次点击同一格式视为退出：代码块插入新段落，标题恢复为正文
-        if (current === tag || inside) {
-          if (tag === 'PRE') {
+        if (current === blockTag || inside) {
+          if (blockTag === 'PRE') {
             const pre = closestBlock(window.getSelection()?.anchorNode, new Set(['PRE']));
             if (pre) exitCodeBlock(pre);
             return;
@@ -144,10 +146,15 @@ export function createNotebook() {
         }
       }
       document.execCommand(command, false, value);
+      if (blockTag === 'PRE') {
+        // 代码块后面固定留一行普通段落，用户可以直接点过去写正文，不用先想办法退出
+        const pre = closestBlock(window.getSelection()?.anchorNode, new Set(['PRE']));
+        if (pre) ensureParagraphAfter(pre);
+      }
       markDirty();
       syncToolbarState();
-      if (command === 'formatBlock' && String(value).toLowerCase().includes('pre')) {
-        toast('已进入代码块，按 Esc 或再次点击 </> 可退出', 'info', 2800);
+      if (blockTag === 'PRE') {
+        toast('代码块已插入：点击下方空白行继续写正文，Esc 或 Ctrl+Enter 也能退出代码块', 'info', 3800);
       }
     });
     return button;
@@ -164,20 +171,115 @@ export function createNotebook() {
     return null;
   }
 
-  /** 退出代码块：在代码块后面插入一个普通段落并移动光标，代码内容保持原样 */
-  function exitCodeBlock(pre) {
-    // 空代码块没有任何保留价值，退出时一并删掉，避免留下点不进去的空块
-    const empty = !pre.textContent.trim() && !pre.querySelector('img');
-    const paragraph = document.createElement('div');
-    paragraph.appendChild(document.createElement('br'));
-    pre.after(paragraph);
-    if (empty) pre.remove();
+  /** 找到直接挂在编辑器下的顶层块，避免段落插进引用、列表等嵌套结构里 */
+  function topLevelBlock(node) {
+    let block = node;
+    while (block && block.parentElement && block.parentElement !== editor) {
+      block = block.parentElement;
+    }
+    return block && block.parentElement === editor ? block : null;
+  }
+
+  /** 代码块下方补一行普通段落：没有才补，保证代码块外面始终有点得进去的位置 */
+  function ensureParagraphAfter(pre) {
+    const block = topLevelBlock(pre);
+    if (!block) return null;
+    let next = block.nextElementSibling;
+    if (!next) {
+      next = document.createElement('div');
+      next.appendChild(document.createElement('br'));
+      block.after(next);
+    }
+    return next;
+  }
+
+  /** 代码块上方补一行普通段落：上方为空时，按上方向键也能回到正文 */
+  function ensureParagraphBefore(pre) {
+    const block = topLevelBlock(pre);
+    if (!block) return null;
+    let previous = block.previousElementSibling;
+    if (!previous) {
+      previous = document.createElement('div');
+      previous.appendChild(document.createElement('br'));
+      block.before(previous);
+    }
+    return previous;
+  }
+
+  /** 把光标放到某个块的开始或结尾，并同步缓存选区，工具栏状态随之一致 */
+  function placeCaretIn(node, atStart) {
+    editor.focus();
     const range = document.createRange();
-    range.setStart(paragraph, 0);
-    range.collapse(true);
+    range.selectNodeContents(node);
+    range.collapse(Boolean(atStart));
     const selection = window.getSelection();
     selection.removeAllRanges();
     selection.addRange(range);
+    savedRange = range.cloneRange();
+    node.scrollIntoView({ block: 'nearest' });
+  }
+
+  /** 退出代码块：光标移到代码块后面的普通段落，代码内容保持原样 */
+  function exitCodeBlock(pre) {
+    // 空代码块没有任何保留价值，退出时一并删掉，避免留下点不进去的空块
+    const empty = !pre.textContent.trim() && !pre.querySelector('img');
+    const paragraph = ensureParagraphAfter(pre);
+    if (empty) pre.remove();
+    if (paragraph) placeCaretIn(paragraph, true);
+    markDirty();
+    syncToolbarState();
+  }
+
+  /** 判断光标是否贴在块的开头或结尾，用于代码块边界的方向键跳出 */
+  function isCaretAtBlockEdge(range, block, edge) {
+    const probe = document.createRange();
+    probe.selectNodeContents(block);
+    try {
+      if (edge === 'start') {
+        probe.setEnd(range.startContainer, range.startOffset);
+      } else {
+        probe.setStart(range.endContainer, range.endOffset);
+      }
+    } catch {
+      return false;
+    }
+    return probe.toString().length === 0;
+  }
+
+  /**
+   * 编辑器内的键盘处理：
+   * - Ctrl / Cmd + Enter 随时退出代码块；
+   * - 代码块最后一行按向下键、第一行按向上键，光标直接回到普通段落。
+   * 这三条路径解决“进了代码块就出不来、没法在代码块外面写正文”的问题。
+   */
+  function handleEditorKeydown(event) {
+    if (!editing || event.isComposing || event.altKey) return;
+    const pre = closestBlock(window.getSelection()?.anchorNode, new Set(['PRE']));
+    if (!pre) return;
+
+    if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+      event.preventDefault();
+      exitCodeBlock(pre);
+      return;
+    }
+
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+    const selection = window.getSelection();
+    if (!selection || !selection.rangeCount) return;
+    const range = selection.getRangeAt(0);
+    if (!range.collapsed) return;
+
+    const atEnd = event.key === 'ArrowDown' && isCaretAtBlockEdge(range, pre, 'end');
+    const atStart = event.key === 'ArrowUp' && isCaretAtBlockEdge(range, pre, 'start');
+    if (!atEnd && !atStart) return;
+
+    event.preventDefault();
+    if (atEnd) {
+      exitCodeBlock(pre);
+      return;
+    }
+    const paragraph = ensureParagraphBefore(pre);
+    if (paragraph) placeCaretIn(paragraph, false);
     markDirty();
     syncToolbarState();
   }
@@ -327,7 +429,7 @@ export function createNotebook() {
       toolButton('H', '小标题（按 Esc 恢复正文）', 'formatBlock', '<h2>'),
       toolButton('•', '无序列表', 'insertUnorderedList'),
       toolButton('1.', '有序列表', 'insertOrderedList'),
-      toolButton('</>', '代码块（按 Esc 或再次点击退出）', 'formatBlock', '<pre>', 'rb-note-tool--wide'),
+      toolButton('</>', '代码块（按 Esc、Ctrl+Enter 或再次点击退出；也可点代码块下方空白行继续写正文）', 'formatBlock', '<pre>', 'rb-note-tool--wide'),
       imageButton
     ]);
     toolbar.hidden = true;
@@ -433,6 +535,8 @@ export function createNotebook() {
 
     titleInput.addEventListener('input', markDirty);
     editor.addEventListener('input', markDirty);
+    // 代码块边界的方向键与 Ctrl+Enter 需要单独处理，否则光标会被困在代码块里
+    editor.addEventListener('keydown', handleEditorKeydown);
 
     // 粘贴：图片优先，其次清洗后的 HTML；纯文本交给浏览器默认行为
     editor.addEventListener('paste', (event) => {
@@ -630,20 +734,26 @@ export function createNotebook() {
       return;
     }
     // 编辑中先处理块级退出：代码块 / 标题里的 Esc 只退出当前格式，不离开编辑模式
-    if (editing && editor.contains(document.activeElement)) {
-      const pre = closestBlock(window.getSelection()?.anchorNode, new Set(['PRE']));
-      if (pre) {
-        event.preventDefault();
-        exitCodeBlock(pre);
-        return;
-      }
-      const heading = closestBlock(window.getSelection()?.anchorNode, new Set(['H1', 'H2', 'H3', 'H4']));
-      if (heading) {
-        event.preventDefault();
-        document.execCommand('formatBlock', false, '<div>');
-        markDirty();
-        syncToolbarState();
-        return;
+    if (editing) {
+      const active = document.activeElement;
+      // 焦点在标题 / 搜索框时，Esc 不处理代码块，避免用旧选区误判
+      const typingInInput = active && active.tagName === 'INPUT';
+      if (!typingInInput) {
+        const anchor = window.getSelection()?.anchorNode;
+        const pre = closestBlock(anchor, new Set(['PRE']));
+        if (pre) {
+          event.preventDefault();
+          exitCodeBlock(pre);
+          return;
+        }
+        const heading = closestBlock(anchor, new Set(['H1', 'H2', 'H3', 'H4']));
+        if (heading) {
+          event.preventDefault();
+          document.execCommand('formatBlock', false, '<div>');
+          markDirty();
+          syncToolbarState();
+          return;
+        }
       }
     }
     // 编辑中先退回阅读模式，再按一次才关闭面板
