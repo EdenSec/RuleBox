@@ -35,6 +35,8 @@
     "activeTab"
   ],
   "host_permissions": [
+    "https://*/*",
+    "http://*/*",
     "https://api.deepseek.com/*",
     "https://dashscope.aliyuncs.com/*",
     "https://api.moonshot.cn/*",
@@ -49,10 +51,6 @@
     "https://www.daydaymap.com/*",
     "http://localhost/*",
     "http://127.0.0.1/*"
-  ],
-  "optional_host_permissions": [
-    "https://*/*",
-    "http://*/*"
   ],
   "content_security_policy": {
     "extension_pages": "script-src 'self'; object-src 'self'; base-uri 'self'"

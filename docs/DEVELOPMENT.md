@@ -59,9 +59,9 @@ src\
 
 `manifest.json`：
 
-- permissions：`storage`、`clipboardWrite`、`contextMenus`、`sidePanel`。
-- host_permissions：内置 5 家 AI 供应商域名、`localhost/127.0.0.1`（Ollama），以及 FOFA / Hunter 鹰图 / Quake / ZoomEye / Shodan / 0.zone / DayDayMap 的 API 域名（聚合查询直接由 SW 发起，端点固定，不接受页面传入 URL）。
-- optional_host_permissions：`https://*/*`、`http://*/*`——自定义 AI 端点在用户手势内 `chrome.permissions.request` 动态授权。
+- permissions：`storage`、`clipboardWrite`、`contextMenus`、`sidePanel`、`cookies`、`activeTab`。
+- host_permissions：`https://*/*`、`http://*/*`（Cookie 提取需要读取任意站点，自定义 AI 端点与哈希反查也复用该权限），以及 FOFA / Hunter 鹰图 / Quake / ZoomEye / Shodan / 0.zone / DayDayMap 的 API 域名（聚合查询直接由 SW 发起，端点固定，不接受页面传入 URL）。
+- 全站 host 权限只用于 `chrome.cookies.getAll` 读取当前标签页 Cookie，以及访问用户配置的 AI / 反查端点；扩展不注入内容脚本、不读取页面 DOM。
 - CSP：`script-src 'self'; object-src 'self'; base-uri 'self'`（禁止内联脚本 / eval / 远程代码）。
 
 安全实现约定（改动时不得破坏）：
@@ -408,7 +408,7 @@ app.js bindAi → sendAi → requestAI（ai-client.js）
 
 ### 8.3 新增 AI 供应商
 
-`src/core/providers.js` 的 `PROVIDERS` 数组加预设；若域名不在 manifest host_permissions，用户自定义端点会走 optional permissions 授权流程，无需改 manifest（除非要开箱即用）。
+`src/core/providers.js` 的 `PROVIDERS` 数组加预设即可；manifest 的全站 host 权限已覆盖任意 https 端点，自定义 OpenAI 兼容端点无需单独授权（若日后收紧权限，则需要把域名补进 manifest 或改回 optional permissions 流程）。
 
 ### 8.4 用户自定义（运行时）
 

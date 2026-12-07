@@ -331,7 +331,7 @@ async function handleHashLookup(message, sender) {
     if (!granted) {
       return {
         ok: false,
-        error: '未授权访问该平台，请在设置中点击“保存并授权”',
+        error: '当前无法访问该平台域名，请重新加载扩展后重试',
         needPermission: true,
         provider: provider.id
       };

@@ -286,7 +286,7 @@
 
           <div class="rb-card">
             <h3 class="rb-card-title">反查平台 API Key</h3>
-            <p class="rb-note">密钥写入浏览器本地存储（chrome.storage.local），不会上传到 RuleBox 之外，也不会写入导出的配置文件。首次使用前需要点击“保存并授权”授予对应域名访问权限。</p>
+            <p class="rb-note">密钥写入浏览器本地存储（chrome.storage.local），不会上传到 RuleBox 之外，也不会写入导出的配置文件。平台域名由扩展安装时的全站 host 权限覆盖，无需单独授权。</p>
 
             <div class="rb-opt-row">
               <div class="rb-opt-row-main">
@@ -301,7 +301,7 @@
                   <input id="opt-tools-key-md5decrypt" class="rb-input rb-cyber-key" type="password"
                     placeholder="粘贴 API Key" autocomplete="off" spellcheck="false">
                   <button id="btn-tools-auth-md5decrypt" class="rb-btn rb-btn--ghost rb-btn--sm"
-                    type="button">保存并授权</button>
+                    type="button">保存 Key</button>
                 </div>
                 <span id="tools-key-status-md5decrypt" class="rb-cyber-test-result" role="status"
                   aria-live="polite"></span>
@@ -321,7 +321,7 @@
                   <input id="opt-tools-key-hashes" class="rb-input rb-cyber-key" type="password"
                     placeholder="粘贴 API Key" autocomplete="off" spellcheck="false">
                   <button id="btn-tools-auth-hashes" class="rb-btn rb-btn--ghost rb-btn--sm"
-                    type="button">保存并授权</button>
+                    type="button">保存 Key</button>
                 </div>
                 <span id="tools-key-status-hashes" class="rb-cyber-test-result" role="status"
                   aria-live="polite"></span>
@@ -462,13 +462,12 @@
             </details>
 
             <div class="rb-inline rb-inline--end">
-              <button id="btn-ai-authorize" class="rb-btn rb-btn--ghost" type="button">保存并授权域名</button>
+              <button id="btn-ai-authorize" class="rb-btn rb-btn--ghost" type="button">保存档案</button>
               <button id="btn-ai-test" class="rb-btn rb-btn--primary" type="button">测试连接</button>
             </div>
             <p id="ai-test-result" class="rb-test-result" role="status"></p>
             <p class="rb-note">
-              自定义域名需要在点击“保存并授权域名”时授予网络访问权限；扩展只会在你主动发送消息时请求该地址。
-              API Key 使用浏览器本地存储保存，任何页面脚本都无法读取。
+              扩展只会在你主动发送消息时请求该地址。API Key 使用浏览器本地存储保存，任何页面脚本都无法读取。
             </p>
           </div>
 

@@ -532,7 +532,7 @@ function applyProviderPreset(providerId) {
   scheduleProfileSave();
 }
 
-/** 保存档案并授权其 Base URL 域名（权限请求必须在 await 之前同步发起） */
+/** 保存档案（全站 host 权限已在安装时授予，无需再逐域名申请） */
 async function handleAuthorize() {
   const profile = collectProfileForm(currentProfile());
   const error = validateProfile(profile, { requireKey: true });
@@ -541,25 +541,11 @@ async function handleAuthorize() {
     return;
   }
 
-  let origin = '';
   try {
-    origin = new URL(profile.baseUrl).origin;
+    new URL(profile.baseUrl);
   } catch {
     showTestResult('error', 'Base URL 无效');
     return;
-  }
-
-  // 注意：chrome.permissions.request 必须在用户手势内同步调用，
-  // 任何前置 await 都可能使其失效，所以先把 Promise 拿在手里。
-  let grantedPromise = Promise.resolve(true);
-  if (hasChrome && chrome.permissions?.request) {
-    try {
-      grantedPromise = Promise.resolve(
-        chrome.permissions.request({ origins: [`${origin}/*`] })
-      ).catch(() => false);
-    } catch {
-      grantedPromise = Promise.resolve(false);
-    }
   }
 
   const saved = await persistProfile(profile);
@@ -568,12 +554,7 @@ async function handleAuthorize() {
     return;
   }
 
-  const granted = await grantedPromise;
-  if (granted) {
-    showTestResult('ok', `档案已保存，并授权访问 ${origin}`);
-  } else {
-    showTestResult('error', `档案已保存，但域名授权未完成（${origin}）。请检查地址后重新点击本按钮。`);
-  }
+  showTestResult('ok', '档案已保存');
 }
 
 async function handleTest() {
@@ -594,9 +575,9 @@ async function handleTest() {
     return;
   }
 
-  // 扩展环境里必须先完成域名授权，否则请求会被 CORS 拦截
+  // 全站 host 权限正常授予时这里恒为 true；为 false 说明扩展权限异常
   if (hasChrome && chrome.permissions && !(await hasEndpointPermission(profile.baseUrl))) {
-    showTestResult('error', '尚未授权该域名，请先点击「保存并授权域名」');
+    showTestResult('error', '当前无法访问该域名，请重新加载扩展后重试');
     return;
   }
 
@@ -1602,11 +1583,11 @@ function flushToolsKeySaves() {
   toolsKeyTimers.clear();
 }
 
-/** 反查域名属于可选权限，首次使用前由用户点击按钮显式授权 */
+/** 反查平台域名由安装时的全站 host 权限覆盖，这里只做一次可用性确认 */
 async function requestLookupPermission(provider) {
-  if (!hasChrome || !chrome.permissions?.request) return false;
+  if (!hasChrome || !chrome.permissions?.contains) return true;
   try {
-    return await chrome.permissions.request({ origins: [`${provider.origin}/*`] });
+    return await chrome.permissions.contains({ origins: [`${provider.origin}/*`] });
   } catch {
     return false;
   }
@@ -1631,19 +1612,19 @@ function bindTools() {
     button.addEventListener('click', async () => {
       button.disabled = true;
       const original = button.textContent;
-      button.textContent = '授权中…';
+      button.textContent = '检查中…';
       try {
         const granted = await requestLookupPermission(provider);
         await saveToolsKey(provider.id, input.value, { silent: true });
         if (!granted) {
-          showCyberTestResult(status, 'error', '授权被拒绝，反查将无法联网');
+          showCyberTestResult(status, 'error', '未获得该平台域名访问权限，请重新加载扩展后重试');
         } else if (!input.value.trim()) {
-          showCyberTestResult(status, 'ok', '已授权 · 请填写 API Key');
+          showCyberTestResult(status, 'ok', '请填写 API Key');
         } else {
-          showCyberTestResult(status, 'ok', '已保存并授权');
+          showCyberTestResult(status, 'ok', '已保存');
         }
       } catch (error) {
-        showCyberTestResult(status, 'error', error?.message || '授权失败');
+        showCyberTestResult(status, 'error', error?.message || '保存失败');
       } finally {
         button.disabled = false;
         button.textContent = original;

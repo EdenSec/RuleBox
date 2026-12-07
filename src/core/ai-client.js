@@ -206,7 +206,7 @@ async function preflight(settings) {
 
   const permissionOk = await hasEndpointPermission(profile.baseUrl);
   if (!permissionOk) {
-    throw new AIError('permission', '尚未授权访问该接口域名，请到设置页点击“保存并授权”。');
+    throw new AIError('permission', '无法访问该接口域名，请检查 Base URL 或重新加载扩展后重试。');
   }
 
   const interval = Number(ai.minIntervalMs) || 0;

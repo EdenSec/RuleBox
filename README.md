@@ -328,7 +328,7 @@ git clone https://github.com/EdenSec/RuleBox.git
 - **多供应商**：6 家预设 DeepSeek / 通义千问 / Kimi / 智谱 GLM / OpenAI / Ollama（本地），也支持任意 OpenAI 兼容端点
 - **流式输出**：token 一个接一个出，不用等整批
 - **本地召回示例**：请求前从库内检索最相关的少量条目作为参考，让生成风格贴近库内写法；只发送命中的少量示例，不上传全库
-- **安全**：API Key 仅保存在本地 `chrome.storage.local`，请求时只发往你选择的供应商，导出配置时自动剔除；请求有域名授权、每日限额、最小间隔三重防护
+- **安全**：API Key 仅保存在本地 `chrome.storage.local`，请求时只发往你选择的供应商，导出配置时自动剔除；请求有域名校验、每日限额、最小间隔三重防护
 - **错误即时提示**：额度不足、鉴权失败、限流等在对话里直接显示原因
 
 ### 翻译（v2.2）
@@ -345,8 +345,8 @@ git clone https://github.com/EdenSec/RuleBox.git
 - **编码 / 解码**：Base64、Base64URL、URL、Hex、HTML 实体、Unicode 转义、JWT、Base32、Base58、ROT13、Caesar、时间戳、任意进制互转、JSON 字符串转义；可一键交换输入输出
 - **哈希**：MD5、SHA-1 / 256 / 384 / 512 与 HMAC-MD5 / SHA1 / SHA256 / SHA512；支持批量按行计算、仅输出哈希、Base64 输出，并可根据长度与格式推测哈希类型
 - **对称加密**：AES-CBC / CTR / GCM，密钥可直接输入或由口令经 PBKDF2 派生，支持 OpenSSL `Salted__` 兼容格式；另有 RC4、XOR、ROT13、Caesar
-- **哈希反查**：可选接入 md5decrypt.net 与 hashes.com，单批最多 20 条并在前端做冷却限制；Key 只存本机，导出配置时剔除，未启用或未授权时不会发出任何请求
-- **Cookie 提取**：顶部 Cookie 按钮读取当前标签页 Cookie，可搜索、隐藏值，复制为请求头 / JSON / 逐行 / curl 命令；只读取当前标签页、不读 localStorage、不落盘、不外传。首次在某站点使用时需点「授权本站」，浏览器弹窗允许一次即可
+- **哈希反查**：可选接入 md5decrypt.net 与 hashes.com，单批最多 20 条并在前端做冷却限制；Key 只存本机，导出配置时剔除，未启用时不会发出任何请求
+- **Cookie 提取**：顶部 Cookie 按钮读取当前标签页 Cookie，可搜索、隐藏值，复制为请求头 / JSON / 逐行 / curl 命令；只读取当前标签页、不读 localStorage、不落盘、不外传。Cookie 列表会自动跟随站点刷新令牌更新
 
 ### 深色终端风主题
 
@@ -375,7 +375,7 @@ git clone https://github.com/EdenSec/RuleBox.git
 1. 打开面板右上角「设置」→「AI 助手」
 2. 打开「启用 AI 助手」总开关
 3. 选择供应商（6 家预设：DeepSeek / 通义千问 / Kimi / 智谱 GLM / OpenAI / Ollama，或自定义任意 OpenAI 兼容端点），填入 API Key
-4. 非内置域名端点首次使用需点击「授权域名」
+4. 非内置域名端点填写完整 Base URL 即可，扩展已具备全站 host 权限，无需单独授权
 5. 可调：模型、温度、超时、流式、历史条数、每日限额、系统提示词等
 
 **接口异常时**：对话里立即显示错误原因与控制台入口；错误只在本机展示，不写入记录、不上传、不推送。
@@ -394,8 +394,9 @@ RuleBox 没有后端服务，不上传语法库、Payload、收藏、历史，�
 | `sidePanel` | 侧边栏常驻模式 |
 | `cookies` | 读取当前标签页 Cookie，供「工具 → Cookie 提取」使用；仅在你打开工具时读取，不写入、不删除 |
 | `activeTab` | 点击扩展图标时临时获得当前标签页访问权限，用于读取当前站点地址 |
-| `host_permissions` | 5 家内置 AI 服务、本地 Ollama 地址，以及 FOFA / Hunter / Quake / ZoomEye / Shodan / 0.zone / DayDayMap 的 API 域名 |
-| `optional_host_permissions` | Cookie 读取按站点授权（「授权本站」）、自定义 AI 端点与哈希反查平台首次使用时按需申请，不授权则不发起请求 |
+| `host_permissions` | 所有 http / https 站点（Cookie 提取需要任意站点可读；同时用于自定义 AI 端点与哈希反查域名），以及各测绘平台与本地 Ollama 的 API 域名 |
+
+> Cookie 提取需要读取任意站点的 Cookie，因此声明了全站 host 权限，安装或更新时浏览器会提示「读取和更改您在所有网站上的数据」。扩展不注入脚本、不读取页面内容，只有在你打开 Cookie 工具时才调用 `chrome.cookies` 读取当前标签页的 Cookie。
 
 测绘查询、AI 与哈希反查的 API Key 一样只保存在本机，不会发送给 RuleBox 作者或任何第三方中转；请求直接从扩展后台发往你选择的平台。导出配置时所有密钥都会被清空。哈希反查还会把待查哈希发给所选平台，只有在你手动点击「反查」时才会发生。
 

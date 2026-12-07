@@ -34,7 +34,6 @@ export function createCookieView({ mount }) {
   let hideValues = false;
   let loading = false;
   let lastStatus = '';
-  let pendingOrigin = '';
   let lastSignature = '';
 
   // 侧边栏常驻时 Cookie 会被站点在后台刷新（如登录态轮换），定时对比一次，
@@ -56,9 +55,6 @@ export function createCookieView({ mount }) {
   const copyLinesBtn = actionButton('复制逐行');
   const copyCurlBtn = actionButton('复制 curl');
   const refreshBtn = actionButton('刷新');
-  const authBtn = actionButton('授权本站');
-  authBtn.hidden = true;
-  authBtn.title = '向浏览器申请读取当前站点 Cookie 的权限';
 
   function actionButton(text) {
     return el('button', { className: 'rb-btn rb-btn--sm', attrs: { type: 'button' }, text });
@@ -71,7 +67,6 @@ export function createCookieView({ mount }) {
     ]),
     el('div', { className: 'rb-tool-actions' }, [
       refreshBtn,
-      authBtn,
       copyHeaderBtn,
       copyJsonBtn,
       copyLinesBtn,
@@ -95,9 +90,6 @@ export function createCookieView({ mount }) {
   });
   refreshBtn.addEventListener('click', () => {
     void readCookies();
-  });
-  authBtn.addEventListener('click', () => {
-    void authorizeAndRead();
   });
   copyHeaderBtn.addEventListener('click', () => copyWith(formatCookieHeader, '已复制 Cookie 请求头'));
   copyJsonBtn.addEventListener('click', () => copyWith(formatCookieJson, '已复制 Cookie JSON'));
@@ -201,8 +193,8 @@ export function createCookieView({ mount }) {
       titleNode.textContent = pageTitle && pageTitle !== pageUrl ? pageTitle : '';
 
       if (!pageUrl) {
-        originNode.textContent = '当前站点未授权';
-        setHint('当前站点未授权：请点击工具栏的 RuleBox 图标，或从图标重新打开侧边栏', 'error');
+        originNode.textContent = '未获取到页面地址';
+        setHint('未获取到当前标签页地址：请点击工具栏的 RuleBox 图标打开面板后重试', 'error');
         return;
       }
 
@@ -212,19 +204,6 @@ export function createCookieView({ mount }) {
         return;
       }
 
-      // chrome.cookies.getAll 只返回扩展拥有 host 权限的站点 Cookie；
-      // 仅有 activeTab 时会静默返回空数组，因此需要按站点动态申请权限。
-      const origin = new URL(pageUrl).origin;
-      const granted = await hasOriginPermission(origin);
-      if (!granted) {
-        pendingOrigin = origin;
-        authBtn.hidden = false;
-        setHint('读取 Cookie 需要授权当前站点：点“授权本站”并在弹窗中允许；若面板关闭，重新打开会自动读取', 'error');
-        return;
-      }
-
-      pendingOrigin = '';
-      authBtn.hidden = true;
       const list = await chrome.cookies.getAll({ url: pageUrl });
       cookies = sortCookies(list || []);
       lastSignature = signatureOf(cookies);
@@ -233,7 +212,7 @@ export function createCookieView({ mount }) {
     } catch (error) {
       const message = String(error?.message || '');
       if (/permission|host/i.test(message)) {
-        setHint('当前站点未授权：请点击工具栏的 RuleBox 图标重新授权后再试', 'error');
+        setHint('浏览器拒绝读取当前站点 Cookie：请重新加载扩展后再试', 'error');
       } else {
         setHint(`读取失败：${message || '未知错误'}`, 'error');
       }
@@ -246,38 +225,6 @@ export function createCookieView({ mount }) {
     return list
       .map((cookie) => [cookie.name, cookie.value, cookie.expirationDate || 0, cookie.path || '', cookie.domain || ''].join('\u0000'))
       .join('\u0001');
-  }
-
-  async function hasOriginPermission(origin) {
-    if (!chrome.permissions?.contains) return true;
-    try {
-      return await chrome.permissions.contains({ origins: [`${origin}/*`] });
-    } catch {
-      return true;
-    }
-  }
-
-  async function authorizeAndRead() {
-    if (!pendingOrigin) return;
-    if (!chrome.permissions?.request) {
-      setHint('当前浏览器不支持动态授权，请在扩展详情中手动授予本站访问权限', 'error');
-      return;
-    }
-    authBtn.disabled = true;
-    try {
-      const granted = await chrome.permissions.request({ origins: [`${pendingOrigin}/*`] });
-      if (!granted) {
-        setHint('未授权，无法读取该站点 Cookie', 'error');
-        return;
-      }
-      authBtn.hidden = true;
-      pendingOrigin = '';
-      await readCookies();
-    } catch (error) {
-      setHint(`授权失败：${error?.message || '未知错误'}`, 'error');
-    } finally {
-      authBtn.disabled = false;
-    }
   }
 
   /**
@@ -297,14 +244,11 @@ export function createCookieView({ mount }) {
       if (!url || isRestrictedUrl(url) || !/^https?:/i.test(url)) return;
 
       const origin = new URL(url).origin;
-      // 切换到了另一个站点：走完整读取流程，必要时重新提示授权
+      // 切换到了另一个站点：走完整读取流程
       if (!pageUrl || new URL(pageUrl).origin !== origin) {
         await readCookies();
         return;
       }
-      // 未授权时不要自动重试，等用户点「授权本站」
-      if (!authBtn.hidden) return;
-      if (!(await hasOriginPermission(origin))) return;
 
       const list = sortCookies((await chrome.cookies.getAll({ url })) || []);
       const signature = signatureOf(list);
@@ -326,9 +270,7 @@ export function createCookieView({ mount }) {
     keyword = '';
     hideValues = false;
     lastStatus = '';
-    pendingOrigin = '';
     lastSignature = '';
-    authBtn.hidden = true;
     searchInput.value = '';
     hideCheck.checked = false;
     listNode.textContent = '';
