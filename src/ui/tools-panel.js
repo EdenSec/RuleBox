@@ -915,6 +915,10 @@ export function createToolsPanel({
 
   lookupProviderSelect.addEventListener('change', () => {
     onChange({ lookupProvider: lookupProviderSelect.value });
+    // 切换平台后，上一条提示和结果都属于旧平台，继续保留会造成误导
+    lookupResultsData = [];
+    lookupResults.textContent = '';
+    setHint(lookupHint, '');
     updateLookupStatus();
   });
   lookupSettingsBtn.addEventListener('click', () => onOpenSettings('tools'));
