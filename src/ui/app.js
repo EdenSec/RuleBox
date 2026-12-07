@@ -81,7 +81,7 @@ const IS_MAC = isMacPlatform();
 // 面板的六个标签页，初始化与切换共用同一份白名单
 const TAB_IDS = ['snippets', 'payloads', 'cyber', 'ai', 'translate', 'tools'];
 // 工具面板的子工具白名单，用于恢复上次选择
-const TOOL_IDS = ['codec', 'hash', 'crypto', 'lookup', 'cookie'];
+const TOOL_IDS = ['codec', 'hash', 'crypto', 'wechat', 'lookup', 'cookie'];
 const SHORTCUT = {
   search: IS_MAC ? '⌘K' : 'Ctrl+K',
   searchKbd: IS_MAC ? '⌘ K' : 'Ctrl K',
@@ -143,7 +143,7 @@ const state = {
     prewarmFailed: false
   },
   tools: {
-    // 工具面板当前子工具：codec / hash / crypto / lookup / cookie
+    // 工具面板当前子工具：codec / hash / crypto / wechat / lookup / cookie
     activeTool: 'codec',
     // 哈希反查平台：gromweb（免费）/ md5decrypt / hashes
     lookupProvider: 'gromweb'

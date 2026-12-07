@@ -1675,7 +1675,7 @@ body.is-fluid {
 
 .rb-tool-nav {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   flex: 0 0 auto;
   border-bottom: 1px solid var(--rb-border);
   background: var(--rb-bg-elev);
@@ -2073,7 +2073,7 @@ body.is-fluid {
 
 @media (min-width: 680px) {
   .rb-tool-nav {
-    grid-template-columns: repeat(5, minmax(0, 1fr));
+    grid-template-columns: repeat(6, minmax(0, 1fr));
   }
 
   .rb-split {
@@ -2094,6 +2094,23 @@ body.is-fluid {
   .rb-tab {
     font-size: 11px;
     padding: 8px 2px;
+  }
+
+  /* 六个工具分类在极窄屏放不下，改为可横向滑动的单行，避免文字挤压穿模 */
+  .rb-tool-nav {
+    display: flex;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .rb-tool-nav::-webkit-scrollbar {
+    display: none;
+  }
+
+  .rb-tool-tab {
+    flex: 0 0 auto;
+    padding-left: 10px;
+    padding-right: 10px;
   }
 
   .rb-tool-body {

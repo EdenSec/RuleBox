@@ -37,11 +37,13 @@ import {
 import { getSettings } from '../core/storage.js';
 import { LOOKUP_PROVIDERS, getLookupProvider, normalizeLookupHashes } from '../core/hash-lookup.js';
 import { createCookieView } from './cookie-view.js';
+import { decryptWechatData, encryptWechatData, prettifyWechatPlaintext } from '../core/wechat.js';
 
 const TOOL_META = {
   codec: { label: '编码 / 解码', hint: '选择方法后粘贴内容，点击执行或 Ctrl+Enter' },
   hash: { label: '哈希', hint: '单条或批量计算，输入像哈希时会自动识别类型' },
   crypto: { label: '对称加解密', hint: 'Key、IV 只存在当前页面，不会保存' },
+  wechat: { label: '小程序解密', hint: '微信小程序 EncryptedData / SessionKey / iv 本地解密与加密，仅用于授权测试' },
   lookup: { label: '哈希反查', hint: '输入 MD5 等哈希查询明文，免费平台无需配置' },
   cookie: { label: 'Cookie', hint: '只读取当前标签页站点，不写入、不联网' }
 };
@@ -755,6 +757,125 @@ export function createToolsPanel({
     }
   }
 
+  /* --------------------------- 小程序三要素解密 --------------------------- */
+
+  const wechatSessionKey = el('input', {
+    className: 'rb-input',
+    attrs: {
+      type: 'text',
+      placeholder: 'SessionKey（Base64，16 字节）',
+      autocomplete: 'off',
+      spellcheck: 'false'
+    }
+  });
+  const wechatIv = el('input', {
+    className: 'rb-input',
+    attrs: {
+      type: 'text',
+      placeholder: 'iv（Base64，16 字节）',
+      autocomplete: 'off',
+      spellcheck: 'false'
+    }
+  });
+  const wechatPlain = textarea('解密后的明文，或修改后待加密的 JSON…', 5);
+  const wechatCipher = textarea('EncryptedData（Base64）', 5);
+  const wechatHint = hintBox();
+  const wechatDecryptBtn = button('解密 →', 'rb-btn rb-btn--sm rb-btn--primary');
+  const wechatEncryptBtn = button('← 加密');
+  const wechatCopyPlainBtn = button('复制明文');
+  const wechatCopyCipherBtn = button('复制 EncryptedData');
+  const wechatNotice = el('div', {
+    className: 'rb-tool-notice',
+    text: '全部在本地解密与加密，不上传、不保存 SessionKey。请仅用于已获授权的安全测试。'
+  });
+
+  const wechatSection = el('section', {
+    className: 'rb-tool-section',
+    attrs: { role: 'tabpanel' },
+    dataset: { toolSection: 'wechat' }
+  }, [
+    el('div', { className: 'rb-tool-row' }, [
+      field('SessionKey', wechatSessionKey),
+      field('iv', wechatIv)
+    ]),
+    wechatNotice,
+    el('div', { className: 'rb-split' }, [
+      el('div', { className: 'rb-pane' }, [
+        el('div', { className: 'rb-pane-head' }, [
+          el('span', { text: '明文' }),
+          el('span', { className: 'rb-tool-actions' }, [wechatCopyPlainBtn])
+        ]),
+        wechatPlain
+      ]),
+      el('div', { className: 'rb-pane' }, [
+        el('div', { className: 'rb-pane-head' }, [
+          el('span', { text: 'EncryptedData' }),
+          el('span', { className: 'rb-tool-actions' }, [wechatCopyCipherBtn])
+        ]),
+        wechatCipher
+      ])
+    ]),
+    el('div', { className: 'rb-tool-actions' }, [wechatDecryptBtn, wechatEncryptBtn]),
+    wechatHint
+  ]);
+
+  wechatDecryptBtn.addEventListener('click', () => {
+    void runWechatDecrypt();
+  });
+  wechatEncryptBtn.addEventListener('click', () => {
+    void runWechatEncrypt();
+  });
+  wechatCopyPlainBtn.addEventListener('click', () => {
+    if (!wechatPlain.value) return;
+    void copyToClipboard(wechatPlain.value, wechatHint, '已复制明文');
+  });
+  wechatCopyCipherBtn.addEventListener('click', () => {
+    if (!wechatCipher.value.trim()) return;
+    void copyToClipboard(wechatCipher.value.trim(), wechatHint, '已复制 EncryptedData');
+  });
+
+  async function runWechatDecrypt() {
+    if (!wechatCipher.value.trim()) {
+      setHint(wechatHint, '请先粘贴 EncryptedData', 'warn');
+      return;
+    }
+    wechatDecryptBtn.disabled = true;
+    try {
+      const plain = await decryptWechatData({
+        sessionKey: wechatSessionKey.value,
+        iv: wechatIv.value,
+        encryptedData: wechatCipher.value
+      });
+      wechatPlain.value = prettifyWechatPlaintext(plain);
+      setHint(wechatHint, '解密完成', 'ok');
+    } catch (error) {
+      setHint(wechatHint, error?.message || '解密失败', 'error');
+    } finally {
+      wechatDecryptBtn.disabled = false;
+    }
+  }
+
+  async function runWechatEncrypt() {
+    if (!wechatPlain.value.trim()) {
+      setHint(wechatHint, '请先在左侧填写明文', 'warn');
+      return;
+    }
+    wechatEncryptBtn.disabled = true;
+    try {
+      const cipher = await encryptWechatData({
+        sessionKey: wechatSessionKey.value,
+        iv: wechatIv.value,
+        plaintext: wechatPlain.value
+      });
+      wechatCipher.value = cipher;
+      setHint(wechatHint, '加密完成，已生成新的 EncryptedData', 'ok');
+    } catch (error) {
+      setHint(wechatHint, error?.message || '加密失败', 'error');
+    } finally {
+      wechatEncryptBtn.disabled = false;
+    }
+  }
+
   /* --------------------------------- 反查 --------------------------------- */
 
   const lookupProviderSelect = makeSelect(
@@ -827,7 +948,7 @@ export function createToolsPanel({
 
       if (provider.requiresKey === false) {
         lookupConfigured = true;
-        lookupStatus.textContent = `${provider.name}：免费平台，无需 Key。${provider.costNote || ''} 单批最多 ${Math.min(LOOKUP_LIMIT, provider.batchLimit)} 条。`;
+        lookupStatus.textContent = `${provider.name}：免费平台，无需 Key。${provider.costNote ? `${provider.costNote}。` : ''}单批最多 ${Math.min(LOOKUP_LIMIT, provider.batchLimit)} 条。`;
         lookupStatus.dataset.state = 'ok';
       } else {
         const apiKey = String(config.providers?.[provider.id]?.apiKey || '').trim();
@@ -956,6 +1077,7 @@ export function createToolsPanel({
   sections.set('codec', codecSection);
   sections.set('hash', hashSection);
   sections.set('crypto', cryptoSection);
+  sections.set('wechat', wechatSection);
   sections.set('lookup', lookupSection);
   sections.set('cookie', cookieView.element);
   for (const section of sections.values()) body.append(section);
@@ -996,6 +1118,12 @@ export function createToolsPanel({
       cryptoIv.value = '';
       cryptoOutput.textContent = '';
       setHint(cryptoHint, '');
+    } else if (tool === 'wechat') {
+      wechatSessionKey.value = '';
+      wechatIv.value = '';
+      wechatPlain.value = '';
+      wechatCipher.value = '';
+      setHint(wechatHint, '');
     } else if (tool === 'lookup') {
       lookupInput.value = '';
       lookupResultsData = [];

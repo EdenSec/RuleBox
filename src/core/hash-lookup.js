@@ -43,7 +43,7 @@ export const LOOKUP_PROVIDERS = [
     requiresKey: false,
     perHash: true,
     responseType: 'text',
-    costNote: '免费公开库，无需 Key，仅支持 32 位 MD5，逐条查询',
+    costNote: '公开库，仅支持 32 位 MD5',
     supports(hash) {
       return /^[a-f0-9]{32}$/i.test(hash);
     },
