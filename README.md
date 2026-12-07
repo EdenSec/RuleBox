@@ -23,18 +23,18 @@
 **RuleBox 把这些变成了一个可搜索、可筛选、可变量填充的面板** — 装到 Chrome / Edge 里，按一下快捷键就弹出来，搜一下、填变量、点复制，直接粘到测试工具里。
 
 - 🗂️ **17 个语法库**：13 个测绘与态势平台（FOFA / Hunter / Quake / ZoomEye / Shodan / DayDayMap / 0.zone / 奇安信天眼 / 安恒 AiLPHA / 华为云安全云脑 / 深信服 SIP / 长亭全悉 T-Answer / 新华三 SecCenter CSAP）+ Google / 百度 + 常用命令行工具 + Wireshark 显示过滤
-- 💣 **20 类安全测试 Payload / 361 条**：SQLi / XSS / SSRF / CSRF / RCE / LFI / XXE / SSTI / Deserialization / JWT / NoSQL / LDAP / CRLF / Redirect / Upload / JNDI / Shell / Webshell / Sensitive / WAF
+- 💣 **20 类安全测试 Payload / 541 条**：SQLi / XSS / SSRF / CSRF / RCE / LFI / XXE / SSTI / Deserialization / JWT / NoSQL / LDAP / CRLF / Redirect / Upload / JNDI / Shell / Webshell / Sensitive / WAF
 - 🔎 **测绘聚合查询**：填入 FOFA / Hunter 鹰图 / Quake / ZoomEye / Shodan / DayDayMap / 0.zone 的 API Key 后，在面板内用同一语法并行检索多个平台，结果可跳转、可复制、可翻页、可导出
 - 🤖 **AI 助手**（可选）：6 家预设 + 任意 OpenAI 兼容端点，自然语言生成定制语法与 Payload
 - 🌐 **翻译**：粘贴请求包 / 响应包 / 代码 / 文档里的英文，即时给出中文；Chrome 138+ 使用内置本地模型，离线、不上传原文，也可切换 AI 精翻
 - 🧰 **加解密工具箱**：Base64 / URL / Hex / Base32 / Base58 / JWT / ROT13 等编码解码，MD5 / SHA / HMAC 哈希，AES / RC4 / XOR 加解密，支持哈希格式识别与可选的反查平台对接；另有公网 IP 查询（附内网 IP 查看指引）与当前站点 Cookie 提取
 - 📝 **笔记本**：面板顶部一键打开，随手记录知识点与研究笔记；默认阅读模式防误删，可切换编辑并撤销 / 重做，编辑内容自动草稿、弹窗关闭后也不丢；支持富文本、图片粘贴/上传/拖拽，内容存本机 IndexedDB，可搜索、阅读、删除，支持一键备份与恢复，并导出为 TXT / DOCX / PDF
 
-目前内置 **963 条语法、361 条 Payload、20 条 AI 提示词**，全部可搜索、可筛选、可收藏。
+目前内置 **963 条语法、541 条 Payload、20 条 AI 提示词**，全部可搜索、可筛选、可收藏。
 
 ### v2.6.2 修复
 
-- **哈希反查**：修正 gromweb 结果解析。真实结果页里的明文链接不带 `class="String"`，旧正则因此匹配不到，会把已查到的明文误判成「未找到」；改为按固定提示语定位其后的第一个链接，命中即可正常显示明文
+- **哈希反查**：修正 gromweb 结果解析。真实结果页里的明文链接不带 `class="String"`，旧正则因此匹配不到，会把已查到的明文误判成「未找到」；现在先排除未命中页，再按固定提示语定位其后的第一个链接，并兼容提示语与链接之间的空白符、换行与行内标签，命中即可正常显示明文
 
 ### v2.6.1 新增
 
@@ -79,7 +79,7 @@
 
 ### v2.3 新增
 
-- **工具标签页**：新增编码 / 哈希 / 对称加密 / 哈希反查 / IP 查询 / Cookie 六个子工具，除 IP 查询需联网获取公网地址外，其余均在扩展内本地计算
+- **工具标签页**：新增编码 / 哈希 / 对称加密 / 哈希反查 / Cookie 五个子工具；编码、哈希与对称加密在扩展内本地计算，哈希反查只在手动点击时联网，Cookie 只读取当前标签页
 - **编码解码**：Base64、Base64URL、URL、Hex、HTML 实体、Unicode 转义、JWT 解析、Base32、Base58、ROT13、Caesar、时间戳与进制转换
 - **哈希与 HMAC**：MD5、SHA-1 / 256 / 384 / 512，以及 HMAC-MD5 / SHA1 / SHA256 / SHA512，支持批量按行计算和十六进制 / Base64 输出
 - **对称加密**：AES-CBC / CTR / GCM 支持口令 PBKDF2 派生与 OpenSSL Salted 兼容格式，另有 RC4、XOR、ROT13、Caesar
@@ -371,7 +371,7 @@ RuleBox 以源码方式分发，没有应用商店的自动更新，拉到新代
 - **多维筛选**：平台 → 分类 → 关键词，三级组合快速定位
 - **变量填充**：`{{domain}}`、`{{ip}}`、`{{target}}` 这类占位符复制时弹窗填写，填过的值自动记忆
 - **复制格式**：仅代码 / Markdown 代码块 / 标题 + 代码，设置页一键切换
-- **存为文件**：WebShell 等 10 条样本支持填完变量后一键下载为文件，直接用于授权测试
+- **存为文件**：11 条 WebShell 样本支持填完变量后一键下载为文件，直接用于授权测试
 - **收藏 / 最近使用**：高频条目收藏后只看收藏；最近 20 条自动记录（可在设置中调整）
 - **隐藏内置条目**：暂时用不到的点眼睛图标隐藏，不删除任何数据；设置页可恢复
 - **自定义条目**：筛选行的 `+` 可就地新增；自定义卡片支持直接编辑、删除，跟内置的一样用
