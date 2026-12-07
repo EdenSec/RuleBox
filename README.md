@@ -2,7 +2,7 @@
 
 <div align="center">
 
-![Version](https://img.shields.io/badge/version-2.4.5-blue) ![Chrome](https://img.shields.io/badge/Chrome-116%2B-green) ![Edge](https://img.shields.io/badge/Edge-116%2B-green) ![Manifest](https://img.shields.io/badge/Manifest-V3-3fb950) ![License](https://img.shields.io/badge/license-MIT-3fb950) ![Build](https://img.shields.io/badge/build-none-3fb950) ![Backend](https://img.shields.io/badge/backend-none-3fb950) ![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)
+![Version](https://img.shields.io/badge/version-2.5.0-blue) ![Chrome](https://img.shields.io/badge/Chrome-116%2B-green) ![Edge](https://img.shields.io/badge/Edge-116%2B-green) ![Manifest](https://img.shields.io/badge/Manifest-V3-3fb950) ![License](https://img.shields.io/badge/license-MIT-3fb950) ![Build](https://img.shields.io/badge/build-none-3fb950) ![Backend](https://img.shields.io/badge/backend-none-3fb950) ![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)
 
 **面向网络安全工程师的浏览器速取面板** — 测绘语法、安全测试 Payload、聚合查询、AI 助手、中英翻译、加解密工具箱，六者合一，一键复制。
 
@@ -28,8 +28,16 @@
 - 🤖 **AI 助手**（可选）：6 家预设 + 任意 OpenAI 兼容端点，自然语言生成定制语法与 Payload
 - 🌐 **翻译**：粘贴请求包 / 响应包 / 代码 / 文档里的英文，即时给出中文；Chrome 138+ 使用内置本地模型，离线、不上传原文，也可切换 AI 精翻
 - 🧰 **加解密工具箱**：Base64 / URL / Hex / Base32 / Base58 / JWT / ROT13 等编码解码，MD5 / SHA / HMAC 哈希，AES / RC4 / XOR 加解密，支持哈希格式识别与可选的反查平台对接；另有公网 IP 查询（附内网 IP 查看指引）与当前站点 Cookie 提取
+- 📝 **笔记本**：面板顶部一键打开，随手记录知识点与研究笔记；支持富文本、图片粘贴与上传，内容存本机 IndexedDB，可搜索、阅读、删除，并导出为 TXT / DOCX / PDF
 
 目前内置 **963 条语法、361 条 Payload、20 条 AI 提示词**，全部可搜索、可筛选、可收藏。
+
+### v2.5 新增
+
+- **笔记本**：面板顶部新增书本按钮，打开即可写；支持富文本、图片粘贴与上传、自动保存与条目管理，适合随手记录知识
+- **本机存储与搜索**：笔记放在独立的 IndexedDB 数据库，按更新时间排序，支持关键词搜索、二次确认删除，与扩展设置数据互不影响
+- **导出 TXT / DOCX / PDF**：TXT 与 DOCX 可自选保存路径，PDF 走系统打印另存；导出文件不写入作者、设备、路径等元数据
+- **粘贴内容清洗**：富文本按白名单清洗，脚本、事件属性与远程图片一律剥离，图片仅接受本地 `data:` 地址
 
 ### v2.4.5 新增
 
@@ -377,6 +385,15 @@ RuleBox 以源码方式分发，没有应用商店的自动更新，拉到新代
 - **哈希反查**：默认使用 gromweb 免费库，输入 MD5 直接查明文，无需配置；可选接入 md5decrypt.net 与 hashes.com 提升命中率，单批最多 20 条并在前端做冷却限制；Key 只存本机，导出配置时剔除，未启用付费平台时不会向它们发出请求
 - **IP 查询**：点「查询公网 IP」同时查询 IPv4 与 IPv6 出口地址，有 IPv6 时显示两条、没有时只显示 IPv4，两条可分别复制；请求只发往 `api.ipify.org`、`api6.ipify.org` 与 `ipwho.is` 三个固定接口，只带 `Accept` 头、显式禁用凭据，不读取也不发送 API Key、Cookie、设置或收藏。内网 IP 因浏览器不提供网卡枚举能力，改为提供 Windows `ipconfig`、macOS `ifconfig`、Linux `ip addr` 的查看说明与复制按钮
 - **Cookie 提取**：顶部 Cookie 按钮读取当前标签页 Cookie，可搜索、隐藏值，复制为请求头 / JSON / 逐行 / curl 命令；只读取当前标签页、不读 localStorage、不落盘、不外传。Cookie 列表会自动跟随站点刷新令牌更新
+
+### 笔记本（v2.5）
+
+- **随手记**：面板顶部书本按钮打开，打开即可输入，支持加粗 / 斜体 / 下划线 / 标题 / 列表 / 代码块
+- **图片**：支持粘贴与选择图片，统一转为本地 data URL，大图自动压缩并限制尺寸，超出单条上限时给出提示
+- **本机存储**：内容保存在独立的 IndexedDB 数据库 `rulebox-notebook` 中，与设置、收藏等 `chrome.storage` 数据完全隔离，图片不会占满同步配额；不上传任何服务器
+- **管理**：左侧列表按更新时间排序，支持关键词搜索；关闭时若有未保存修改会提示，删除前二次确认
+- **导出**：TXT / DOCX 通过系统「另存为」对话框自选路径，不支持时退回浏览器下载；PDF 走系统打印，在打印窗口选择「另存为 PDF」即可保存到任意位置。导出的文件不写入作者、设备、路径等元数据
+- **内容清洗**：粘贴的富文本按白名单清洗，剥离脚本、事件属性与远程图片，图片只接受本地 `data:` 地址，避免触发外部请求
 
 ### 深色终端风主题
 

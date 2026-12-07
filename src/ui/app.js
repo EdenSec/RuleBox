@@ -67,6 +67,7 @@ import {
   downloadWithVariables
 } from './components.js';
 import { createToolsPanel } from './tools-panel.js';
+import { createNotebook } from './notebook.js';
 import { LOOKUP_PROVIDERS } from '../core/hash-lookup.js';
 import { UPDATE_REQUEST_STALE_MS, resolveUpdateState } from '../core/update-check.js';
 
@@ -153,6 +154,7 @@ const state = {
 
 // 工具面板实例在初始化时创建，头部 Cookie 按钮与标签切换都通过它操作
 let toolsPanel = null;
+let notebook = null;
 
 /* ------------------------------------------------------------------ */
 /* 初始化                                                              */
@@ -255,6 +257,8 @@ async function init() {
     },
     onOpenSettings: (section) => openOptions(section || 'tools')
   });
+
+  notebook = createNotebook();
 
   bindHeader();
   bindSearch();
@@ -517,6 +521,13 @@ async function initUpdateBanner() {
 
 function bindHeader() {
   $('#btn-options').addEventListener('click', openOptions);
+
+  // 笔记本入口：覆盖在面板上方，不打断当前标签页的筛选与滚动位置
+  const notebookButton = $('#btn-notebook');
+  if (notebookButton && notebook) {
+    notebookButton.replaceChildren(icon('book'));
+    notebookButton.addEventListener('click', () => void notebook.open());
+  }
 
   // Cookie 快捷按钮：切到工具标签并直接打开 Cookie 子工具读取当前站点
   const cookieButton = $('#btn-cookie');

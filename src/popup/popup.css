@@ -2319,7 +2319,536 @@ body.is-fluid {
   }
 }
 
+/* ------------------------------------------------------------------ */
+/* 笔记本                                                              */
+/* ------------------------------------------------------------------ */
+
+#btn-notebook svg {
+  width: 18px;
+  height: 18px;
+}
+
+/* 覆盖式面板：盖住主界面但不销毁它，关闭后筛选条件、滚动位置原样保留 */
+.rb-note-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  background: var(--rb-bg);
+  opacity: 0;
+  transition: opacity 0.16s ease;
+}
+
+.rb-note-overlay[hidden] {
+  display: none;
+}
+
+.rb-note-overlay.is-open {
+  opacity: 1;
+}
+
+.rb-note-shell {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+}
+
+/* 左侧列表 */
+.rb-note-sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 200px;
+  flex: 0 0 200px;
+  min-height: 0;
+  padding: 10px;
+  border-right: 1px solid var(--rb-border);
+  background: var(--rb-bg-elev);
+}
+
+.rb-note-sidebar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.rb-note-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--rb-fg);
+}
+
+.rb-note-brand svg {
+  color: var(--rb-accent);
+}
+
+.rb-note-new {
+  width: 100%;
+  justify-content: center;
+}
+
+.rb-note-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.rb-note-search svg {
+  position: absolute;
+  left: 8px;
+  color: var(--rb-fg-subtle);
+  pointer-events: none;
+}
+
+.rb-note-search-input {
+  height: 30px;
+  padding-left: 28px;
+  font-size: 11.5px;
+}
+
+.rb-note-search-input::-webkit-search-cancel-button {
+  display: none;
+}
+
+.rb-note-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.rb-note-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 1px solid transparent;
+  border-radius: var(--rb-radius-sm);
+  color: var(--rb-fg-muted);
+  text-align: left;
+  background: transparent;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.rb-note-item:hover {
+  background: var(--rb-bg-hover);
+  color: var(--rb-fg);
+}
+
+.rb-note-item.is-active {
+  border-color: var(--rb-accent-border);
+  background: var(--rb-accent-weak);
+  color: var(--rb-fg);
+}
+
+.rb-note-item-title,
+.rb-note-item-preview {
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.rb-note-item-title {
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.rb-note-item-preview {
+  font-size: 10.5px;
+  color: var(--rb-fg-subtle);
+}
+
+.rb-note-item-time {
+  font-size: 10px;
+  color: var(--rb-fg-subtle);
+}
+
+.rb-note-empty {
+  padding: 16px 8px;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--rb-fg-subtle);
+  text-align: center;
+}
+
+.rb-note-sidebar-foot {
+  flex: 0 0 auto;
+  padding-top: 6px;
+  border-top: 1px solid var(--rb-border);
+  font-size: 10px;
+  color: var(--rb-fg-subtle);
+}
+
+/* 右侧编辑器 */
+.rb-note-main {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  background: var(--rb-bg);
+}
+
+.rb-note-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--rb-border);
+  background: var(--rb-bg-elev);
+  flex: 0 0 auto;
+}
+
+.rb-note-back {
+  display: none;
+  width: 28px;
+  padding: 0;
+  font-size: 15px;
+}
+
+.rb-note-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 5px 4px;
+  border: none;
+  border-radius: var(--rb-radius-sm);
+  background: transparent;
+  color: var(--rb-fg);
+  font-size: 13px;
+  font-weight: 600;
+  outline: none;
+}
+
+.rb-note-title::placeholder {
+  color: var(--rb-fg-subtle);
+  font-weight: 400;
+}
+
+.rb-note-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+}
+
+/* .rb-btn 自带 display，会覆盖 UA 的 [hidden]，草稿态的删除按钮必须显式隐藏 */
+.rb-note-head-actions .rb-btn[hidden] {
+  display: none;
+}
+
+.rb-note-export {
+  position: relative;
+}
+
+.rb-note-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 214px;
+  padding: 4px;
+  border: 1px solid var(--rb-border-strong);
+  border-radius: var(--rb-radius);
+  background: var(--rb-bg-elev-2);
+  box-shadow: var(--rb-shadow);
+}
+
+.rb-note-menu[hidden] {
+  display: none;
+}
+
+.rb-note-menu-item {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 6px 8px;
+  border-radius: var(--rb-radius-sm);
+  color: var(--rb-fg);
+  text-align: left;
+}
+
+.rb-note-menu-item:hover {
+  background: var(--rb-bg-hover);
+}
+
+.rb-note-menu-title {
+  font-size: 11.5px;
+}
+
+.rb-note-menu-desc {
+  font-size: 10px;
+  color: var(--rb-fg-subtle);
+}
+
+.rb-note-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--rb-border);
+  background: var(--rb-bg-elev);
+  flex: 0 0 auto;
+}
+
+.rb-note-tool {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 5px;
+  border: 1px solid transparent;
+  border-radius: var(--rb-radius-sm);
+  background: transparent;
+  color: var(--rb-fg-muted);
+  font-size: 11.5px;
+  line-height: 1;
+}
+
+.rb-note-tool:hover {
+  border-color: var(--rb-border);
+  background: var(--rb-bg-hover);
+  color: var(--rb-fg);
+}
+
+.rb-note-tool--bold {
+  font-weight: 700;
+}
+
+.rb-note-tool--italic {
+  font-style: italic;
+}
+
+.rb-note-tool--underline {
+  text-decoration: underline;
+}
+
+.rb-note-tool--wide {
+  min-width: auto;
+  font-family: var(--rb-mono);
+  font-size: 10.5px;
+}
+
+.rb-note-editor-wrap {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+}
+
+.rb-note-editor {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 14px 16px 24px;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  outline: none;
+  font-size: 13px;
+  line-height: 1.75;
+  color: var(--rb-fg);
+}
+
+.rb-note-placeholder {
+  position: absolute;
+  top: 14px;
+  left: 16px;
+  right: 16px;
+  color: var(--rb-fg-subtle);
+  font-size: 12.5px;
+  line-height: 1.75;
+  pointer-events: none;
+}
+
+.rb-note-placeholder[hidden] {
+  display: none;
+}
+
+.rb-note-file {
+  display: none;
+}
+
+.rb-note-editor p {
+  margin: 0 0 0.7em;
+}
+
+.rb-note-editor h1,
+.rb-note-editor h2,
+.rb-note-editor h3,
+.rb-note-editor h4 {
+  margin: 0.9em 0 0.45em;
+  line-height: 1.4;
+  font-weight: 600;
+}
+
+.rb-note-editor h1:first-child,
+.rb-note-editor h2:first-child,
+.rb-note-editor h3:first-child,
+.rb-note-editor h4:first-child {
+  margin-top: 0;
+}
+
+.rb-note-editor h1 {
+  font-size: 19px;
+}
+
+.rb-note-editor h2 {
+  font-size: 16px;
+}
+
+.rb-note-editor h3 {
+  font-size: 14px;
+}
+
+.rb-note-editor h4 {
+  font-size: 13px;
+}
+
+.rb-note-editor ul,
+.rb-note-editor ol {
+  margin: 0 0 0.7em;
+  padding-left: 1.4em;
+}
+
+.rb-note-editor li {
+  margin: 0.15em 0;
+}
+
+.rb-note-editor blockquote {
+  margin: 0 0 0.7em;
+  padding: 2px 0 2px 10px;
+  border-left: 2px solid var(--rb-accent-border);
+  color: var(--rb-fg-muted);
+}
+
+.rb-note-editor pre {
+  margin: 0 0 0.7em;
+  padding: 8px 10px;
+  border: 1px solid var(--rb-border);
+  border-radius: var(--rb-radius-sm);
+  background: var(--rb-bg-input);
+  overflow-x: auto;
+  font-size: 11.5px;
+  line-height: 1.65;
+}
+
+.rb-note-editor code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--rb-bg-input);
+  font-size: 11.5px;
+}
+
+.rb-note-editor pre code {
+  padding: 0;
+  background: transparent;
+}
+
+.rb-note-editor img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 8px 0;
+  border-radius: var(--rb-radius-sm);
+}
+
+.rb-note-editor a {
+  color: var(--rb-accent);
+}
+
+.rb-note-editor hr {
+  margin: 12px 0;
+  border: none;
+  border-top: 1px solid var(--rb-border);
+}
+
+.rb-note-editor table {
+  width: 100%;
+  margin: 0 0 0.7em;
+  border-collapse: collapse;
+  font-size: 11.5px;
+}
+
+.rb-note-editor th,
+.rb-note-editor td {
+  padding: 4px 6px;
+  border: 1px solid var(--rb-border);
+  text-align: left;
+}
+
+.rb-note-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px;
+  border-top: 1px solid var(--rb-border);
+  background: var(--rb-bg-elev);
+  font-size: 10.5px;
+  color: var(--rb-fg-subtle);
+  flex: 0 0 auto;
+}
+
+.rb-note-state.is-dirty {
+  color: var(--rb-warn);
+}
+
+@media (min-width: 720px) {
+  .rb-note-sidebar {
+    width: 220px;
+    flex: 0 0 220px;
+  }
+}
+
+/* 窄屏（popup 默认 420px）一次只显示列表或编辑器，用返回键切换 */
+@media (max-width: 719px) {
+  .rb-note-sidebar {
+    width: 100%;
+    flex: 1 1 auto;
+    border-right: none;
+  }
+
+  .rb-note-shell:not(.is-editing) .rb-note-main {
+    display: none;
+  }
+
+  .rb-note-shell.is-editing .rb-note-sidebar {
+    display: none;
+  }
+
+  .rb-note-back {
+    display: inline-flex;
+  }
+}
+
 @media (max-width: 380px) {
+  .rb-note-head-actions .rb-note-btn-label {
+    display: none;
+  }
+
+  .rb-note-editor {
+    padding: 12px;
+  }
+
+  .rb-note-placeholder {
+    top: 12px;
+    left: 12px;
+    right: 12px;
+  }
+
   .rb-tab {
     font-size: 11px;
     padding: 8px 2px;

@@ -1,0 +1,649 @@
+/**
+ * 笔记本内容清洗与导出
+ * 安全边界：
+ * - 所有写入编辑器或导出文件的 HTML 都先经过白名单清洗，剥离脚本、事件属性、外链图片与 SVG；
+ * - 图片只接受 data:image/png|jpeg|gif|webp;base64，避免远程图片泄露浏览行为；
+ * - 导出的 TXT / DOCX 不写入作者、设备、路径等元数据，只包含用户自己的正文。
+ */
+
+import { downloadBlob, sanitizeFilename, base64ToBytes } from './utils.js';
+
+const ALLOWED_TAGS = new Set([
+  'P', 'BR', 'DIV', 'H1', 'H2', 'H3', 'H4',
+  'UL', 'OL', 'LI', 'STRONG', 'B', 'EM', 'I', 'U', 'S', 'DEL',
+  'BLOCKQUOTE', 'PRE', 'CODE', 'KBD', 'SAMP', 'A', 'IMG', 'HR', 'SPAN',
+  'TABLE', 'THEAD', 'TBODY', 'TR', 'TD', 'TH'
+]);
+
+// 这些标签连同内部内容一起丢弃；其余未知标签只拆壳保留文本
+const BLOCKED_TAGS = new Set([
+  'SCRIPT', 'STYLE', 'IFRAME', 'FRAME', 'FRAMESET', 'OBJECT', 'EMBED',
+  'LINK', 'META', 'BASE', 'SVG', 'TEMPLATE', 'FORM', 'INPUT', 'BUTTON',
+  'TEXTAREA', 'SELECT', 'OPTION', 'VIDEO', 'AUDIO', 'SOURCE', 'CANVAS', 'NOSCRIPT'
+]);
+
+const IMAGE_DATA_URL = /^data:image\/(png|jpe?g|gif|webp);base64,[a-z0-9+/=\s]+$/i;
+const SAFE_LINK = /^(https?:|mailto:)/i;
+
+/** 是否为允许内嵌的图片地址 */
+export function isAllowedImageDataUrl(value) {
+  return typeof value === 'string' && IMAGE_DATA_URL.test(value.trim());
+}
+
+/** 递归清洗节点，返回可插入文档的安全节点 */
+function cleanNode(node, doc) {
+  if (node.nodeType === Node.TEXT_NODE) return doc.createTextNode(node.nodeValue);
+  if (node.nodeType !== Node.ELEMENT_NODE) return null;
+
+  const tag = node.tagName;
+  if (BLOCKED_TAGS.has(tag)) return null;
+
+  const children = [];
+  for (const child of Array.from(node.childNodes)) {
+    const cleaned = cleanNode(child, doc);
+    if (cleaned) children.push(cleaned);
+  }
+
+  // 未知标签：拆掉外壳保留内容，例如 Word 粘贴带来的 <o:p>
+  if (!ALLOWED_TAGS.has(tag)) {
+    const fragment = doc.createDocumentFragment();
+    children.forEach((child) => fragment.appendChild(child));
+    return fragment;
+  }
+
+  if (tag === 'IMG') {
+    const src = (node.getAttribute('src') || '').trim();
+    if (!isAllowedImageDataUrl(src)) return null;
+    const image = doc.createElement('img');
+    image.setAttribute('src', src);
+    const alt = (node.getAttribute('alt') || '').trim().slice(0, 200);
+    if (alt) image.setAttribute('alt', alt);
+    return image;
+  }
+
+  const out = doc.createElement(tag);
+  if (tag === 'A') {
+    const href = (node.getAttribute('href') || '').trim();
+    if (SAFE_LINK.test(href)) {
+      out.setAttribute('href', href);
+      out.setAttribute('target', '_blank');
+      out.setAttribute('rel', 'noopener noreferrer');
+    }
+  }
+  children.forEach((child) => out.appendChild(child));
+  return out;
+}
+
+/** 清洗富文本 HTML，返回可安全写入编辑器 / 导出文件的字符串 */
+export function sanitizeNoteHtml(html) {
+  if (!html) return '';
+  const doc = new DOMParser().parseFromString(String(html), 'text/html');
+  const output = doc.createElement('div');
+  for (const child of Array.from(doc.body.childNodes)) {
+    const cleaned = cleanNode(child, doc);
+    if (cleaned) output.appendChild(cleaned);
+  }
+  return output.innerHTML;
+}
+
+const BLOCK_TAGS = new Set([
+  'P', 'DIV', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'UL', 'OL', 'LI',
+  'BLOCKQUOTE', 'PRE', 'TABLE', 'TR', 'SECTION', 'ARTICLE', 'HR'
+]);
+
+/** 富文本转纯文本，供预览、搜索与 TXT 导出使用 */
+export function htmlToPlainText(html) {
+  if (!html) return '';
+  const doc = new DOMParser().parseFromString(String(html), 'text/html');
+
+  const walk = (node) => {
+    let out = '';
+    for (const child of Array.from(node.childNodes)) {
+      if (child.nodeType === Node.TEXT_NODE) {
+        out += child.nodeValue;
+        continue;
+      }
+      if (child.nodeType !== Node.ELEMENT_NODE) continue;
+      const tag = child.tagName;
+      if (tag === 'BR') {
+        out += '\n';
+        continue;
+      }
+      if (tag === 'IMG') {
+        out += child.getAttribute('alt') ? `[图片：${child.getAttribute('alt')}]` : '[图片]';
+        continue;
+      }
+      if (tag === 'LI') out += '• ';
+      out += walk(child);
+      if (BLOCK_TAGS.has(tag)) out += '\n';
+    }
+    return out;
+  };
+
+  return walk(doc.body)
+    .replace(/\u00a0/g, ' ')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+/** 生成导出用的文件名（不含扩展名） */
+function noteBaseName(note) {
+  const fallback = '未命名笔记';
+  return sanitizeFilename(note?.title || fallback, fallback);
+}
+
+/** 打开系统保存对话框；不支持或被策略拒绝时退回浏览器下载 */
+async function chooseTarget({ suggestedName, mime, extension, description }) {
+  if (typeof window === 'undefined' || typeof window.showSaveFilePicker !== 'function') {
+    return { mode: 'download' };
+  }
+  try {
+    const handle = await window.showSaveFilePicker({
+      suggestedName,
+      types: [{ description, accept: { [mime]: [extension] } }]
+    });
+    return { mode: 'picker', handle };
+  } catch (error) {
+    // 用户主动取消：直接结束，不再触发下载
+    if (error?.name === 'AbortError') return { mode: 'cancelled' };
+    return { mode: 'download' };
+  }
+}
+
+/** 把内容写入已选择的目标 */
+async function writeTarget(target, data, filename, mime) {
+  if (target.mode === 'cancelled') return { status: 'cancelled' };
+  if (target.mode === 'picker') {
+    const writable = await target.handle.createWritable();
+    await writable.write(data);
+    await writable.close();
+    return { status: 'saved-picker' };
+  }
+  const parts = [typeof data === 'string' ? data : data];
+  downloadBlob(filename, parts, mime);
+  return { status: 'saved-download' };
+}
+
+/* ------------------------------------------------------------------ */
+/* TXT                                                                 */
+/* ------------------------------------------------------------------ */
+
+function buildTxt(note) {
+  const title = String(note?.title || '').trim();
+  // 先清洗再转文本：避免脚本内容被当作正文导出，远程图片也不会混进 TXT
+  const body = htmlToPlainText(sanitizeNoteHtml(note?.html || ''));
+  return `${title ? `${title}\n\n` : ''}${body}\n`;
+}
+
+export async function exportNoteAsTxt(note) {
+  const filename = `${noteBaseName(note)}.txt`;
+  const content = buildTxt(note);
+  const target = await chooseTarget({
+    suggestedName: filename,
+    mime: 'text/plain',
+    extension: '.txt',
+    description: '纯文本文件'
+  });
+  return writeTarget(target, content, filename, 'text/plain;charset=utf-8');
+}
+
+/* ------------------------------------------------------------------ */
+/* DOCX                                                                */
+/* ------------------------------------------------------------------ */
+
+const CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i += 1) {
+    let value = i;
+    for (let j = 0; j < 8; j += 1) {
+      value = value & 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1;
+    }
+    table[i] = value >>> 0;
+  }
+  return table;
+})();
+
+function crc32(bytes) {
+  let crc = 0xffffffff;
+  for (let i = 0; i < bytes.length; i += 1) {
+    crc = CRC_TABLE[(crc ^ bytes[i]) & 0xff] ^ (crc >>> 8);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+/** 以 store 模式打包 zip（无需压缩库），日期固定为 1980-01-01，避免写入本机时间 */
+function zipStore(entries) {
+  const encoder = new TextEncoder();
+  const localChunks = [];
+  const centralChunks = [];
+  let offset = 0;
+
+  for (const entry of entries) {
+    const nameBytes = encoder.encode(entry.name);
+    const data = entry.data instanceof Uint8Array ? entry.data : new Uint8Array(entry.data);
+    const crc = crc32(data);
+
+    const local = new Uint8Array(30 + nameBytes.length);
+    const localView = new DataView(local.buffer);
+    localView.setUint32(0, 0x04034b50, true);
+    localView.setUint16(4, 20, true);
+    localView.setUint16(6, 0x0800, true);
+    localView.setUint16(8, 0, true);
+    localView.setUint16(10, 0, true);
+    localView.setUint16(12, 0x21, true);
+    localView.setUint32(14, crc, true);
+    localView.setUint32(18, data.length, true);
+    localView.setUint32(22, data.length, true);
+    localView.setUint16(26, nameBytes.length, true);
+    localView.setUint16(28, 0, true);
+    local.set(nameBytes, 30);
+
+    localChunks.push(local, data);
+
+    const central = new Uint8Array(46 + nameBytes.length);
+    const centralView = new DataView(central.buffer);
+    centralView.setUint32(0, 0x02014b50, true);
+    centralView.setUint16(4, 20, true);
+    centralView.setUint16(6, 20, true);
+    centralView.setUint16(8, 0x0800, true);
+    centralView.setUint16(10, 0, true);
+    centralView.setUint16(12, 0, true);
+    centralView.setUint16(14, 0x21, true);
+    centralView.setUint32(16, crc, true);
+    centralView.setUint32(20, data.length, true);
+    centralView.setUint32(24, data.length, true);
+    centralView.setUint16(28, nameBytes.length, true);
+    centralView.setUint16(30, 0, true);
+    centralView.setUint16(32, 0, true);
+    centralView.setUint16(34, 0, true);
+    centralView.setUint16(36, 0, true);
+    centralView.setUint32(38, 0, true);
+    centralView.setUint32(42, offset, true);
+    central.set(nameBytes, 46);
+    centralChunks.push(central);
+
+    offset += local.length + data.length;
+  }
+
+  const centralSize = centralChunks.reduce((sum, chunk) => sum + chunk.length, 0);
+  const end = new Uint8Array(22);
+  const endView = new DataView(end.buffer);
+  endView.setUint32(0, 0x06054b50, true);
+  endView.setUint16(8, entries.length, true);
+  endView.setUint16(10, entries.length, true);
+  endView.setUint32(12, centralSize, true);
+  endView.setUint32(16, offset, true);
+
+  const total = offset + centralSize + end.length;
+  const output = new Uint8Array(total);
+  let cursor = 0;
+  for (const chunk of [...localChunks, ...centralChunks, end]) {
+    output.set(chunk, cursor);
+    cursor += chunk.length;
+  }
+  return output;
+}
+
+function escapeXml(value) {
+  return String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function runProperties(fmt = {}) {
+  const props = [];
+  if (fmt.bold) props.push('<w:b/>');
+  if (fmt.italic) props.push('<w:i/>');
+  if (fmt.underline) props.push('<w:u w:val="single"/>');
+  if (fmt.code) props.push('<w:rFonts w:ascii="Consolas" w:hAnsi="Consolas"/>');
+  if (fmt.size) props.push(`<w:sz w:val="${fmt.size}"/><w:szCs w:val="${fmt.size}"/>`);
+  return props.length ? `<w:rPr>${props.join('')}</w:rPr>` : '';
+}
+
+function run(text, fmt = {}) {
+  const parts = String(text ?? '').split('\n');
+  const body = parts
+    .map((part, index) => {
+      const br = index > 0 ? '<w:br/>' : '';
+      return part ? `${br}<w:t xml:space="preserve">${escapeXml(part)}</w:t>` : br;
+    })
+    .join('');
+  return `<w:r>${runProperties(fmt)}${body}</w:r>`;
+}
+
+function paragraph(runs, options = {}) {
+  const props = [`<w:spacing w:after="${options.spacingAfter ?? 120}" w:line="300" w:lineRule="auto"/>`];
+  if (options.indent) props.push(`<w:ind w:left="${options.indent}"/>`);
+  return `<w:p><w:pPr>${props.join('')}</w:pPr>${runs.join('')}</w:p>`;
+}
+
+function imageSize(src) {
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    image.onload = () => resolve({
+      width: image.naturalWidth || image.width,
+      height: image.naturalHeight || image.height
+    });
+    image.onerror = () => reject(new Error('图片读取失败'));
+    image.src = src;
+  });
+}
+
+/** 预先读取正文中的图片，分配关系 ID 与媒体文件名 */
+async function prepareImages(container) {
+  const map = new Map();
+  for (const image of Array.from(container.querySelectorAll('img'))) {
+    const src = (image.getAttribute('src') || '').trim();
+    if (!isAllowedImageDataUrl(src)) {
+      image.remove();
+      continue;
+    }
+    if (map.has(src)) continue;
+    const match = /^data:(image\/[a-z+]+);base64,/i.exec(src);
+    const bytes = base64ToBytes(src);
+    const size = await imageSize(src).catch(() => null);
+    if (!match || !bytes || !size || !size.width || !size.height) {
+      image.remove();
+      continue;
+    }
+    const mime = match[1].toLowerCase();
+    const ext = mime === 'image/jpeg' || mime === 'image/jpg' ? 'jpeg' : mime.split('/')[1];
+    const index = map.size + 1;
+    map.set(src, {
+      bytes,
+      ext,
+      width: size.width,
+      height: size.height,
+      relId: `rIdImg${index}`,
+      fileName: `image${index}.${ext}`
+    });
+  }
+  return map;
+}
+
+const EMU_PER_INCH = 914400;
+const MAX_IMAGE_EMU = 6 * EMU_PER_INCH;
+
+function imageParagraph(info, id) {
+  let cx = (info.width / 96) * EMU_PER_INCH;
+  let cy = cx * (info.height / info.width);
+  if (cx > MAX_IMAGE_EMU) {
+    cx = MAX_IMAGE_EMU;
+    cy = cx * (info.height / info.width);
+  }
+  const width = Math.round(cx);
+  const height = Math.round(cy);
+  return `<w:p><w:pPr><w:spacing w:after="120"/></w:pPr><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${width}" cy="${height}"/><wp:docPr id="${id}" name="Picture ${id}"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="${id}" name="${escapeXml(info.fileName)}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="${info.relId}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${width}" cy="${height}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>`;
+}
+
+function hasBlockChild(node) {
+  return Array.from(node.children).some((child) => BLOCK_TAGS.has(child.tagName));
+}
+
+function collectInline(node, fmt, runs, images, context, options = {}) {
+  for (const child of Array.from(node.childNodes)) {
+    if (child.nodeType === Node.TEXT_NODE) {
+      const text = child.nodeValue.replace(/\s+/g, ' ');
+      if (text) runs.push(run(text, fmt));
+      continue;
+    }
+    if (child.nodeType !== Node.ELEMENT_NODE) continue;
+    const tag = child.tagName;
+    if (tag === 'BR') {
+      runs.push('<w:r><w:br/></w:r>');
+      continue;
+    }
+    if (tag === 'IMG') {
+      images.push(child);
+      continue;
+    }
+    if (options.skipLists && (tag === 'UL' || tag === 'OL')) continue;
+    const next = { ...fmt };
+    if (tag === 'STRONG' || tag === 'B') next.bold = true;
+    else if (tag === 'EM' || tag === 'I') next.italic = true;
+    else if (tag === 'U') next.underline = true;
+    else if (tag === 'CODE' || tag === 'KBD' || tag === 'SAMP') next.code = true;
+    else if (tag === 'A') next.underline = true;
+    collectInline(child, next, runs, images, context, options);
+  }
+}
+
+function pushImageNode(image, output, context) {
+  const info = context.images.get((image.getAttribute('src') || '').trim());
+  if (!info) return;
+  context.imageId += 1;
+  output.push(imageParagraph(info, context.imageId));
+}
+
+function pushInlineParagraph(node, output, context, options = {}) {
+  const runs = [];
+  const images = [];
+  collectInline(node, options.format || {}, runs, images, context);
+  if (options.prefix) runs.unshift(run(options.prefix, options.format || {}));
+  if (runs.length) output.push(paragraph(runs, { indent: options.indent, spacingAfter: options.spacingAfter }));
+  images.forEach((image) => pushImageNode(image, output, context));
+}
+
+function pushHeading(node, tag, output, context) {
+  const sizes = { H1: 32, H2: 28, H3: 24, H4: 22 };
+  pushInlineParagraph(node, output, context, {
+    format: { bold: true, size: sizes[tag] || 24 },
+    spacingAfter: 160
+  });
+}
+
+function pushList(list, ordered, output, context, level = 0) {
+  let index = 1;
+  for (const item of Array.from(list.children)) {
+    if (item.tagName !== 'LI') continue;
+    pushInlineParagraph(item, output, context, {
+      prefix: ordered ? `${index}. ` : '• ',
+      indent: 420 + level * 300
+    });
+    for (const child of Array.from(item.children)) {
+      if (child.tagName === 'UL') pushList(child, false, output, context, level + 1);
+      else if (child.tagName === 'OL') pushList(child, true, output, context, level + 1);
+    }
+    index += 1;
+  }
+}
+
+function walkBlocks(parent, output, context) {
+  for (const node of Array.from(parent.childNodes)) {
+    if (node.nodeType === Node.TEXT_NODE) {
+      const text = node.nodeValue.replace(/\s+/g, ' ');
+      if (text.trim()) output.push(paragraph([run(text)]));
+      continue;
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) continue;
+    const tag = node.tagName;
+    if (tag === 'IMG') {
+      pushImageNode(node, output, context);
+      continue;
+    }
+    if (tag === 'BR') continue;
+    if (tag === 'HR') {
+      output.push('<w:p><w:pPr><w:pBdr><w:bottom w:val="single" w:sz="6" w:space="1" w:color="999999"/></w:pBdr></w:pPr></w:p>');
+      continue;
+    }
+    if (tag === 'H1' || tag === 'H2' || tag === 'H3' || tag === 'H4') {
+      pushHeading(node, tag, output, context);
+      continue;
+    }
+    if (tag === 'UL' || tag === 'OL') {
+      pushList(node, tag === 'OL', output, context);
+      continue;
+    }
+    if (tag === 'BLOCKQUOTE') {
+      pushInlineParagraph(node, output, context, {
+        format: { italic: true },
+        indent: 420,
+        spacingAfter: 160
+      });
+      continue;
+    }
+    if (tag === 'PRE') {
+      const text = node.textContent.replace(/\u00a0/g, ' ').replace(/\n+$/, '');
+      output.push(paragraph([run(text, { code: true })], { spacingAfter: 160 }));
+      continue;
+    }
+    if (tag === 'TABLE') {
+      for (const row of Array.from(node.querySelectorAll('tr'))) {
+        const cells = Array.from(row.children).map((cell) => cell.textContent.replace(/\s+/g, ' ').trim());
+        if (!cells.some(Boolean)) continue;
+        output.push(paragraph([run(cells.join('  |  '))], { spacingAfter: 80 }));
+      }
+      continue;
+    }
+    if (hasBlockChild(node)) {
+      walkBlocks(node, output, context);
+      continue;
+    }
+    pushInlineParagraph(node, output, context);
+  }
+}
+
+async function buildDocx(note) {
+  const container = document.createElement('div');
+  container.innerHTML = sanitizeNoteHtml(note?.html || '');
+  const images = await prepareImages(container);
+  const context = { images, imageId: 0 };
+  const blocks = [];
+
+  const title = String(note?.title || '').trim();
+  if (title) blocks.push(paragraph([run(title, { bold: true, size: 32 })], { spacingAfter: 240 }));
+  walkBlocks(container, blocks, context);
+  if (!blocks.length) blocks.push(paragraph([run('（无正文）', { italic: true })]));
+
+  const documentXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+    `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"` +
+    ` xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"` +
+    ` xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"` +
+    ` xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"` +
+    ` xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">` +
+    `<w:body>${blocks.join('')}` +
+    `<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr>` +
+    `</w:body></w:document>`;
+
+  const contentTypes = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+    `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">` +
+    `<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>` +
+    `<Default Extension="xml" ContentType="application/xml"/>` +
+    `<Default Extension="jpeg" ContentType="image/jpeg"/>` +
+    `<Default Extension="png" ContentType="image/png"/>` +
+    `<Default Extension="gif" ContentType="image/gif"/>` +
+    `<Default Extension="webp" ContentType="image/webp"/>` +
+    `<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>` +
+    `</Types>`;
+
+  const rootRels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+    `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+    `<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>` +
+    `</Relationships>`;
+
+  const imageList = Array.from(images.values());
+  const documentRels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+    `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+    imageList
+      .map((info) => `<Relationship Id="${info.relId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/${info.fileName}"/>`)
+      .join('') +
+    `</Relationships>`;
+
+  const encoder = new TextEncoder();
+  const files = [
+    { name: '[Content_Types].xml', data: encoder.encode(contentTypes) },
+    { name: '_rels/.rels', data: encoder.encode(rootRels) },
+    { name: 'word/document.xml', data: encoder.encode(documentXml) },
+    { name: 'word/_rels/document.xml.rels', data: encoder.encode(documentRels) },
+    ...imageList.map((info) => ({ name: `word/media/${info.fileName}`, data: info.bytes }))
+  ];
+
+  return zipStore(files);
+}
+
+const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+
+export async function exportNoteAsDocx(note) {
+  const filename = `${noteBaseName(note)}.docx`;
+  // 先弹出保存对话框，保证 showSaveFilePicker 仍在用户点击手势内；
+  // 生成文档（读取图片尺寸）放到选择目标之后执行。
+  const target = await chooseTarget({
+    suggestedName: filename,
+    mime: DOCX_MIME,
+    extension: '.docx',
+    description: 'Word 文档'
+  });
+  if (target.mode === 'cancelled') return { status: 'cancelled' };
+  const bytes = await buildDocx(note);
+  return writeTarget(target, bytes, filename, DOCX_MIME);
+}
+
+/* ------------------------------------------------------------------ */
+/* PDF（走系统打印，另存为 PDF 时可自选路径）                          */
+/* ------------------------------------------------------------------ */
+
+function buildPrintHtml(note) {
+  const title = escapeXml(String(note?.title || '').trim() || '未命名笔记');
+  const body = sanitizeNoteHtml(note?.html || '');
+  return `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">` +
+    `<title>${title}</title><style>` +
+    `@page{size:A4;margin:18mm}` +
+    `*{box-sizing:border-box}` +
+    `body{margin:0;color:#1f2328;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei","PingFang SC",Arial,sans-serif;font-size:14px;line-height:1.75;word-break:break-word}` +
+    `.doc-title{margin:0 0 18px;font-size:24px;line-height:1.4;padding-bottom:10px;border-bottom:1px solid #d1d9e0}` +
+    `h1,h2,h3,h4{line-height:1.4;margin:20px 0 10px}` +
+    `p{margin:0 0 10px}` +
+    `ul,ol{margin:0 0 10px;padding-left:24px}` +
+    `li{margin:2px 0}` +
+    `blockquote{margin:12px 0;padding:8px 14px;border-left:3px solid #d1d9e0;color:#57606a}` +
+    `pre{margin:12px 0;padding:10px 12px;border:1px solid #d1d9e0;border-radius:6px;background:#f6f8fa;font-family:Consolas,"Courier New",monospace;font-size:12px;white-space:pre-wrap}` +
+    `code{font-family:Consolas,"Courier New",monospace;font-size:12px;background:#f6f8fa;padding:1px 4px;border-radius:4px}` +
+    `pre code{padding:0;background:none}` +
+    `table{border-collapse:collapse;width:100%;margin:12px 0}` +
+    `td,th{border:1px solid #d1d9e0;padding:6px 8px;text-align:left;vertical-align:top}` +
+    `img{max-width:100%;height:auto}` +
+    `a{color:#0969da;text-decoration:none}` +
+    `@media print{body{font-size:12pt}.doc-title{font-size:20pt}}` +
+    `</style></head><body>` +
+    (note?.title ? `<h1 class="doc-title">${title}</h1>` : '') +
+    `<article>${body}</article></body></html>`;
+}
+
+/**
+ * 通过隐藏 iframe 调起系统打印。
+ * 用户在打印窗口里选择“另存为 PDF”即可保存到任意路径；
+ * 相比新开窗口，iframe 不会因 popup 失焦关闭而中断。
+ */
+export function exportNoteAsPdf(note) {
+  return new Promise((resolve, reject) => {
+    const iframe = document.createElement('iframe');
+    iframe.setAttribute('aria-hidden', 'true');
+    iframe.setAttribute('tabindex', '-1');
+    iframe.style.cssText = 'position:fixed;right:0;bottom:0;width:1px;height:1px;border:0;opacity:0;pointer-events:none';
+    iframe.srcdoc = buildPrintHtml(note);
+
+    const cleanup = () => {
+      if (iframe.parentNode) iframe.remove();
+    };
+
+    iframe.onload = () => {
+      try {
+        const win = iframe.contentWindow;
+        win.focus();
+        win.addEventListener('afterprint', cleanup, { once: true });
+        win.print();
+        setTimeout(cleanup, 60000);
+        resolve({ status: 'print' });
+      } catch (error) {
+        cleanup();
+        reject(error);
+      }
+    };
+
+    document.body.appendChild(iframe);
+  });
+}
