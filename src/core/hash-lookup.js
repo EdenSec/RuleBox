@@ -58,20 +58,23 @@ export const LOOKUP_PROVIDERS = [
     },
     parseResponse(text, hash) {
       const html = String(text || '');
-      // 未命中页面也含有示例链接（class="String"），必须先用固定提示语排除
-      if (/could not be reversed/i.test(html)) {
-        return [normalizeResultRow({ hash }, { found: false })];
+      // 未命中页面同样可能带有示例链接，先用固定提示语判定
+      if (!/could not be reversed/i.test(html)) {
+        const phraseAt = html.search(/was successfully reversed into the string/i);
+        if (phraseAt >= 0) {
+          // 提示语与明文链接之间可能夹着 &nbsp;、换行或其他行内标签，
+          // 因此不要求紧邻，而是在其后一小段窗口内取第一个链接文本。
+          const windowHtml = html.slice(phraseAt, phraseAt + 800);
+          const link = windowHtml.match(/<a\b[^>]*>([\s\S]*?)<\/a>/i);
+          if (link) {
+            const plaintext = decodeHtmlEntities(link[1].replace(/<[^>]*>/g, '')).trim();
+            if (plaintext) {
+              return [normalizeResultRow({ hash }, { found: true, plaintext, algorithm: 'MD5' })];
+            }
+          }
+        }
       }
-      // 命中时结果段落为：... was successfully reversed into the string <a ...>明文</a>
-      // 注意：真实页面的结果链接不一定带 class="String"，只按固定提示语定位其后的第一个 <a>，
-      // 否则会解析失败、把已命中的哈希误判成“未找到”。
-      const match = html.match(/was successfully reversed into the string\s*<a\b[^>]*>([\s\S]*?)<\/a>/i);
-      if (!match) {
-        return [normalizeResultRow({ hash }, { found: false })];
-      }
-      const plaintext = decodeHtmlEntities(match[1].replace(/<[^>]*>/g, '')).trim();
-      if (!plaintext) return [normalizeResultRow({ hash }, { found: false })];
-      return [normalizeResultRow({ hash }, { found: true, plaintext, algorithm: 'MD5' })];
+      return [normalizeResultRow({ hash }, { found: false })];
     }
   },
   {
