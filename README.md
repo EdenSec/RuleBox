@@ -346,7 +346,7 @@ git clone https://github.com/EdenSec/RuleBox.git
 - **哈希**：MD5、SHA-1 / 256 / 384 / 512 与 HMAC-MD5 / SHA1 / SHA256 / SHA512；支持批量按行计算、仅输出哈希、Base64 输出，并可根据长度与格式推测哈希类型
 - **对称加密**：AES-CBC / CTR / GCM，密钥可直接输入或由口令经 PBKDF2 派生，支持 OpenSSL `Salted__` 兼容格式；另有 RC4、XOR、ROT13、Caesar
 - **哈希反查**：可选接入 md5decrypt.net 与 hashes.com，单批最多 20 条并在前端做冷却限制；Key 只存本机，导出配置时剔除，未启用或未授权时不会发出任何请求
-- **Cookie 提取**：顶部 Cookie 按钮读取当前标签页 Cookie，可搜索、隐藏值，复制为请求头 / JSON / 逐行 / curl 命令；只读取当前标签页、不读 localStorage、不落盘、不外传
+- **Cookie 提取**：顶部 Cookie 按钮读取当前标签页 Cookie，可搜索、隐藏值，复制为请求头 / JSON / 逐行 / curl 命令；只读取当前标签页、不读 localStorage、不落盘、不外传。首次在某站点使用时需点「授权本站」，浏览器弹窗允许一次即可
 
 ### 深色终端风主题
 
@@ -393,9 +393,9 @@ RuleBox 没有后端服务，不上传语法库、Payload、收藏、历史，�
 | `contextMenus` | 提供「在 RuleBox 中搜索」右键菜单 |
 | `sidePanel` | 侧边栏常驻模式 |
 | `cookies` | 读取当前标签页 Cookie，供「工具 → Cookie 提取」使用；仅在你打开工具时读取，不写入、不删除 |
-| `activeTab` | 点击扩展图标时临时获得当前标签页访问权限，用于读取当前站点地址与 Cookie |
+| `activeTab` | 点击扩展图标时临时获得当前标签页访问权限，用于读取当前站点地址 |
 | `host_permissions` | 5 家内置 AI 服务、本地 Ollama 地址，以及 FOFA / Hunter / Quake / ZoomEye / Shodan / 0.zone / DayDayMap 的 API 域名 |
-| `optional_host_permissions` | 自定义 AI 端点与哈希反查平台首次使用时按需申请，不授权则不发起请求 |
+| `optional_host_permissions` | Cookie 读取按站点授权（「授权本站」）、自定义 AI 端点与哈希反查平台首次使用时按需申请，不授权则不发起请求 |
 
 测绘查询、AI 与哈希反查的 API Key 一样只保存在本机，不会发送给 RuleBox 作者或任何第三方中转；请求直接从扩展后台发往你选择的平台。导出配置时所有密钥都会被清空。哈希反查还会把待查哈希发给所选平台，只有在你手动点击「反查」时才会发生。
 
