@@ -124,6 +124,25 @@ export function createNotebook() {
       const blockTag = command === 'formatBlock'
         ? String(value || '').replace(/[<>]/g, '').toUpperCase()
         : '';
+      const listCommand = command === 'insertUnorderedList' || command === 'insertOrderedList';
+      const headingCommand = Boolean(blockTag) && blockTag !== 'PRE';
+      const anchorNode = () => window.getSelection()?.anchorNode;
+      // 点代码块下方空白处时，浏览器会把光标放在 pre 末尾，看起来像在外面、实际还在里面。
+      // 列表和标题属于代码块外的普通排版，先退出代码块再执行，避免生成 <pre><ul> / <pre><h2> 这种嵌套结构。
+      const codeBlock = closestBlock(anchorNode(), new Set(['PRE']));
+      if (codeBlock && (listCommand || headingCommand)) {
+        exitCodeBlock(codeBlock);
+      } else if (listCommand) {
+        // 标题里点列表：先把标题恢复成普通段落，否则会生成 <h2><ul> 这样的嵌套
+        const heading = closestBlock(anchorNode(), new Set(['H1', 'H2', 'H3', 'H4']));
+        if (heading) document.execCommand('formatBlock', false, '<div>');
+      } else if (headingCommand) {
+        // 列表里点标题：先取消列表，否则会生成 <h2><ul> 这样的嵌套
+        const list = closestBlock(anchorNode(), new Set(['UL', 'OL']));
+        if (list) {
+          document.execCommand(list.tagName === 'UL' ? 'insertUnorderedList' : 'insertOrderedList', false, null);
+        }
+      }
       if (blockTag) {
         let current = '';
         try {
@@ -147,9 +166,14 @@ export function createNotebook() {
       }
       document.execCommand(command, false, value);
       if (blockTag === 'PRE') {
-        // 代码块后面固定留一行普通段落，用户可以直接点过去写正文，不用先想办法退出
+        // 在列表里插入代码块时，Chrome 会生成 <pre><ul>…</ul></pre> 这种嵌套结构，
+        // 立刻压平成纯代码文本，并把光标放回代码块末尾
         const pre = closestBlock(window.getSelection()?.anchorNode, new Set(['PRE']));
-        if (pre) ensureParagraphAfter(pre);
+        if (pre) {
+          if (normalizeCodeBlock(pre)) placeCaretIn(pre, false);
+          // 代码块后面固定留一行普通段落，用户可以直接点过去写正文，不用先想办法退出
+          ensureParagraphAfter(pre);
+        }
       }
       markDirty();
       syncToolbarState();
@@ -180,12 +204,17 @@ export function createNotebook() {
     return block && block.parentElement === editor ? block : null;
   }
 
-  /** 代码块下方补一行普通段落：没有才补，保证代码块外面始终有点得进去的位置 */
+  /** 普通段落（div / p）才算“代码块外面”，其余块级元素继续落光标仍会被困在里面 */
+  function isPlainParagraph(node) {
+    return Boolean(node) && (node.tagName === 'DIV' || node.tagName === 'P');
+  }
+
+  /** 代码块下方补一行普通段落：紧邻的不是普通段落就补一行，保证代码块外面始终有点得进去的位置 */
   function ensureParagraphAfter(pre) {
     const block = topLevelBlock(pre);
     if (!block) return null;
     let next = block.nextElementSibling;
-    if (!next) {
+    if (!isPlainParagraph(next)) {
       next = document.createElement('div');
       next.appendChild(document.createElement('br'));
       block.after(next);
@@ -193,17 +222,81 @@ export function createNotebook() {
     return next;
   }
 
-  /** 代码块上方补一行普通段落：上方为空时，按上方向键也能回到正文 */
+  /** 代码块上方补一行普通段落：紧邻的不是普通段落就补一行，按上方向键也能回到正文 */
   function ensureParagraphBefore(pre) {
     const block = topLevelBlock(pre);
     if (!block) return null;
     let previous = block.previousElementSibling;
-    if (!previous) {
+    if (!isPlainParagraph(previous)) {
       previous = document.createElement('div');
       previous.appendChild(document.createElement('br'));
       block.before(previous);
     }
     return previous;
+  }
+
+  /** 代码块内只承载代码：列表、标题等块级标签属于外面的正文结构 */
+  const CODE_BLOCK_TAGS = new Set([
+    'DIV', 'P', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6',
+    'UL', 'OL', 'LI', 'BLOCKQUOTE', 'TABLE', 'HR', 'PRE'
+  ]);
+
+  /**
+   * 压平单个代码块里的块级结构，返回是否改动。
+   * Chrome 在列表里执行「代码块」会生成 <pre><ul>…</ul></pre>，之后块级命令会继续
+   * 作用在 pre 内部，表现为“在代码块外面点列表，结果又插到了代码块里”。
+   * 这里把代码块内的块级节点压平成代码文本，保留内容、去掉冲突的排版结构。
+   */
+  function normalizeCodeBlock(pre) {
+    const hasBlockChild = Array.from(pre.children).some((child) => CODE_BLOCK_TAGS.has(child.tagName));
+    if (!hasBlockChild) return false;
+
+    const fragment = document.createDocumentFragment();
+    let hasContent = false;
+    const pushLine = (text) => {
+      if (!text) return;
+      if (hasContent) fragment.appendChild(document.createTextNode('\n'));
+      fragment.appendChild(document.createTextNode(text));
+      hasContent = true;
+    };
+
+    for (const child of Array.from(pre.childNodes)) {
+      if (child.nodeType === Node.TEXT_NODE) {
+        if (!child.nodeValue) continue;
+        fragment.appendChild(document.createTextNode(child.nodeValue));
+        hasContent = true;
+      } else if (child.nodeType !== Node.ELEMENT_NODE) {
+        continue;
+      } else if (child.tagName === 'UL' || child.tagName === 'OL') {
+        pushLine(Array.from(child.querySelectorAll('li')).map((item) => item.textContent).join('\n'));
+      } else if (child.tagName === 'BR') {
+        fragment.appendChild(document.createElement('br'));
+      } else if (CODE_BLOCK_TAGS.has(child.tagName)) {
+        pushLine(child.textContent);
+      } else {
+        // 行内元素和图片原样保留，避免清理排版结构时误删用户内容
+        fragment.appendChild(child);
+        hasContent = true;
+      }
+    }
+    pre.replaceChildren(fragment);
+    return true;
+  }
+
+  /** 遍历修正全部代码块，返回是否发生了改动，便于调用方同步内存中的 HTML */
+  function normalizeCodeBlocks(root) {
+    let changed = false;
+    for (const pre of Array.from(root.querySelectorAll('pre'))) {
+      if (normalizeCodeBlock(pre)) changed = true;
+    }
+    return changed;
+  }
+
+  /** 打开笔记时给每个代码块补上可点击的普通段落，避免“看起来在外面、光标其实在 pre 里” */
+  function ensureCodeBlockNeighbors() {
+    for (const pre of Array.from(editor.querySelectorAll('pre'))) {
+      ensureParagraphAfter(pre);
+    }
   }
 
   /** 把光标放到某个块的开始或结尾，并同步缓存选区，工具栏状态随之一致 */
@@ -287,6 +380,7 @@ export function createNotebook() {
   /** 让工具栏按钮跟随光标处的格式状态，避免用户不知道当前是否已加粗、是否在列表里 */
   function syncToolbarState() {
     if (!toolbar || toolbar.hidden) return;
+    const inCodeBlock = Boolean(closestBlock(window.getSelection()?.anchorNode, new Set(['PRE'])));
     for (const button of toolbar.querySelectorAll('.rb-note-tool[data-command]')) {
       const command = button.dataset.command;
       let active = false;
@@ -296,8 +390,16 @@ export function createNotebook() {
           continue;
         }
         if (command === 'formatBlock') {
-          const current = String(document.queryCommandValue('formatBlock') || '').toLowerCase();
-          active = current === button.dataset.value.replace(/[<>]/g, '').toLowerCase();
+          const target = button.dataset.value.replace(/[<>]/g, '').toUpperCase();
+          if (inCodeBlock) {
+            // 代码块里只认代码块这一种块级格式，避免 • 和 </> 同时高亮、状态互相打架
+            active = target === 'PRE';
+          } else {
+            const current = String(document.queryCommandValue('formatBlock') || '').toUpperCase();
+            active = current === target;
+          }
+        } else if (command === 'insertUnorderedList' || command === 'insertOrderedList') {
+          active = !inCodeBlock && document.queryCommandState(command);
         } else {
           active = document.queryCommandState(command);
         }
@@ -916,6 +1018,10 @@ export function createNotebook() {
 
     titleInput.value = current.title;
     editor.innerHTML = current.html;
+    // 历史笔记里可能残留 <pre><ul> 这类嵌套结构，先拆平再展示，
+    // 否则阅读态也会被代码块边框包住列表，编辑时块级命令还会继续往 pre 里塞
+    if (normalizeCodeBlocks(editor)) current.html = editor.innerHTML;
+    ensureCodeBlockNeighbors();
     dirty = false;
     deleteButton.hidden = !current.id;
     refreshStatus();
