@@ -115,6 +115,8 @@ export function htmlToPlainText(html) {
       }
       if (tag === 'LI') out += '• ';
       out += walk(child);
+      // 相邻单元格必须分隔，否则 a、b 两格会粘成 "ab"，搜索和 TXT 导出都对不上
+      if (tag === 'TD' || tag === 'TH') out += ' ';
       if (BLOCK_TAGS.has(tag)) out += '\n';
     }
     return out;
@@ -676,6 +678,12 @@ function backupDateStamp() {
  * 用户换设备或重装浏览器后，可在笔记本侧栏直接导入这份 JSON。
  */
 export async function exportNotebookBackup(notes) {
+  const list = Array.isArray(notes) ? notes : [];
+  // 导出与导入使用同一套上限，避免生成一份自己都导不回来的备份
+  if (list.length > MAX_BACKUP_NOTES) {
+    throw new Error(`笔记数量超过 ${MAX_BACKUP_NOTES} 条，无法一次备份`);
+  }
+
   const filename = `RuleBox-笔记备份-${backupDateStamp()}.json`;
   // 先弹保存对话框，序列化放到之后，保证仍在用户点击手势内
   const target = await chooseTarget({
@@ -689,7 +697,7 @@ export async function exportNotebookBackup(notes) {
   const payload = {
     kind: BACKUP_KIND,
     version: BACKUP_VERSION,
-    notes: (Array.isArray(notes) ? notes : []).map((note) => ({
+    notes: list.map((note) => ({
       id: String(note?.id || ''),
       title: String(note?.title || ''),
       html: String(note?.html || ''),
@@ -698,7 +706,11 @@ export async function exportNotebookBackup(notes) {
     }))
   };
 
-  return writeTarget(target, JSON.stringify(payload), filename, 'application/json');
+  const json = JSON.stringify(payload);
+  if (new TextEncoder().encode(json).length > MAX_BACKUP_BYTES) {
+    throw new Error('备份内容超过 60MB，无法一次备份');
+  }
+  return writeTarget(target, json, filename, 'application/json');
 }
 
 /**
@@ -708,7 +720,8 @@ export async function exportNotebookBackup(notes) {
  * - 格式不符时抛出可读错误，由界面提示用户。
  */
 export function parseNotebookBackup(text) {
-  const raw = String(text || '');
+  // Windows 记事本保存的 UTF-8 文件可能带 BOM，先去掉，否则 JSON.parse 会直接失败
+  const raw = String(text || '').replace(/^\uFEFF/, '');
   if (!raw.trim()) throw new Error('备份文件是空的');
   if (raw.length > MAX_BACKUP_BYTES) throw new Error('备份文件超过 60MB，暂不支持导入');
 
@@ -720,6 +733,14 @@ export function parseNotebookBackup(text) {
   }
 
   // 兼容完整备份对象与用户自己整理的笔记数组
+  if (!Array.isArray(payload)) {
+    if (payload?.kind && payload.kind !== BACKUP_KIND) {
+      throw new Error('不是 RuleBox 笔记备份文件');
+    }
+    if (Number(payload?.version) > BACKUP_VERSION) {
+      throw new Error('备份文件版本过高，请先更新扩展');
+    }
+  }
   const list = Array.isArray(payload) ? payload : payload?.notes;
   if (!Array.isArray(list)) throw new Error('备份文件里没有笔记数据');
   if (list.length > MAX_BACKUP_NOTES) throw new Error(`笔记数量超过 ${MAX_BACKUP_NOTES} 条`);
@@ -735,15 +756,24 @@ export function parseNotebookBackup(text) {
     }
     const html = sanitizeNoteHtml(typeof item.html === 'string' ? item.html : '');
     const plain = htmlToPlainText(html);
-    if (!plain && !html) {
+    const title = String(item.title || '').trim().slice(0, MAX_BACKUP_TITLE);
+    // 只剩 <div><br></div> 这类空壳结构、既没有正文也没有标题的条目，导入后是空笔记，直接跳过
+    if (!plain && !title) {
       skipped += 1;
       continue;
     }
-    const createdAt = Number(item.createdAt) > 0 ? Number(item.createdAt) : now;
-    const updatedAt = Number(item.updatedAt) > 0 ? Number(item.updatedAt) : createdAt;
+    const rawCreated = Number(item.createdAt);
+    const rawUpdated = Number(item.updatedAt);
+    // 时间戳收敛到现在：Infinity、未来时间会让列表排序和“已保存”时间显示异常
+    const createdAt = Number.isFinite(rawCreated) && rawCreated > 0
+      ? Math.min(rawCreated, now)
+      : now;
+    const updatedAt = Number.isFinite(rawUpdated) && rawUpdated > 0
+      ? Math.min(rawUpdated, now)
+      : createdAt;
     notes.push({
       id: typeof item.id === 'string' ? item.id.trim().slice(0, 80) : '',
-      title: String(item.title || '').trim().slice(0, MAX_BACKUP_TITLE),
+      title,
       html,
       text: plain,
       createdAt,

@@ -744,9 +744,9 @@ function bindTabs() {
   });
 
   document.addEventListener('keydown', (event) => {
-    // 弹窗/抽屉打开时（条目编辑、CSRF、AI 档案表单等）不响应全局切换快捷键，
+    // 弹窗/抽屉/笔记本面板打开时（条目编辑、CSRF、AI 档案表单、笔记本等）不响应全局切换快捷键，
     // 否则会在遮罩后面切换标签并夺走弹窗内的焦点。
-    if (document.querySelector('.rb-overlay')) return;
+    if (document.querySelector('.rb-overlay, .rb-note-overlay')) return;
     const mod = event.ctrlKey || event.metaKey;
     if (mod && event.key.toLowerCase() === 'k') {
       event.preventDefault();
@@ -1903,6 +1903,8 @@ function bindCyber() {
 
   document.addEventListener('keydown', (event) => {
     if (event.key !== 'Escape' || !state.cyber.pickerOpen) return;
+    // 上层弹窗或笔记本打开时，Esc 属于最上层界面，不能顺手关掉背后的平台选择面板
+    if (document.querySelector('.rb-overlay, .rb-note-overlay')) return;
     toggleCyberPicker(false);
     pickerButton.focus();
   });
@@ -3044,6 +3046,8 @@ function bindAi() {
     if (event.key !== 'Escape') return;
     // 组词时按 Esc 只是取消输入，不能顺手把正在生成的回答停掉
     if (event.isComposing) return;
+    // 上层弹窗或笔记本打开时，Esc 应先关闭最上层界面，不该中断后台生成
+    if (document.querySelector('.rb-overlay, .rb-note-overlay')) return;
     if (state.tab !== 'ai' || !state.ai.busy) return;
     state.ai.controller?.abort();
   });
@@ -4034,7 +4038,7 @@ function bindTranslate() {
   // Esc 取消正在进行的翻译，与 AI 面板的操作习惯保持一致
   document.addEventListener('keydown', (event) => {
     // 弹层打开时 Esc 属于弹层，不能顺带取消后台翻译
-    if (event.key !== 'Escape' || document.querySelector('.rb-overlay')) return;
+    if (event.key !== 'Escape' || document.querySelector('.rb-overlay, .rb-note-overlay')) return;
     if (state.tab !== 'translate' || !state.translate.busy) return;
     cancelTranslate();
     setTranslateStatus('已取消', 'off');

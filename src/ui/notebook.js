@@ -471,10 +471,13 @@ export function createNotebook() {
   function exitCodeBlock(pre) {
     // 空代码块没有任何保留价值，退出时一并删掉，避免留下点不进去的空块
     const empty = !pre.textContent.trim() && !pre.querySelector('img');
+    const nextBefore = topLevelBlock(pre)?.nextElementSibling || null;
     const paragraph = ensureParagraphAfter(pre);
     if (empty) pre.remove();
     if (paragraph) placeCaretIn(paragraph, true);
-    markDirty();
+    // 只有真正删掉空代码块或补出新段落才算内容变化；
+    // 单纯把光标移出代码块不应该把笔记标记成未保存
+    if (empty || nextBefore !== paragraph) markDirty();
     syncToolbarState();
   }
 
@@ -526,9 +529,11 @@ export function createNotebook() {
       exitCodeBlock(pre);
       return;
     }
+    const previousBefore = topLevelBlock(pre)?.previousElementSibling || null;
     const paragraph = ensureParagraphBefore(pre);
     if (paragraph) placeCaretIn(paragraph, false);
-    markDirty();
+    // 只有补出新的普通段落才改变内容，避免仅移动光标就变成“未保存”
+    if (previousBefore !== paragraph) markDirty();
     syncToolbarState();
   }
 
@@ -1090,7 +1095,7 @@ export function createNotebook() {
       draft = null;
     }
 
-    if (draft && (draft.html || draft.title)) {
+    if (draft && (htmlToPlainText(draft.html || '') || draft.title)) {
       const saved = draft.noteId ? notes.find((note) => note.id === draft.noteId) : null;
       // 别的窗口已经保存了更新版本：当前草稿是旧的，恢复它会盖掉新内容
       if (saved && draft.updatedAt && saved.updatedAt && saved.updatedAt > draft.updatedAt) {
@@ -1469,7 +1474,9 @@ export function createNotebook() {
     if (!dirty) return null;
     const html = sanitizeNoteHtml(editor.innerHTML);
     const title = titleInput.value.trim();
-    if (!html && !title) return null;
+    // 清空内容后浏览器可能残留 <div><br></div> 这类空结构，按纯文本判断才算真的没内容
+    const text = htmlToPlainText(html);
+    if (!text && !title) return null;
     return {
       noteId: current.id || '',
       title,
@@ -1481,7 +1488,17 @@ export function createNotebook() {
 
   async function persistDraft() {
     const draft = draftSnapshot();
-    if (!draft) return;
+    // 有改动但内容已经被清空：清掉旧草稿，否则下次打开会把删除前的内容又恢复出来
+    if (!draft) {
+      if (dirty) {
+        try {
+          await clearDraft();
+        } catch {
+          // 草稿只是兜底，清不掉不影响已保存内容
+        }
+      }
+      return;
+    }
     try {
       await saveDraft(draft);
     } catch {
@@ -1747,8 +1764,8 @@ export function createNotebook() {
       const result = await exportNotebookBackup(list);
       if (result?.status === 'saved-picker') toast(`已备份 ${list.length} 条笔记`, 'success');
       else if (result?.status === 'saved-download') toast('已开始下载备份文件', 'success');
-    } catch {
-      toast('备份失败，请稍后重试', 'warn', 3000);
+    } catch (error) {
+      toast(error?.message || '备份失败，请稍后重试', 'warn', 3200);
     }
   }
 

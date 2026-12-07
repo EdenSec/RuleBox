@@ -195,6 +195,16 @@
 
 <br>
 
+### 笔记本
+
+面板顶部书本按钮打开，随手记录知识点。左侧列表可搜索、切换、新建，右侧默认阅读模式防误删；编辑内容自动存草稿，底部可一键备份 / 恢复全部笔记。
+
+<p align="center">
+  <img src="assets/screenshot-notebook-dark.png" alt="笔记本 · 阅读模式与笔记列表" width="880">
+</p>
+
+<br>
+
 ### 设置页
 
 主题、复制格式、默认标签页、AI 档案、数据导入导出与自定义条目管理。
@@ -254,6 +264,14 @@
 
 <p align="center">
   <img src="assets/screenshot-ai-light.png" alt="AI 助手 · 浅色" width="420">
+</p>
+
+<br>
+
+#### 笔记本 · 浅色
+
+<p align="center">
+  <img src="assets/screenshot-notebook-light.png" alt="笔记本 · 浅色" width="880">
 </p>
 
 <br>
