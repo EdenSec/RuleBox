@@ -862,6 +862,7 @@ export function createToolsPanel({
       setHint(wechatHint, '解密完成', 'ok');
     } catch (error) {
       if (runToken !== wechatRunToken) return;
+      wechatPlain.value = '';
       setHint(wechatHint, error?.message || '解密失败', 'error');
     } finally {
       wechatDecryptBtn.disabled = false;
@@ -886,6 +887,7 @@ export function createToolsPanel({
       setHint(wechatHint, '加密完成，已生成新的 EncryptedData', 'ok');
     } catch (error) {
       if (runToken !== wechatRunToken) return;
+      wechatCipher.value = '';
       setHint(wechatHint, error?.message || '加密失败', 'error');
     } finally {
       wechatEncryptBtn.disabled = false;

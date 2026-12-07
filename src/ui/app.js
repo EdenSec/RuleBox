@@ -3445,6 +3445,13 @@ function cancelTranslate() {
   state.translate.controller = null;
   state.translate.busy = false;
   state.translate.runId += 1;
+
+  // 取消后要撤掉“正在翻译…”的等待态，否则 Esc 中止后会一直停在动画和占位上，
+  // 让人误以为任务仍在后台进行。已有部分译文保留，只是不再显示等待动画。
+  const output = $('#translate-output');
+  const placeholder = $('#translate-placeholder');
+  if (output) output.classList.remove('is-pending');
+  if (placeholder) placeholder.textContent = '译文会显示在这里';
 }
 
 function updateTranslateMeta(direction) {
