@@ -39,6 +39,7 @@ import {
   MAX_INPUT_CHARS,
   detectDirection,
   localAvailability,
+  prewarmLocalTranslator,
   translateLocal,
   translateAI
 } from '../core/translate.js';
@@ -132,7 +133,10 @@ const state = {
     busy: false,
     controller: null,
     // 每次翻译递增，用于丢弃过期请求的流式回调
-    runId: 0
+    runId: 0,
+    // 预热状态：首次下载模型耗时较长，提前在用户操作时触发，避免粘贴后干等
+    prewarmed: false,
+    prewarmFailed: false
   }
 };
 
@@ -243,6 +247,9 @@ async function init() {
 
   renderAll();
   switchTab(state.tab, { silent: true });
+  // 默认打开翻译标签时也尝试预热：popup 由用户点击图标打开，可能带有激活状态；
+  // 没有手势时会被浏览器拒绝，静默跳过，等用户点击面板再重试
+  if (state.tab === 'translate') prewarmTranslate();
   await consumePendingSearch();
   // 监听放在初始化渲染之后：初始化期间的滚动恢复不应反过来覆盖已保存的位置
   bindUiPersistence();
@@ -673,7 +680,11 @@ function switchTab(tab, { silent = false } = {}) {
   if (tab === 'cyber') renderCyber();
   if (!silent && tab === 'ai') $('#ai-input').focus();
   if (!silent && tab === 'cyber') $('#cyber-query').focus();
-  if (!silent && tab === 'translate') $('#translate-input').focus();
+  if (!silent && tab === 'translate') {
+    $('#translate-input').focus();
+    // 点击标签本身就是用户手势，顺手把语言模型的下载提前做掉
+    prewarmTranslate();
+  }
   renderFooter();
   // 切换完成后才落盘：此时滚动位置已经恢复，记录的是新标签的真实位置
   if (!silent) persistUiState();
@@ -3368,6 +3379,12 @@ const TRANSLATE_PASTE_DELAY = 120;
 
 let translateTimer = null;
 
+/**
+ * 预热任务：第一次创建内置翻译器要下载语言模型（本机实测约 5 秒），
+ * 提前在用户点击翻译标签 / 聚焦输入框时启动，粘贴时就能直接复用。
+ */
+let translatePrewarm = null;
+
 /** 排定一次翻译：打字用较长防抖，粘贴用短延迟，保证“粘完马上出结果” */
 function scheduleTranslate(delay = TRANSLATE_TYPING_DELAY) {
   if (translateTimer) clearTimeout(translateTimer);
@@ -3494,6 +3511,44 @@ async function initTranslateStatus() {
   refreshTranslateStatus();
   state.translate.localState = await localAvailability({ source: 'en', target: 'zh' });
   refreshTranslateStatus();
+}
+
+/**
+ * 预热内置翻译器。
+ * 只应在用户手势内调用：Chrome 对“需要下载模型”的创建操作要求手势，
+ * 否则直接报 Requires a user gesture。失败保持静默——真正翻译时还会再试一次，
+ * 缓存失败实例的清理已经在 translate.js 里处理。
+ */
+function prewarmTranslate() {
+  if (state.translate.prewarmed || state.translate.prewarmFailed || translatePrewarm) return;
+  if (state.translate.engine === 'ai') return;
+  const local = state.translate.localState;
+  if (local === 'unsupported' || local === 'unavailable') return;
+
+  translatePrewarm = prewarmLocalTranslator(
+    { source: 'en', target: 'zh' },
+    {
+      onProgress: (progress) => {
+        setTranslateStatus(`首次下载语言模型 ${Math.round(progress * 100)}%`, 'loading');
+      }
+    }
+  )
+    .then(() => {
+      state.translate.prewarmed = true;
+      state.translate.localState = 'available';
+      refreshTranslateStatus();
+    })
+    .catch((error) => {
+      // 手势缺失是时机问题（页面刚打开、用户还没操作），下次点击还能再试；
+      // 真正的下载失败则不再反复重试，等用户粘贴时再现场创建一次
+      if (!/user gesture/i.test(String(error?.message || ''))) {
+        state.translate.prewarmFailed = true;
+      }
+      refreshTranslateStatus();
+    })
+    .finally(() => {
+      translatePrewarm = null;
+    });
 }
 
 /**
@@ -3639,8 +3694,15 @@ function bindTranslate() {
     renderTranslateNotice('');
     refreshTranslateStatus();
     persistUiState();
+    // 从“只用 AI”切回默认/本地时，借这次点击把模型下载提前启动
+    prewarmTranslate();
     if (input.value.trim()) scheduleTranslate(0);
   });
+
+  // 面板内的第一次点击 / 聚焦 / 按键都可能是“接下来要粘贴”的前兆，
+  // 在这些手势里预热翻译器，等真正粘贴时模型通常已经就绪
+  $('#panel-translate')?.addEventListener('pointerdown', prewarmTranslate);
+  input.addEventListener('focus', prewarmTranslate);
 
   input.addEventListener('input', () => {
     updateTranslateMeta();

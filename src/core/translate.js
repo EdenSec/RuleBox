@@ -86,6 +86,20 @@ async function getLocalTranslator(direction, onProgress) {
 }
 
 /**
+ * 预热内置翻译器：提前创建语言模型，避免首次粘贴时现场下载。
+ * 首次创建在本机实测约 5 秒（模型下载），之后单次翻译仅十几毫秒，
+ * 因此必须在用户手势（点击标签 / 聚焦输入框）内调用，否则 Chrome 会拒绝创建。
+ * 成功后实例留在缓存里，后续 translateLocal 直接复用；失败会清空缓存并抛出，
+ * 由调用方决定是否提示——不提示也能在真正翻译时再重试一次。
+ */
+export function prewarmLocalTranslator(direction, { onProgress } = {}) {
+  if (!hasLocalTranslator()) {
+    return Promise.reject(new Error('当前浏览器不支持内置翻译'));
+  }
+  return getLocalTranslator(direction, onProgress);
+}
+
+/**
  * 按行切分长文本，保证每块不超过 max 字符。
  * 不按句子切：HTTP 报文、代码、日志的换行本身就是结构信息，
  * 按行聚合既能控制块大小，也能让译文保持相近的段落形态。
