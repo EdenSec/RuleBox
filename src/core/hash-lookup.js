@@ -1,4 +1,4 @@
-﻿/**
+﻿﻿/**
  * 哈希反查平台适配器。
  * 这里只负责“怎么构造请求”和“怎么解析响应”，不发起网络请求；
  * 真正的 fetch 在 Service Worker 中完成，便于统一校验权限与超时。
@@ -62,8 +62,10 @@ export const LOOKUP_PROVIDERS = [
       if (/could not be reversed/i.test(html)) {
         return [normalizeResultRow({ hash }, { found: false })];
       }
-      // 命中时结果段落为：... was successfully reversed into the string <a class="String" ...>明文</a>
-      const match = html.match(/was successfully reversed into the string\s*<a[^>]*class=["']String["'][^>]*>([\s\S]*?)<\/a>/i);
+      // 命中时结果段落为：... was successfully reversed into the string <a ...>明文</a>
+      // 注意：真实页面的结果链接不一定带 class="String"，只按固定提示语定位其后的第一个 <a>，
+      // 否则会解析失败、把已命中的哈希误判成“未找到”。
+      const match = html.match(/was successfully reversed into the string\s*<a\b[^>]*>([\s\S]*?)<\/a>/i);
       if (!match) {
         return [normalizeResultRow({ hash }, { found: false })];
       }
