@@ -55,6 +55,16 @@
       </div>
     </header>
 
+    <!-- 版本更新提醒：检测到远端有更高版本时显示，忽略只针对当前版本 -->
+    <div id="update-banner" class="rb-update-banner" role="status" aria-live="polite" hidden>
+      <span class="rb-update-dot" aria-hidden="true"></span>
+      <span id="update-banner-text" class="rb-update-text">发现新版本</span>
+      <a id="update-banner-link" class="rb-update-link" href="#" target="_blank"
+        rel="noopener noreferrer">查看更新</a>
+      <button id="update-banner-dismiss" class="rb-update-dismiss" type="button"
+        title="忽略此版本，出现更高版本时会再次提醒" aria-label="忽略此版本">忽略</button>
+    </div>
+
     <!-- 搜索栏：语法库与 Payload 共用 -->
     <div id="searchbar" class="rb-searchbar">
       <div class="rb-search">

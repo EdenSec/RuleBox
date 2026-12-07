@@ -698,6 +698,25 @@
               <h3 class="rb-card-title">版本信息</h3>
               <span id="about-version" class="rb-badge">—</span>
             </div>
+            <div class="rb-opt-row">
+              <div class="rb-opt-row-main">
+                <span class="rb-opt-row-title">自动检查更新</span>
+                <span class="rb-opt-row-desc">后台每 6 小时读取一次发布仓库的 manifest.json，只比较版本号，不上传任何使用信息。</span>
+              </div>
+              <label class="rb-switch">
+                <input id="opt-update-check" type="checkbox" aria-label="自动检查更新">
+                <span></span>
+              </label>
+            </div>
+            <div class="rb-opt-row">
+              <div class="rb-opt-row-main">
+                <span class="rb-opt-row-title">检查更新</span>
+                <span id="update-check-status" class="rb-opt-row-desc" role="status" aria-live="polite">尚未检查</span>
+              </div>
+              <div class="rb-opt-control">
+                <button id="btn-check-update" class="rb-btn rb-btn--ghost rb-btn--sm" type="button">立即检查</button>
+              </div>
+            </div>
             <p class="rb-note">
               内置语法与 Payload 均整理自各平台公开文档与公开测试资料，仅用于获得授权的安全测试、教学与防御研究。
               使用前请自行核对字段与语法，因误用造成的后果由使用者承担。

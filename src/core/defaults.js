@@ -22,7 +22,9 @@ export const STORAGE_KEYS = {
   // 上次使用的标签页（snippets | payloads | cyber | ai），供“跟随上次使用”读取
   lastTab: 'rb.lastTab',
   // 面板筛选条件与各标签的阅读位置，重开面板时恢复，避免每次都要重新选类型、重新滚动
-  uiState: 'rb.uiState'
+  uiState: 'rb.uiState',
+  // 远端版本检查结果缓存（最新版本号、来源、检查时间、已忽略版本）
+  updateInfo: 'rb.updateInfo'
 };
 
 export const DEFAULT_SETTINGS = {
@@ -49,7 +51,9 @@ export const DEFAULT_SETTINGS = {
   features: {
     sidePanel: true,
     contextMenu: true,
-    ai: true
+    ai: true,
+    // 后台定时读取发布仓库的 manifest.json 并提示新版本
+    updateCheck: true
   },
   search: {
     // 聚合查询总开关（关闭后面板仍保留入口提示，但不会发起任何测绘 API 请求）
@@ -177,6 +181,9 @@ export function mergeSettings(input) {
       apiKey: saved && typeof saved === 'object' ? String(saved.apiKey || '').trim().slice(0, 512) : ''
     };
   }
+
+  // 更新提醒开关：只有明确写入 false 才关闭，旧配置缺字段时保持默认开启
+  merged.features.updateCheck = merged.features.updateCheck !== false;
 
   // 标签页设置逐项校验，避免手改配置后写出不存在的 tab 或打开方式
   const TAB_IDS = ['snippets', 'payloads', 'cyber', 'ai', 'translate', 'tools'];

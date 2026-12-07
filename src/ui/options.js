@@ -11,6 +11,7 @@ import { $, $$, el, uid, clamp, safeParse, debounce, formatBytes, trimTrailingSl
 import { STORAGE_KEYS } from '../core/defaults.js';
 import {
   getSettings,
+  getItems,
   patchSettings,
   getCustom,
   setCustom,
@@ -30,6 +31,7 @@ import {
 import { PROVIDERS, getProvider, getProviderModels } from '../core/providers.js';
 import { SEARCH_PROVIDERS, SEARCH_PAGE_SIZES } from '../core/search-providers.js';
 import { LOOKUP_PROVIDERS } from '../core/hash-lookup.js';
+import { resolveUpdateState } from '../core/update-check.js';
 import { testConnection, hasEndpointPermission, DEFAULT_SYSTEM_PROMPT } from '../core/ai-client.js';
 import { loadAll, invalidateCache } from '../core/data.js';
 import { applyTheme, nextTheme, themeMeta } from './theme.js';
@@ -1121,18 +1123,48 @@ async function restoreAllHidden() {
 /* 关于页                                                               */
 /* ------------------------------------------------------------------ */
 
-function renderAboutVersion() {
-  const node = $('#about-version');
-  if (!node) return;
-  let version = '1.0.0';
+function currentVersion() {
   if (hasChrome && chrome.runtime?.getManifest) {
     try {
-      version = chrome.runtime.getManifest().version || version;
+      return chrome.runtime.getManifest().version || '';
     } catch {
       /* 忽略 */
     }
   }
-  node.textContent = `v${version}`;
+  return '';
+}
+
+function renderAboutVersion() {
+  const node = $('#about-version');
+  if (!node) return;
+  node.textContent = `v${currentVersion() || '1.0.0'}`;
+}
+
+/** 检查时间显示为本地时间，精确到分钟即可 */
+function formatCheckedAt(timestamp) {
+  const time = Number(timestamp) || 0;
+  if (!time) return '';
+  const date = new Date(time);
+  const pad = (value) => String(value).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+/** 渲染“上次检查 / 发现新版本”状态，供设置页与手动检查复用 */
+async function renderUpdateStatus() {
+  const node = $('#update-check-status');
+  if (!node) return;
+  const stored = await getItems(STORAGE_KEYS.updateInfo);
+  const info = resolveUpdateState(stored[STORAGE_KEYS.updateInfo], currentVersion());
+  if (!info.checkedAt) {
+    node.textContent = '尚未检查';
+    return;
+  }
+  const time = formatCheckedAt(info.checkedAt);
+  if (info.hasUpdate) {
+    node.textContent = `发现新版本 v${info.latestVersion}（当前 v${info.currentVersion}）· 检查于 ${time}`;
+    return;
+  }
+  node.textContent = `已是最新版本 v${info.currentVersion} · 检查于 ${time}`;
 }
 
 function renderSources() {
@@ -1271,6 +1303,7 @@ function fillAll() {
   $('#opt-side-panel').checked = Boolean(settings.features.sidePanel);
   $('#opt-context-menu').checked = Boolean(settings.features.contextMenu);
   $('#opt-ai-feature').checked = Boolean(settings.features.ai);
+  $('#opt-update-check').checked = settings.features.updateCheck !== false;
 
   $('#opt-cyber-enabled').checked = settings.search.enabled !== false;
   $('#opt-cyber-prompt').checked = settings.search.promptAfterCopy !== false;
@@ -1369,6 +1402,35 @@ function bindGeneral() {
     draft.features.ai = checked;
     draft.ai.enabled = checked;
   }, () => syncAiSwitches());
+}
+
+/** 更新提醒：开关只控制自动检查，手动检查按钮始终保持可用 */
+function bindUpdate() {
+  bindCheckbox('#opt-update-check', (draft, checked) => {
+    draft.features.updateCheck = checked;
+  }, () => notifyBackground());
+
+  const button = $('#btn-check-update');
+  if (!button) return;
+  button.addEventListener('click', async () => {
+    const status = $('#update-check-status');
+    button.disabled = true;
+    button.textContent = '检查中…';
+    if (status) status.textContent = '正在读取发布仓库的版本号…';
+
+    const result = await sendToBackground({ type: 'rb:check-update', manual: true }, 20000);
+    button.disabled = false;
+    button.textContent = '立即检查';
+
+    if (!result.ok) {
+      const message = result.error || '检查失败，请稍后重试';
+      if (status) status.textContent = message;
+      toast(message, 'danger');
+      return;
+    }
+    await renderUpdateStatus();
+    toast(result.hasUpdate ? `发现新版本 v${result.latestVersion}` : '已是最新版本', 'success');
+  });
 }
 
 /* ------------------------------------------------------------------ */
@@ -1836,6 +1898,9 @@ function handleStorageChange(changes) {
   if (changes[STORAGE_KEYS.usage]) {
     void renderUsage();
   }
+  if (changes[STORAGE_KEYS.updateInfo]) {
+    void renderUpdateStatus();
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -1854,6 +1919,7 @@ async function init() {
   bindHeader();
   bindNav();
   bindGeneral();
+  bindUpdate();
   bindCyber();
   bindTools();
   bindAi();
@@ -1862,6 +1928,7 @@ async function init() {
 
   fillAll();
   renderAboutVersion();
+  void renderUpdateStatus();
 
   // 从面板“已隐藏 N 条 · 恢复”跳转过来时默认只看已隐藏，
   // 避免用户落在一整份内置条目列表里还要自己找勾选框

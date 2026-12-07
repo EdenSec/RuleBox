@@ -68,6 +68,7 @@ import {
 } from './components.js';
 import { createToolsPanel } from './tools-panel.js';
 import { LOOKUP_PROVIDERS } from '../core/hash-lookup.js';
+import { UPDATE_REQUEST_STALE_MS, resolveUpdateState } from '../core/update-check.js';
 
 const hasChrome = typeof chrome !== 'undefined';
 
@@ -277,6 +278,7 @@ async function init() {
   await consumePendingSearch();
   // 监听放在初始化渲染之后：初始化期间的滚动恢复不应反过来覆盖已保存的位置
   bindUiPersistence();
+  void initUpdateBanner();
 
   // 设置页修改后同步到当前界面
   onStorageChanged((changes) => {
@@ -318,6 +320,10 @@ async function init() {
     }
     if (changes[STORAGE_KEYS.pendingSearch]) {
       void consumePendingSearch();
+    }
+    // 后台检查完成或用户忽略后，顶部提醒实时刷新
+    if (changes[STORAGE_KEYS.updateInfo]) {
+      void renderUpdateBanner();
     }
   });
 }
@@ -420,6 +426,89 @@ function watchContextType() {
 function applyContextLayout() {
   const fluid = state.contextType === 'SIDE_PANEL' || state.contextType === 'TAB';
   document.body.classList.toggle('is-fluid', fluid);
+}
+
+/* ------------------------------------------------------------------ */
+/* 版本更新提醒                                                        */
+/* ------------------------------------------------------------------ */
+
+/** 当前扩展版本；普通网页预览没有扩展清单，返回空串避免误提示 */
+function getCurrentVersion() {
+  if (!hasChrome) return '';
+  try {
+    return chrome.runtime?.getManifest?.().version || '';
+  } catch {
+    return '';
+  }
+}
+
+/** 按“缓存版本 vs 真实当前版本”渲染顶部提醒 */
+async function renderUpdateBanner() {
+  const banner = $('#update-banner');
+  if (!banner) return;
+  const stored = await getItems(STORAGE_KEYS.updateInfo);
+  const updateState = resolveUpdateState(stored[STORAGE_KEYS.updateInfo], getCurrentVersion());
+  if (!updateState.show) {
+    banner.hidden = true;
+    return;
+  }
+  const text = $('#update-banner-text');
+  const link = $('#update-banner-link');
+  if (text) {
+    text.textContent = `发现新版本 v${updateState.latestVersion}，当前 v${updateState.currentVersion}`;
+  }
+  if (link) link.href = updateState.pageUrl;
+  banner.hidden = false;
+}
+
+/** 忽略当前提示的版本；后台同时会清掉工具栏角标 */
+async function dismissUpdateBanner() {
+  const banner = $('#update-banner');
+  const stored = await getItems(STORAGE_KEYS.updateInfo);
+  const info = stored[STORAGE_KEYS.updateInfo];
+  const latest = String(info?.latestVersion || '');
+  if (!latest) {
+    if (banner) banner.hidden = true;
+    return;
+  }
+  if (hasChrome && chrome.runtime?.sendMessage) {
+    try {
+      chrome.runtime.sendMessage(
+        { type: 'rb:dismiss-update', version: latest },
+        () => void chrome.runtime.lastError
+      );
+    } catch {
+      await setItems({ [STORAGE_KEYS.updateInfo]: { ...info, dismissedVersion: latest } });
+    }
+  } else {
+    await setItems({ [STORAGE_KEYS.updateInfo]: { ...info, dismissedVersion: latest } });
+  }
+  if (banner) banner.hidden = true;
+}
+
+/**
+ * 面板打开时顺手补一次检查：
+ * 后台 alarm 每 6 小时跑一次，浏览器长期不关时也能覆盖；
+ * 这里只在缓存过期且自动检查开启时触发，避免每次打开都发请求。
+ */
+async function maybeRequestUpdateCheck() {
+  if (!hasChrome || !chrome.runtime?.sendMessage) return;
+  if (state.settings?.features?.updateCheck === false) return;
+  const stored = await getItems(STORAGE_KEYS.updateInfo);
+  const checkedAt = Number(stored[STORAGE_KEYS.updateInfo]?.checkedAt) || 0;
+  if (Date.now() - checkedAt < UPDATE_REQUEST_STALE_MS) return;
+  try {
+    chrome.runtime.sendMessage({ type: 'rb:check-update' }, () => void chrome.runtime.lastError);
+  } catch {
+    /* 后台尚未就绪时静默忽略，下一次打开再试 */
+  }
+}
+
+async function initUpdateBanner() {
+  if (!$('#update-banner')) return;
+  $('#update-banner-dismiss')?.addEventListener('click', () => void dismissUpdateBanner());
+  await renderUpdateBanner();
+  void maybeRequestUpdateCheck();
 }
 
 /* ------------------------------------------------------------------ */

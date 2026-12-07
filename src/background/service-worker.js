@@ -4,14 +4,27 @@
  * 1. 安装 / 唤醒时把深合并后的设置落盘，保证存储字段完整；
  * 2. 维护右键菜单：选中网页文本 → 写入 rb.pendingSearch 并打开面板搜索；
  * 3. 维护侧边栏可用性（跟随设置里的 features.sidePanel 开关）；
- * 4. 响应设置页的 rb:sync 消息，保持菜单 / 侧边栏与设置一致。
+ * 4. 响应设置页的 rb:sync 消息，保持菜单 / 侧边栏与设置一致；
+ * 5. 定时读取发布仓库的 manifest.json，发现新版本时点亮工具栏角标。
  *
  * 约束：本文件不得引入任何依赖 document / window 的模块，
  * 避免 Service Worker 环境下报错；只允许 chrome.* API 与纯逻辑模块。
  */
 
 import { STORAGE_KEYS } from '../core/defaults.js';
-import { getSettings, saveSettings, setItems } from '../core/storage.js';
+import { getSettings, saveSettings, getItems, setItems } from '../core/storage.js';
+import {
+  UPDATE_ALARM_NAME,
+  UPDATE_CHECK_INTERVAL_MINUTES,
+  UPDATE_FETCH_TIMEOUT_MS,
+  UPDATE_BADGE_TEXT,
+  UPDATE_BADGE_COLOR,
+  UPDATE_SOURCES,
+  readManifestVersion,
+  compareVersions,
+  isNewerVersion,
+  resolveUpdateState
+} from '../core/update-check.js';
 import {
   isSearchProviderId,
   getSearchProvider,
@@ -79,6 +92,137 @@ async function syncFeatures() {
   }
 }
 
+/* ------------------------------------------------------------------ */
+/* 更新提醒                                                             */
+/* ------------------------------------------------------------------ */
+
+/** 当前安装的扩展版本 */
+function getCurrentVersion() {
+  try {
+    return chrome.runtime.getManifest().version || '0.0.0';
+  } catch {
+    return '0.0.0';
+  }
+}
+
+/** 读取缓存的更新检查结果 */
+async function readUpdateInfo() {
+  try {
+    return (await getItems(STORAGE_KEYS.updateInfo))[STORAGE_KEYS.updateInfo] || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 按“缓存版本 vs 真实当前版本”重算并刷新工具栏角标。
+ * 用户手动更新扩展后，旧缓存不能再显示“有新版本”，因此角标不直接信任缓存。
+ */
+async function syncUpdateBadge() {
+  if (!chrome.action?.setBadgeText) return;
+  try {
+    const [settings, info] = await Promise.all([getSettings(), readUpdateInfo()]);
+    const updateState = resolveUpdateState(info, getCurrentVersion());
+    const show = settings.features.updateCheck !== false && updateState.show;
+    await chrome.action.setBadgeText({ text: show ? UPDATE_BADGE_TEXT : '' });
+    if (show) await chrome.action.setBadgeBackgroundColor({ color: UPDATE_BADGE_COLOR });
+  } catch (error) {
+    console.error('[RuleBox] 刷新更新角标失败', error);
+  }
+}
+
+/** 拉取单个发布仓库的 manifest.json；网络失败或内容异常一律返回 null */
+async function fetchRemoteVersion(source) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), UPDATE_FETCH_TIMEOUT_MS);
+  try {
+    const response = await fetch(`${source.manifestUrl}?t=${Date.now()}`, {
+      method: 'GET',
+      credentials: 'omit',
+      cache: 'no-store',
+      signal: controller.signal
+    });
+    if (!response.ok) return null;
+    const version = readManifestVersion(await response.json());
+    return version ? { ...source, version } : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * 检查远端版本并写入缓存。
+ * - 自动检查遵守“自动检查更新”开关；手动检查由用户主动触发，不受开关限制。
+ * - 多个来源并行请求，取版本号最高的一个；全部失败时保留旧缓存，不清空已提示的信息。
+ */
+async function checkForUpdate({ manual = false } = {}) {
+  try {
+    if (!manual) {
+      const settings = await getSettings();
+      if (settings.features.updateCheck === false) return { ok: true, skipped: true };
+    }
+
+    const currentVersion = getCurrentVersion();
+    const results = (await Promise.all(UPDATE_SOURCES.map(fetchRemoteVersion))).filter(Boolean);
+    if (!results.length) {
+      return manual
+        ? { ok: false, error: '检查失败，请确认网络可以访问 GitHub 或 Gitee 后重试' }
+        : { ok: false, silent: true, error: '更新检查失败' };
+    }
+
+    const latest = results.sort((a, b) => compareVersions(b.version, a.version))[0];
+    const previous = await readUpdateInfo();
+    const info = {
+      latestVersion: latest.version,
+      sourceId: latest.id,
+      sourceLabel: latest.label,
+      pageUrl: latest.pageUrl,
+      currentVersion,
+      hasUpdate: isNewerVersion(latest.version, currentVersion),
+      // 忽略只针对某个具体版本，出现更高版本时会重新提示
+      dismissedVersion: previous?.dismissedVersion || '',
+      checkedAt: Date.now()
+    };
+    await setItems({ [STORAGE_KEYS.updateInfo]: info });
+    await syncUpdateBadge();
+    return { ok: true, ...info };
+  } catch (error) {
+    console.error('[RuleBox] 检查更新失败', error);
+    return { ok: false, error: '检查更新失败，请稍后重试' };
+  }
+}
+
+/** 忽略某个版本：只记录该版本，不关闭后续更高版本的提醒 */
+async function dismissUpdate(version) {
+  const info = await readUpdateInfo();
+  if (!info) return { ok: true };
+  const target = String(version || info.latestVersion || '').trim();
+  if (!target) return { ok: true };
+  await setItems({ [STORAGE_KEYS.updateInfo]: { ...info, dismissedVersion: target } });
+  await syncUpdateBadge();
+  return { ok: true, dismissedVersion: target };
+}
+
+/** 定时检查任务：alarm 只创建一次，浏览器重启后仍然有效 */
+function ensureUpdateAlarm() {
+  if (!chrome.alarms) return;
+  chrome.alarms.get(UPDATE_ALARM_NAME, (alarm) => {
+    if (alarm) return;
+    chrome.alarms.create(UPDATE_ALARM_NAME, {
+      delayInMinutes: 2,
+      periodInMinutes: UPDATE_CHECK_INTERVAL_MINUTES
+    });
+  });
+}
+
+if (chrome.alarms?.onAlarm) {
+  chrome.alarms.onAlarm.addListener((alarm) => {
+    if (alarm?.name === UPDATE_ALARM_NAME) void checkForUpdate();
+  });
+}
+
 /**
  * 打开面板：优先侧边栏（Chrome 116+），失败时尝试弹窗，最后新标签页兜底。
  * 注意：sidePanel.open 必须在用户手势（右键菜单点击）内调用。
@@ -112,10 +256,23 @@ chrome.runtime.onInstalled.addListener(async () => {
     console.error('[RuleBox] 初始化设置失败', error);
   }
   await syncFeatures();
+  ensureUpdateAlarm();
+  // 刚完成更新时先按新版本清掉旧角标，再检查远端是否还有更高版本
+  await syncUpdateBadge();
+  await checkForUpdate();
+});
+
+// 浏览器启动：补建定时任务并立即检查一次，保证长期不重装也能收到提醒
+chrome.runtime.onStartup.addListener(() => {
+  ensureUpdateAlarm();
+  void syncUpdateBadge();
+  void checkForUpdate();
 });
 
 // Service Worker 每次被唤醒都同步一次，保证菜单 / 侧边栏与存储设置一致
 void syncFeatures();
+// 角标跟随真实当前版本重算，避免手动更新扩展后仍显示旧提醒
+void syncUpdateBadge();
 
 const SEARCH_TIMEOUT_MS = 20000;
 const SEARCH_MAX_PROVIDERS = 7;
@@ -437,7 +594,24 @@ async function handleHashLookup(message, sender) {
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type === 'rb:sync') {
     void syncFeatures();
+    void syncUpdateBadge();
     return;
+  }
+  if (message?.type === 'rb:check-update') {
+    if (!sender || sender.id !== chrome.runtime.id) {
+      sendResponse({ ok: false, error: '请求来源校验失败' });
+      return;
+    }
+    void checkForUpdate({ manual: message?.manual === true }).then(sendResponse);
+    return true;
+  }
+  if (message?.type === 'rb:dismiss-update') {
+    if (!sender || sender.id !== chrome.runtime.id) {
+      sendResponse({ ok: false, error: '请求来源校验失败' });
+      return;
+    }
+    void dismissUpdate(message?.version).then(sendResponse);
+    return true;
   }
   if (message?.type === 'rb:cyber-search') {
     // 返回 true 保持消息通道，等待异步结果

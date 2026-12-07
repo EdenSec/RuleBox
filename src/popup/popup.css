@@ -146,6 +146,72 @@ body.is-fluid {
 }
 
 /* ------------------------------------------------------------------ */
+/* 版本更新提醒                                                        */
+/* ------------------------------------------------------------------ */
+
+.rb-update-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--rb-border);
+  background: var(--rb-warn-weak);
+  font-size: 11px;
+  color: var(--rb-fg);
+  flex: 0 0 auto;
+}
+
+/* 作者样式里的 display:flex 会覆盖 [hidden]，必须显式隐藏 */
+.rb-update-banner[hidden] {
+  display: none;
+}
+
+.rb-update-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--rb-warn);
+  flex: 0 0 auto;
+}
+
+.rb-update-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rb-update-link {
+  flex: 0 0 auto;
+  color: var(--rb-accent);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.rb-update-link:hover {
+  text-decoration: underline;
+}
+
+.rb-update-dismiss {
+  flex: 0 0 auto;
+  padding: 2px 6px;
+  border: 1px solid var(--rb-border);
+  border-radius: var(--rb-radius-sm);
+  background: transparent;
+  color: var(--rb-fg-subtle);
+  font: inherit;
+  font-size: 10px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.rb-update-dismiss:hover {
+  color: var(--rb-fg);
+  border-color: var(--rb-border-strong);
+}
+
+/* ------------------------------------------------------------------ */
 /* 搜索                                                                */
 /* ------------------------------------------------------------------ */
 
