@@ -42,7 +42,7 @@ const TOOL_META = {
   codec: { label: '编码 / 解码', hint: '选择方法后粘贴内容，点击执行或 Ctrl+Enter' },
   hash: { label: '哈希', hint: '单条或批量计算，输入像哈希时会自动识别类型' },
   crypto: { label: '对称加解密', hint: 'Key、IV 只存在当前页面，不会保存' },
-  lookup: { label: '哈希反查', hint: '只有点击查询才会把哈希发送到第三方平台' },
+  lookup: { label: '哈希反查', hint: '输入 MD5 等哈希查询明文，免费平台无需配置' },
   cookie: { label: 'Cookie', hint: '只读取当前标签页站点，不写入、不联网' }
 };
 
@@ -133,7 +133,7 @@ function detectCodec(text) {
 export function createToolsPanel({
   root,
   activeTool = 'codec',
-  lookupProvider = 'md5decrypt',
+  lookupProvider = 'gromweb',
   onChange = () => {},
   onOpenSettings = () => {}
 }) {
@@ -789,6 +789,7 @@ export function createToolsPanel({
   ]);
 
   let lookupConfigured = false;
+  let lookupAutoChecked = false;
   let lookupResultsData = [];
 
   lookupProviderSelect.addEventListener('change', () => {
@@ -808,8 +809,12 @@ export function createToolsPanel({
   lookupCopyAllBtn.addEventListener('click', () => {
     if (!lookupResultsData.length) return;
     const payload = lookupResultsData
-      .filter((item) => item.status === 'found')
+      .filter((item) => item.found)
       .map((item) => ({ hash: item.hash, plaintext: item.plaintext, algorithm: item.algorithm }));
+    if (!payload.length) {
+      setHint(lookupHint, '没有命中结果可复制', 'warn');
+      return;
+    }
     void copyToClipboard(JSON.stringify(payload, null, 2), lookupHint, '已复制全部命中结果为 JSON');
   });
 
@@ -819,18 +824,39 @@ export function createToolsPanel({
     try {
       const settings = await getSettings();
       const config = settings.tools?.lookup || {};
-      const apiKey = String(config.providers?.[provider.id]?.apiKey || '').trim();
-      lookupConfigured = config.enabled === true && Boolean(apiKey);
-      if (config.enabled !== true) {
-        lookupStatus.textContent = `${provider.name}：未启用。请到设置 → 工具开启并填写 API Key。`;
-        lookupStatus.dataset.state = 'warn';
-      } else if (!apiKey) {
-        lookupStatus.textContent = `${provider.name}：已启用，但还没有填写 API Key。`;
-        lookupStatus.dataset.state = 'warn';
-      } else {
-        lookupStatus.textContent = `${provider.name}：已配置。单批最多 ${Math.min(LOOKUP_LIMIT, provider.batchLimit)} 条。`;
+
+      if (provider.requiresKey === false) {
+        lookupConfigured = true;
+        lookupStatus.textContent = `${provider.name}：免费平台，无需 Key。${provider.costNote || ''} 单批最多 ${Math.min(LOOKUP_LIMIT, provider.batchLimit)} 条。`;
         lookupStatus.dataset.state = 'ok';
+      } else {
+        const apiKey = String(config.providers?.[provider.id]?.apiKey || '').trim();
+        lookupConfigured = config.enabled === true && Boolean(apiKey);
+        if (config.enabled !== true) {
+          lookupStatus.textContent = `${provider.name}：未启用。请到设置 → 工具开启并填写 API Key。`;
+          lookupStatus.dataset.state = 'warn';
+        } else if (!apiKey) {
+          lookupStatus.textContent = `${provider.name}：已启用，但还没有填写 API Key。`;
+          lookupStatus.dataset.state = 'warn';
+        } else {
+          lookupStatus.textContent = `${provider.name}：已配置。单批最多 ${Math.min(LOOKUP_LIMIT, provider.batchLimit)} 条。`;
+          lookupStatus.dataset.state = 'ok';
+        }
+
+        // 首次打开时如果停在未配置的付费平台，自动切到免费平台，保证开箱可用；
+        // 用户之后仍可手动切回并配置 Key。
+        if (!lookupAutoChecked && !lookupConfigured && !apiKey) {
+          lookupAutoChecked = true;
+          const free = LOOKUP_PROVIDERS.find((item) => item.requiresKey === false);
+          if (free && free.id !== provider.id) {
+            lookupProviderSelect.value = free.id;
+            onChange({ lookupProvider: free.id });
+            await updateLookupStatus();
+            return;
+          }
+        }
       }
+      lookupAutoChecked = true;
     } catch {
       lookupConfigured = false;
       lookupStatus.textContent = '无法读取本地设置，请重新打开扩展面板。';
@@ -840,11 +866,11 @@ export function createToolsPanel({
   }
 
   async function runLookup() {
-    if (!lookupConfigured) {
+    const provider = getLookupProvider(lookupProviderSelect.value);
+    if (provider.requiresKey !== false && !lookupConfigured) {
       setHint(lookupHint, '请先在设置 → 工具中启用并配置 API Key', 'warn');
       return;
     }
-    const provider = getLookupProvider(lookupProviderSelect.value);
     const normalized = normalizeLookupHashes(lookupInput.value);
     if (!normalized.hashes.length) {
       setHint(lookupHint, '请输入至少一个合法的哈希', 'warn');
@@ -875,7 +901,7 @@ export function createToolsPanel({
       }
       lookupResultsData = response.results || [];
       renderLookupResults();
-      const found = lookupResultsData.filter((item) => item.status === 'found').length;
+      const found = lookupResultsData.filter((item) => item.found).length;
       setHint(
         lookupHint,
         `已查询 ${response.submitted} 条，命中 ${found} 条${response.truncated ? '（已截断）' : ''}`,
@@ -892,21 +918,24 @@ export function createToolsPanel({
   function renderLookupResults() {
     lookupResults.textContent = '';
     if (!lookupResultsData.length) return;
+    const provider = getLookupProvider(lookupProviderSelect.value);
 
     for (const item of lookupResultsData) {
-      const statusText = item.status === 'found'
+      const state = item.found ? 'found' : (item.error ? 'error' : 'miss');
+      const missText = provider.requiresKey === false ? '未找到（免费库未收录，可换付费平台）' : '未找到';
+      const statusText = item.found
         ? `已找到 · ${item.algorithm || '未知算法'}`
-        : (item.status === 'error' ? '错误' : '未找到');
-      const plain = item.status === 'found' ? item.plaintext : (item.message || statusText);
+        : (item.error || missText);
+      const plain = item.found ? item.plaintext : statusText;
       const copyBtn = button('复制明文');
-      copyBtn.disabled = item.status !== 'found';
+      copyBtn.disabled = !item.found;
       copyBtn.addEventListener('click', () => {
         void copyToClipboard(item.plaintext, lookupHint, '已复制明文');
       });
 
       lookupResults.append(el('div', {
         className: 'rb-lookup-item',
-        dataset: { state: item.status }
+        dataset: { state }
       }, [
         el('div', { className: 'rb-lookup-hash', text: item.hash }),
         el('div', { className: 'rb-lookup-plain', text: plain }),

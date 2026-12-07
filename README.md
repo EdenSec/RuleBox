@@ -37,7 +37,7 @@
 - **编码解码**：Base64、Base64URL、URL、Hex、HTML 实体、Unicode 转义、JWT 解析、Base32、Base58、ROT13、Caesar、时间戳与进制转换
 - **哈希与 HMAC**：MD5、SHA-1 / 256 / 384 / 512，以及 HMAC-MD5 / SHA1 / SHA256 / SHA512，支持批量按行计算和十六进制 / Base64 输出
 - **对称加密**：AES-CBC / CTR / GCM 支持口令 PBKDF2 派生与 OpenSSL Salted 兼容格式，另有 RC4、XOR、ROT13、Caesar
-- **哈希反查（可选）**：接入 md5decrypt.net 与 hashes.com，Key 只存本机，导出配置时剔除；只在手动点击时联网，单批最多 20 条并做冷却限制
+- **哈希反查**：默认使用 gromweb 免费库，输入 MD5 即可查明文，无需 Key；也可选配 md5decrypt.net 与 hashes.com 提升命中率，Key 只存本机，导出配置时剔除；只在手动点击时联网，单批最多 20 条并做冷却限制
 - **Cookie 提取**：顶部新增快捷按钮，读取当前标签页 Cookie，支持隐藏值、搜索与复制为请求头 / JSON / 逐行 / curl 命令；不读取 localStorage、不落盘、不外传
 
 - **翻译模块**：新增「翻译」标签页，粘贴英文立即翻译；自动识别中英文方向，支持整段请求包 / 响应包 / 代码 / 文档
@@ -345,7 +345,7 @@ git clone https://github.com/EdenSec/RuleBox.git
 - **编码 / 解码**：Base64、Base64URL、URL、Hex、HTML 实体、Unicode 转义、JWT、Base32、Base58、ROT13、Caesar、时间戳、任意进制互转、JSON 字符串转义；可一键交换输入输出
 - **哈希**：MD5、SHA-1 / 256 / 384 / 512 与 HMAC-MD5 / SHA1 / SHA256 / SHA512；支持批量按行计算、仅输出哈希、Base64 输出；输入形似哈希时会识别类型，并可一键带入「哈希反查」
 - **对称加密**：AES-CBC / CTR / GCM，密钥可直接输入或由口令经 PBKDF2 派生，支持 OpenSSL `Salted__` 兼容格式；另有 RC4、XOR、ROT13、Caesar
-- **哈希反查**：可选接入 md5decrypt.net 与 hashes.com，单批最多 20 条并在前端做冷却限制；Key 只存本机，导出配置时剔除，未启用时不会发出任何请求
+- **哈希反查**：默认使用 gromweb 免费库，输入 MD5 直接查明文，无需配置；可选接入 md5decrypt.net 与 hashes.com 提升命中率，单批最多 20 条并在前端做冷却限制；Key 只存本机，导出配置时剔除，未启用付费平台时不会向它们发出请求
 - **Cookie 提取**：顶部 Cookie 按钮读取当前标签页 Cookie，可搜索、隐藏值，复制为请求头 / JSON / 逐行 / curl 命令；只读取当前标签页、不读 localStorage、不落盘、不外传。Cookie 列表会自动跟随站点刷新令牌更新
 
 ### 深色终端风主题

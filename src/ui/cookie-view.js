@@ -10,7 +10,8 @@ import {
   formatCookieJson,
   formatCookieLines,
   formatCookieCurl,
-  cookieFlags
+  cookieFlags,
+  maskCookieValue
 } from '../core/cookie.js';
 
 const RESTRICTED_PROTOCOLS = ['chrome:', 'edge:', 'about:', 'chrome-extension:', 'devtools:', 'view-source:'];
@@ -49,6 +50,15 @@ export function createCookieView({ mount }) {
     attrs: { type: 'search', placeholder: '按名称、域名或路径筛选', 'aria-label': '筛选 Cookie' }
   });
   const hideCheck = el('input', { attrs: { type: 'checkbox' } });
+  const headerPreview = el('pre', { className: 'rb-cookie-header-value' });
+  const headerPreviewBox = el('div', { className: 'rb-cookie-header-preview' }, [
+    el('div', {
+      className: 'rb-cookie-header-label',
+      text: '请求头预览（与 DevTools → Network → Cookie 行一致）'
+    }),
+    headerPreview
+  ]);
+  headerPreviewBox.hidden = true;
 
   const copyHeaderBtn = actionButton('复制请求头');
   const copyJsonBtn = actionButton('复制 JSON');
@@ -75,6 +85,7 @@ export function createCookieView({ mount }) {
       el('label', { className: 'rb-tool-check' }, [hideCheck, '隐藏值'])
     ]),
     hintNode,
+    headerPreviewBox,
     listNode
   ]);
 
@@ -91,7 +102,14 @@ export function createCookieView({ mount }) {
   refreshBtn.addEventListener('click', () => {
     void readCookies();
   });
-  copyHeaderBtn.addEventListener('click', () => copyWith(formatCookieHeader, '已复制 Cookie 请求头'));
+  copyHeaderBtn.addEventListener('click', () => {
+    if (!cookies.length) return;
+    if (hideValues) {
+      void feedback(copyText(buildHeaderLine()).then(() => '已复制 Cookie 请求头（值已隐藏）'));
+      return;
+    }
+    void feedback(copyText(formatCookieHeader(cookies)).then(() => '已复制 Cookie 请求头'));
+  });
   copyJsonBtn.addEventListener('click', () => copyWith(formatCookieJson, '已复制 Cookie JSON'));
   copyLinesBtn.addEventListener('click', () => copyWith(formatCookieLines, '已复制逐行 Cookie'));
   copyCurlBtn.addEventListener('click', () => {
@@ -138,6 +156,11 @@ export function createCookieView({ mount }) {
       btn.disabled = !hasCookies;
     }
 
+    // 请求头预览始终展示当前站点全部 Cookie，与浏览器实际发送的 Cookie 行一致；
+    // 勾选“隐藏值”时用固定掩码，避免录屏或截图泄露登录态。
+    headerPreviewBox.hidden = !hasCookies;
+    headerPreview.textContent = hasCookies ? buildHeaderLine() : '';
+
     if (!hasCookies) {
       if (!loading) setHint(lastStatus || '当前站点没有可读取的 Cookie', lastStatus ? 'error' : '');
       return;
@@ -148,28 +171,43 @@ export function createCookieView({ mount }) {
     }
 
     setHint(`共 ${cookies.length} 条，显示 ${items.length} 条`, '');
+    listNode.append(el('div', { className: 'rb-cookie-table-head' }, [
+      el('span', { text: '名称' }),
+      el('span', { text: '值' })
+    ]));
     for (const cookie of items) {
       listNode.append(renderCookie(cookie));
     }
   }
 
+  /** 与 DevTools Network 请求头里的 Cookie 行保持一致：name=value; name2=value2 */
+  function buildHeaderLine() {
+    const list = cookies.map((cookie) => ({
+      name: cookie.name,
+      value: hideValues ? maskCookieValue() : cookie.value
+    }));
+    return `Cookie: ${formatCookieHeader(list)}`;
+  }
+
   function renderCookie(cookie) {
     const flags = cookieFlags(cookie);
-    const valueText = hideValues ? '••••••••' : (cookie.value || '(空)');
+    const valueText = hideValues ? maskCookieValue() : (cookie.value || '(空)');
     const meta = `${cookie.domain || '-'}${cookie.path || '/'}`;
     const expire = cookie.session
       ? '会话结束时失效'
       : (cookie.expirationDate ? new Date(cookie.expirationDate * 1000).toLocaleString() : '未知');
 
-    return el('div', { className: 'rb-cookie-item' }, [
-      el('div', { className: 'rb-cookie-head' }, [
+    return el('div', { className: 'rb-cookie-row' }, [
+      el('div', { className: 'rb-cookie-name-cell' }, [
         el('span', { className: 'rb-cookie-name', text: cookie.name }),
-        el('span', { className: 'rb-cookie-flags' }, flags.map((flag) => el('span', { className: 'rb-cookie-flag', text: flag })))
+        el('span', { className: 'rb-cookie-sub', text: meta }),
+        flags.length
+          ? el('span', { className: 'rb-cookie-flags' }, flags.map((flag) => el('span', { className: 'rb-cookie-flag', text: flag })))
+          : null
       ]),
-      el('div', { className: 'rb-cookie-value', text: valueText }),
-      el('div', { className: 'rb-cookie-meta' }, [
-        el('span', { text: meta }),
-        el('span', { text: `过期：${expire}` })
+      el('div', { className: 'rb-cookie-value-cell' }, [
+        el('span', { className: 'rb-cookie-value', text: valueText }),
+        el('span', { className: 'rb-cookie-sub', text: `过期：${expire}` })
       ])
     ]);
   }
@@ -274,6 +312,8 @@ export function createCookieView({ mount }) {
     searchInput.value = '';
     hideCheck.checked = false;
     listNode.textContent = '';
+    headerPreviewBox.hidden = true;
+    headerPreview.textContent = '';
     titleNode.textContent = '';
     originNode.textContent = '未读取当前站点';
   }

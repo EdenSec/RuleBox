@@ -145,8 +145,8 @@ const state = {
   tools: {
     // 工具面板当前子工具：codec / hash / crypto / lookup / cookie
     activeTool: 'codec',
-    // 哈希反查平台：md5decrypt / hashes
-    lookupProvider: 'md5decrypt'
+    // 哈希反查平台：gromweb（免费）/ md5decrypt / hashes
+    lookupProvider: 'gromweb'
   }
 };
 

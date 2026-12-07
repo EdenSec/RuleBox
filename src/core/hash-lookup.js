@@ -16,8 +16,62 @@ function normalizeResultRow(row, { found, plaintext, algorithm } = {}) {
 
 const MD5DECRYPT_ORIGIN = 'https://api.md5decrypt.net';
 const HASHES_ORIGIN = 'https://hashes.com';
+const GROMWEB_ORIGIN = 'https://md5.gromweb.com';
+
+/** 解码 HTML 实体，避免把 &amp; 之类的字符当成明文 */
+function decodeHtmlEntities(text) {
+  const named = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
+  return String(text || '').replace(/&(#x?[0-9a-f]+|[a-z]+);/gi, (match, entity) => {
+    if (entity[0] === '#') {
+      const code = entity[1] === 'x' || entity[1] === 'X'
+        ? parseInt(entity.slice(2), 16)
+        : parseInt(entity.slice(1), 10);
+      return Number.isFinite(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : match;
+    }
+    return named[entity.toLowerCase()] ?? match;
+  });
+}
 
 export const LOOKUP_PROVIDERS = [
+  {
+    id: 'gromweb',
+    name: 'gromweb（免费）',
+    origin: GROMWEB_ORIGIN,
+    endpoint: `${GROMWEB_ORIGIN}/`,
+    docsUrl: 'https://md5.gromweb.com/',
+    batchLimit: 5,
+    requiresKey: false,
+    perHash: true,
+    responseType: 'text',
+    costNote: '免费公开库，无需 Key，仅支持 32 位 MD5，逐条查询',
+    supports(hash) {
+      return /^[a-f0-9]{32}$/i.test(hash);
+    },
+    buildRequest(hashes) {
+      const hash = String(hashes[0] || '');
+      return {
+        url: `${GROMWEB_ORIGIN}/?md5=${encodeURIComponent(hash)}`,
+        method: 'GET',
+        headers: {},
+        body: undefined
+      };
+    },
+    parseResponse(text, hash) {
+      const html = String(text || '');
+      // 未命中页面也含有示例链接（class="String"），必须先用固定提示语排除
+      if (/could not be reversed/i.test(html)) {
+        return [normalizeResultRow({ hash }, { found: false })];
+      }
+      // 命中时结果段落为：... was successfully reversed into the string <a class="String" ...>明文</a>
+      const match = html.match(/was successfully reversed into the string\s*<a[^>]*class=["']String["'][^>]*>([\s\S]*?)<\/a>/i);
+      if (!match) {
+        return [normalizeResultRow({ hash }, { found: false })];
+      }
+      const plaintext = decodeHtmlEntities(match[1].replace(/<[^>]*>/g, '')).trim();
+      if (!plaintext) return [normalizeResultRow({ hash }, { found: false })];
+      return [normalizeResultRow({ hash }, { found: true, plaintext, algorithm: 'MD5' })];
+    }
+  },
   {
     id: 'md5decrypt',
     name: 'md5decrypt.net',
@@ -25,6 +79,9 @@ export const LOOKUP_PROVIDERS = [
     endpoint: `${MD5DECRYPT_ORIGIN}/`,
     docsUrl: 'https://md5decrypt.net/en/Api/',
     batchLimit: 10,
+    requiresKey: true,
+    perHash: false,
+    responseType: 'json',
     costNote: '免费额度 100 次/月，单次最多 10 条；命中与否都会消耗额度',
     buildRequest(hashes, apiKey) {
       return {
@@ -54,6 +111,9 @@ export const LOOKUP_PROVIDERS = [
     endpoint: `${HASHES_ORIGIN}/en/api/search`,
     docsUrl: 'https://hashes.com/en/api',
     batchLimit: 250,
+    requiresKey: true,
+    perHash: false,
+    responseType: 'json',
     costNote: '每成功解出 1 条扣 1 积分，未命中不扣费',
     buildRequest(hashes, apiKey) {
       const form = new FormData();

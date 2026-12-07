@@ -1282,7 +1282,7 @@ function fillAll() {
   }
 
   $('#opt-tools-lookup-enabled').checked = Boolean(settings.tools?.lookup?.enabled);
-  $('#opt-tools-lookup-provider').value = settings.tools?.lookup?.provider || 'md5decrypt';
+  $('#opt-tools-lookup-provider').value = settings.tools?.lookup?.provider || 'gromweb';
   for (const provider of LOOKUP_PROVIDERS) {
     const input = $(`#opt-tools-key-${provider.id}`);
     if (input) input.value = settings.tools?.lookup?.providers?.[provider.id]?.apiKey || '';

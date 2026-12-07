@@ -1951,6 +1951,10 @@ body.is-fluid {
   color: var(--rb-danger);
 }
 
+.rb-lookup-item[data-state="miss"] .rb-lookup-plain {
+  color: var(--rb-fg-subtle);
+}
+
 .rb-cookie-meta {
   display: flex;
   flex-direction: column;
@@ -1966,22 +1970,34 @@ body.is-fluid {
   color: var(--rb-fg);
 }
 
-.rb-cookie-item {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
+.rb-cookie-table-head,
+.rb-cookie-row {
+  display: grid;
+  grid-template-columns: minmax(104px, 38%) minmax(0, 1fr);
+  gap: 8px;
+  min-width: 0;
+}
+
+.rb-cookie-table-head {
+  padding: 0 2px 4px;
+  font-size: 11px;
+  color: var(--rb-fg-subtle);
+  border-bottom: 1px solid var(--rb-border);
+}
+
+.rb-cookie-row {
+  align-items: start;
   padding: 8px 10px;
   border: 1px solid var(--rb-border);
   border-radius: var(--rb-radius-sm);
   background: var(--rb-bg-elev);
-  min-width: 0;
 }
 
-.rb-cookie-head {
+.rb-cookie-name-cell,
+.rb-cookie-value-cell {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  flex-direction: column;
+  gap: 3px;
   min-width: 0;
 }
 
@@ -1997,10 +2013,17 @@ body.is-fluid {
   font-family: var(--rb-mono);
   font-size: 11.5px;
   line-height: 1.45;
-  color: var(--rb-fg-muted);
+  color: var(--rb-fg);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   word-break: break-word;
+}
+
+.rb-cookie-sub {
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--rb-fg-subtle);
+  overflow-wrap: anywhere;
 }
 
 .rb-cookie-flags {
@@ -2009,6 +2032,37 @@ body.is-fluid {
   gap: 4px;
   font-size: 10.5px;
   color: var(--rb-fg-subtle);
+}
+
+.rb-cookie-header-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--rb-border);
+  border-radius: var(--rb-radius-sm);
+  background: var(--rb-bg-elev);
+  min-width: 0;
+}
+
+.rb-cookie-header-preview[hidden] {
+  display: none;
+}
+
+.rb-cookie-header-label {
+  font-size: 10.5px;
+  color: var(--rb-fg-subtle);
+}
+
+.rb-cookie-header-value {
+  margin: 0;
+  font-family: var(--rb-mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--rb-fg-muted);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .rb-cookie-flag {

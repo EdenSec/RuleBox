@@ -110,10 +110,10 @@ export const DEFAULT_SETTINGS = {
     maxCustomItems: 500
   },
   tools: {
-    // 哈希反查：默认关闭，只有用户明确启用并配置 Key 后才会发出网络请求
+    // 哈希反查：免费平台无需 Key；Key 平台仍需用户明确启用并配置后才会发出请求
     lookup: {
       enabled: false,
-      provider: 'md5decrypt',
+      provider: 'gromweb',
       providers: {
         md5decrypt: { apiKey: '' },
         hashes: { apiKey: '' }
@@ -167,9 +167,9 @@ export function mergeSettings(input) {
   const tools = input.tools && typeof input.tools === 'object' ? input.tools : {};
   const lookup = tools.lookup && typeof tools.lookup === 'object' ? tools.lookup : {};
   merged.tools.lookup.enabled = lookup.enabled === true;
-  merged.tools.lookup.provider = ['md5decrypt', 'hashes'].includes(lookup.provider)
+  merged.tools.lookup.provider = ['gromweb', 'md5decrypt', 'hashes'].includes(lookup.provider)
     ? lookup.provider
-    : 'md5decrypt';
+    : 'gromweb';
   merged.tools.lookup.providers = {};
   for (const id of ['md5decrypt', 'hashes']) {
     const saved = lookup.providers?.[id];

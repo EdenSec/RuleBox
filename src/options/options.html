@@ -259,21 +259,22 @@
             <h3 class="rb-card-title">哈希反查</h3>
             <div class="rb-opt-row">
               <div class="rb-opt-row-main">
-                <span class="rb-opt-row-title">启用哈希反查</span>
-                <span class="rb-opt-row-desc">关闭后工具面板仍保留入口，但不会向任何反查平台发起请求。反查只针对 MD5 / SHA 等哈希，且每次需要你在面板中手动触发。</span>
+                <span class="rb-opt-row-title">启用 Key 平台反查</span>
+                <span class="rb-opt-row-desc">免费平台无需开启即可使用；此开关只控制需要 API Key 的平台。每次反查都需要你在面板中手动触发。</span>
               </div>
               <label class="rb-switch">
-                <input id="opt-tools-lookup-enabled" type="checkbox" aria-label="启用哈希反查">
+                <input id="opt-tools-lookup-enabled" type="checkbox" aria-label="启用需要 Key 的哈希反查平台">
                 <span></span>
               </label>
             </div>
             <div class="rb-opt-row">
               <div class="rb-opt-row-main">
                 <span class="rb-opt-row-title">默认反查平台</span>
-                <span class="rb-opt-row-desc">面板中可随时切换。两个平台的计费方式不同，建议先看清额度说明。</span>
+                <span class="rb-opt-row-desc">面板中可随时切换。gromweb 免费且无需 Key，但只支持 MD5；付费平台的计费方式不同，请先看清额度说明。</span>
               </div>
               <label class="rb-opt-control">
                 <select id="opt-tools-lookup-provider" class="rb-select" aria-label="默认反查平台">
+                  <option value="gromweb">gromweb（免费）</option>
                   <option value="md5decrypt">md5decrypt.net</option>
                   <option value="hashes">hashes.com</option>
                 </select>

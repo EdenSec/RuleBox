@@ -287,6 +287,7 @@ async function handleCyberSearch(message, sender) {
 const LOOKUP_TIMEOUT_MS = 30000;
 const LOOKUP_COOLDOWN_MS = 2000;
 const LOOKUP_MAX = 20;
+const LOOKUP_PER_HASH_DELAY_MS = 250;
 let lastLookupAt = 0;
 
 /** 错误信息脱敏：去掉可能被平台回显的 Key，并限制长度 */
@@ -296,9 +297,47 @@ function sanitizeLookupError(message, apiKey) {
   return text || '请求失败';
 }
 
+/** 发出一次反查请求，返回原始响应文本（超时与 HTTP 错误统一抛出） */
+async function fetchLookupRaw(request) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), LOOKUP_TIMEOUT_MS);
+  try {
+    const response = await fetch(request.url, {
+      method: request.method,
+      headers: request.headers,
+      body: request.body,
+      signal: controller.signal,
+      credentials: 'omit',
+      cache: 'no-store'
+    });
+    const raw = await response.text();
+    if (!response.ok) throw new Error(describeHttpStatus(response.status));
+    return raw;
+  } catch (error) {
+    if (error?.name === 'AbortError') throw new Error('请求超时，请稍后重试');
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** 按平台声明的响应类型解析：JSON 平台先解析成对象，HTML 平台直接交给适配器 */
+function parseLookupPayload(provider, raw, hash) {
+  if (provider.responseType === 'text') {
+    return provider.parseResponse(raw, hash);
+  }
+  let data = {};
+  try {
+    data = raw ? JSON.parse(raw) : {};
+  } catch {
+    throw new Error('平台返回内容不是 JSON');
+  }
+  return provider.parseResponse(data);
+}
+
 /**
  * 哈希反查：Key 只从本地设置读取，不接受消息体传入。
- * 只有用户在设置中启用、配置 Key 并授权目标域名后才会发出请求。
+ * 免费平台（如 gromweb）开箱即用；需要 Key 的平台必须先在设置中启用并配置 Key。
  */
 async function handleHashLookup(message, sender) {
   try {
@@ -308,13 +347,16 @@ async function handleHashLookup(message, sender) {
 
     const settings = await getSettings();
     const config = settings.tools?.lookup || {};
-    if (config.enabled !== true) {
-      return { ok: false, error: '哈希反查未启用，请先在设置中开启' };
-    }
+    const provider = getLookupProvider(String(message?.provider || config.provider || 'gromweb'));
+    const needsKey = provider.requiresKey !== false;
+    const apiKey = needsKey ? String(config.providers?.[provider.id]?.apiKey || '').trim() : '';
 
-    const provider = getLookupProvider(String(message?.provider || config.provider || 'md5decrypt'));
-    const apiKey = String(config.providers?.[provider.id]?.apiKey || '').trim();
-    if (!apiKey) return { ok: false, error: `请先填写 ${provider.name} 的 API Key` };
+    if (needsKey) {
+      if (config.enabled !== true) {
+        return { ok: false, error: '哈希反查未启用，请先在设置中开启' };
+      }
+      if (!apiKey) return { ok: false, error: `请先填写 ${provider.name} 的 API Key` };
+    }
 
     const normalized = normalizeLookupHashes(message?.hashes);
     if (!normalized.hashes.length) return { ok: false, error: '请输入至少一个合法的哈希' };
@@ -339,39 +381,44 @@ async function handleHashLookup(message, sender) {
     // 真正发起请求时才计入冷却，避免用户补授权后立刻重试被误拦
     lastLookupAt = now;
 
-    const request = provider.buildRequest(selected, apiKey);
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), LOOKUP_TIMEOUT_MS);
-
-    let data;
-    try {
-      const response = await fetch(request.url, {
-        method: request.method,
-        headers: request.headers,
-        body: request.body,
-        signal: controller.signal,
-        credentials: 'omit',
-        cache: 'no-store'
-      });
-      const raw = await response.text();
-      try {
-        data = raw ? JSON.parse(raw) : {};
-      } catch {
-        throw new Error(`返回内容不是 JSON（HTTP ${response.status}）`);
+    let results = [];
+    if (provider.perHash) {
+      // 逐条查询：单条失败只标记该条，不影响其他哈希；
+      // 免费站点对连续请求较敏感，条与条之间留一点间隔。
+      for (const [index, hash] of selected.entries()) {
+        if (index > 0) {
+          await new Promise((resolve) => setTimeout(resolve, LOOKUP_PER_HASH_DELAY_MS));
+        }
+        if (typeof provider.supports === 'function' && !provider.supports(hash)) {
+          results.push({
+            hash,
+            found: false,
+            plaintext: '',
+            algorithm: '',
+            error: `${provider.name} 仅支持 32 位 MD5`
+          });
+          continue;
+        }
+        try {
+          const raw = await fetchLookupRaw(provider.buildRequest([hash], apiKey));
+          results.push(...parseLookupPayload(provider, raw, hash));
+        } catch (error) {
+          results.push({
+            hash,
+            found: false,
+            plaintext: '',
+            algorithm: '',
+            error: sanitizeLookupError(error?.message, apiKey)
+          });
+        }
       }
-      if (!response.ok) throw new Error(describeHttpStatus(response.status));
-    } catch (error) {
-      if (error?.name === 'AbortError') return { ok: false, error: '请求超时，请稍后重试' };
-      return { ok: false, error: sanitizeLookupError(error?.message, apiKey) };
-    } finally {
-      clearTimeout(timer);
-    }
-
-    let results;
-    try {
-      results = provider.parseResponse(data);
-    } catch (error) {
-      return { ok: false, error: sanitizeLookupError(error?.message, apiKey) };
+    } else {
+      try {
+        const raw = await fetchLookupRaw(provider.buildRequest(selected, apiKey));
+        results = parseLookupPayload(provider, raw);
+      } catch (error) {
+        return { ok: false, error: sanitizeLookupError(error?.message, apiKey) };
+      }
     }
 
     return {
