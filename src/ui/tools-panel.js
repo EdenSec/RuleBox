@@ -36,7 +36,7 @@ import {
 } from '../core/symmetric.js';
 import { getSettings } from '../core/storage.js';
 import { LOOKUP_PROVIDERS, getLookupProvider, normalizeLookupHashes } from '../core/hash-lookup.js';
-import { queryPublicIp } from '../core/ip-lookup.js';
+import { queryPublicIps } from '../core/ip-lookup.js';
 import { createCookieView } from './cookie-view.js';
 import { decryptWechatData, encryptWechatData, prettifyWechatPlaintext } from '../core/wechat.js';
 
@@ -1113,17 +1113,46 @@ export function createToolsPanel({
 
   /* --------------------------------- IP 查询 -------------------------------- */
 
-  const ipResult = el('pre', {
-    className: 'rb-tool-output rb-ip-result',
-    attrs: { 'data-placeholder': '点击「查询公网 IP」获取当前出口地址' }
+  const ipPlaceholder = el('div', {
+    className: 'rb-ip-placeholder',
+    text: '点击「查询公网 IP」获取当前出口地址；有 IPv6 时同时显示 IPv4 与 IPv6。'
   });
-  const ipMeta = el('div', { className: 'rb-ip-meta' });
+  const ipResults = el('div', { className: 'rb-ip-list' }, [ipPlaceholder]);
   const ipHint = hintBox();
   const ipQueryBtn = button('查询公网 IP', 'rb-btn rb-btn--sm rb-btn--primary');
-  const ipCopyBtn = button('复制 IP');
-  ipCopyBtn.disabled = true;
   let ipLookupToken = 0;
-  let ipLookupValue = '';
+
+  /** 生成单个协议族的结果卡片，只展示实际查询到的地址 */
+  function createIpResultCard(family, result) {
+    const label = family === 'ipv4' ? 'IPv4' : 'IPv6';
+    const copyBtn = button('复制');
+    copyBtn.addEventListener('click', () => {
+      void copyToClipboard(result.ip, ipHint, `已复制 ${label} 地址`);
+    });
+    const metaParts = [];
+    if (result.location) metaParts.push(`归属地：${result.location}`);
+    if (result.isp) metaParts.push(`运营商：${result.isp}`);
+
+    return el('div', { className: 'rb-ip-item', dataset: { family } }, [
+      el('div', { className: 'rb-ip-item-head' }, [
+        el('span', { className: 'rb-ip-tag', text: label }),
+        copyBtn
+      ]),
+      el('pre', { className: 'rb-ip-result', text: result.ip }),
+      el('div', {
+        className: 'rb-ip-meta',
+        text: metaParts.join(' · ') || '未获取到归属地信息'
+      })
+    ]);
+  }
+
+  /** 按 IPv4、IPv6 的顺序渲染结果，缺失的协议不生成卡片 */
+  function renderIpResults(result) {
+    ipResults.textContent = '';
+    for (const family of ['ipv4', 'ipv6']) {
+      if (result[family]) ipResults.append(createIpResultCard(family, result[family]));
+    }
+  }
 
   function createIpCommandRow(command, successText) {
     const copyBtn = button('复制');
@@ -1141,14 +1170,13 @@ export function createToolsPanel({
     attrs: { role: 'tabpanel' },
     dataset: { toolSection: 'ip' }
   }, [
-    el('div', { className: 'rb-field-label', text: '公网 IP（自动查询）' }),
-    ipResult,
-    ipMeta,
-    el('div', { className: 'rb-tool-actions' }, [ipQueryBtn, ipCopyBtn]),
+    el('div', { className: 'rb-field-label', text: '公网出口 IP（IPv4 / IPv6 自动查询）' }),
+    ipResults,
+    el('div', { className: 'rb-tool-actions' }, [ipQueryBtn]),
     ipHint,
     el('div', {
       className: 'rb-tool-hint',
-      text: '查询只向公共 IP 接口发送一次 GET 请求，已禁用凭据；不会读取或发送 API Key、Cookie、设置、收藏等任何本地数据。'
+      text: '查询只向固定的公共 IP 接口发送少量 GET 请求（IPv4、IPv6 各一次，必要时补充归属地查询），已禁用凭据；不会读取或发送 API Key、Cookie、设置、收藏等任何本地数据。'
     }),
     el('div', { className: 'rb-field-label', text: '内网 IP（需在本机查看）' }),
     el('div', {
@@ -1186,27 +1214,22 @@ export function createToolsPanel({
     ipQueryBtn.disabled = true;
     setHint(ipHint, '正在查询公网 IP…');
     try {
-      const result = await queryPublicIp();
+      const result = await queryPublicIps();
       if (token !== ipLookupToken) return;
-      ipLookupValue = result.ip;
-      ipResult.textContent = result.ip;
-      const metaParts = [];
-      if (result.location) metaParts.push(`归属地：${result.location}`);
-      if (result.isp) metaParts.push(`运营商：${result.isp}`);
-      ipMeta.textContent = metaParts.join(' · ');
-      ipCopyBtn.disabled = false;
-      setHint(ipHint, `来源 ${result.sourceLabel}，仅获取公网 IP 与归属地`, 'ok');
+      renderIpResults(result);
+      if (result.ipv4 && result.ipv6) {
+        setHint(ipHint, '已获取 IPv4 与 IPv6 出口地址', 'ok');
+      } else if (result.ipv4) {
+        setHint(ipHint, '仅获取到 IPv4 地址，当前网络可能没有可用的 IPv6 出口', 'ok');
+      } else {
+        setHint(ipHint, '仅获取到 IPv6 地址，当前网络可能没有可用的 IPv4 出口', 'ok');
+      }
     } catch (error) {
       if (token !== ipLookupToken) return;
       setHint(ipHint, error?.message || '查询失败，请检查网络后重试', 'error');
     } finally {
       if (token === ipLookupToken) ipQueryBtn.disabled = false;
     }
-  });
-
-  ipCopyBtn.addEventListener('click', () => {
-    if (!ipLookupValue) return;
-    void copyToClipboard(ipLookupValue, ipHint, '已复制公网 IP');
   });
 
   /* --------------------------------- Cookie -------------------------------- */
@@ -1281,10 +1304,8 @@ export function createToolsPanel({
     } else if (tool === 'ip') {
       // 清空时让进行中的请求失效，避免结果回填到已清空的界面
       ipLookupToken += 1;
-      ipLookupValue = '';
-      ipResult.textContent = '';
-      ipMeta.textContent = '';
-      ipCopyBtn.disabled = true;
+      ipResults.textContent = '';
+      ipResults.append(ipPlaceholder);
       ipQueryBtn.disabled = false;
       setHint(ipHint, '');
     } else {

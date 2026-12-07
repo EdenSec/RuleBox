@@ -1917,17 +1917,64 @@ body.is-fluid {
 }
 
 /* IP 查询：公网地址展示与内网查看指引 */
-.rb-ip-result {
-  min-height: 48px;
-  font-size: 16px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
+.rb-ip-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
 }
 
-.rb-ip-result:empty::before {
+.rb-ip-placeholder {
+  display: flex;
+  align-items: center;
+  min-height: 48px;
+  padding: 8px 10px;
+  border: 1px solid var(--rb-border);
+  border-radius: var(--rb-radius-sm);
+  background: var(--rb-bg-input);
+  color: var(--rb-fg-subtle);
   font-size: 12px;
-  font-weight: 400;
-  letter-spacing: 0;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.rb-ip-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--rb-border);
+  border-radius: var(--rb-radius-sm);
+  background: var(--rb-bg-elev);
+}
+
+.rb-ip-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.rb-ip-tag {
+  font-family: var(--rb-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: var(--rb-fg-subtle);
+}
+
+.rb-ip-result {
+  margin: 0;
+  min-height: 24px;
+  font-family: var(--rb-mono);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.35;
+  letter-spacing: 0.02em;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-all;
 }
 
 .rb-ip-meta {

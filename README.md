@@ -2,7 +2,7 @@
 
 <div align="center">
 
-![Version](https://img.shields.io/badge/version-2.4.3-blue) ![Chrome](https://img.shields.io/badge/Chrome-116%2B-green) ![Edge](https://img.shields.io/badge/Edge-116%2B-green) ![Manifest](https://img.shields.io/badge/Manifest-V3-3fb950) ![License](https://img.shields.io/badge/license-MIT-3fb950) ![Build](https://img.shields.io/badge/build-none-3fb950) ![Backend](https://img.shields.io/badge/backend-none-3fb950) ![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)
+![Version](https://img.shields.io/badge/version-2.4.4-blue) ![Chrome](https://img.shields.io/badge/Chrome-116%2B-green) ![Edge](https://img.shields.io/badge/Edge-116%2B-green) ![Manifest](https://img.shields.io/badge/Manifest-V3-3fb950) ![License](https://img.shields.io/badge/license-MIT-3fb950) ![Build](https://img.shields.io/badge/build-none-3fb950) ![Backend](https://img.shields.io/badge/backend-none-3fb950) ![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)
 
 **面向网络安全工程师的浏览器速取面板** — 测绘语法、安全测试 Payload、聚合查询、AI 助手、中英翻译、加解密工具箱，六者合一，一键复制。
 
@@ -39,7 +39,7 @@
 - **只读版本号**：检查过程只读取 `manifest.json` 里的版本字段，不下载、不执行任何远端代码
 - **设置页更新分区**：可关闭自动检查、手动点「检查更新」、查看当前版本与上次检查时间，并提供 GitHub / GitCode 项目地址
 - **手动检查更新**：面板打开时若距上次检查超过 24 小时，会顺手补查一次
-- **IP 查询**：工具页新增 IP 查询，点按钮获取公网 IP 与归属地；内网 IP 附 Windows / macOS / Linux 查看命令，可一键复制
+- **IP 查询**：工具页新增 IP 查询，同时查询 IPv4 与 IPv6 出口地址；有 IPv6 时显示两条并分别标注归属地，没有 IPv6 时只显示 IPv4。内网 IP 附 Windows / macOS / Linux 查看命令，可一键复制
 
 > 新版本只在面板顶部以横幅提示，工具栏图标不做任何改动，避免图标变化造成困惑。
 
@@ -369,7 +369,7 @@ RuleBox 以源码方式分发，没有应用商店的自动更新，拉到新代
 - **哈希**：MD5、SHA-1 / 256 / 384 / 512 与 HMAC-MD5 / SHA1 / SHA256 / SHA512；支持批量按行计算、仅输出哈希、Base64 输出；输入形似哈希时会识别类型，并可一键带入「哈希反查」
 - **对称加密**：AES-CBC / CTR / GCM，密钥可直接输入或由口令经 PBKDF2 派生，支持 OpenSSL `Salted__` 兼容格式；另有 RC4、XOR、ROT13、Caesar
 - **哈希反查**：默认使用 gromweb 免费库，输入 MD5 直接查明文，无需配置；可选接入 md5decrypt.net 与 hashes.com 提升命中率，单批最多 20 条并在前端做冷却限制；Key 只存本机，导出配置时剔除，未启用付费平台时不会向它们发出请求
-- **IP 查询**：点「查询公网 IP」获取出口地址与归属地，可一键复制；请求只带 `Accept` 头、显式禁用凭据，不读取也不发送 API Key、Cookie、设置或收藏。内网 IP 因浏览器不提供网卡枚举能力，改为提供 Windows `ipconfig`、macOS `ifconfig`、Linux `ip addr` 的查看说明与复制按钮
+- **IP 查询**：点「查询公网 IP」同时查询 IPv4 与 IPv6 出口地址，有 IPv6 时显示两条、没有时只显示 IPv4，两条可分别复制；请求只发往 `api.ipify.org`、`api6.ipify.org` 与 `ipwho.is` 三个固定接口，只带 `Accept` 头、显式禁用凭据，不读取也不发送 API Key、Cookie、设置或收藏。内网 IP 因浏览器不提供网卡枚举能力，改为提供 Windows `ipconfig`、macOS `ifconfig`、Linux `ip addr` 的查看说明与复制按钮
 - **Cookie 提取**：顶部 Cookie 按钮读取当前标签页 Cookie，可搜索、隐藏值，复制为请求头 / JSON / 逐行 / curl 命令；只读取当前标签页、不读 localStorage、不落盘、不外传。Cookie 列表会自动跟随站点刷新令牌更新
 
 ### 深色终端风主题
