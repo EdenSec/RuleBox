@@ -36,6 +36,7 @@ import {
 } from '../core/symmetric.js';
 import { getSettings } from '../core/storage.js';
 import { LOOKUP_PROVIDERS, getLookupProvider, normalizeLookupHashes } from '../core/hash-lookup.js';
+import { queryPublicIp } from '../core/ip-lookup.js';
 import { createCookieView } from './cookie-view.js';
 import { decryptWechatData, encryptWechatData, prettifyWechatPlaintext } from '../core/wechat.js';
 
@@ -45,6 +46,7 @@ const TOOL_META = {
   crypto: { label: '对称加解密', hint: 'Key、IV 只存在当前页面，不会保存' },
   wechat: { label: '小程序解密', hint: '微信小程序 EncryptedData / SessionKey / iv 本地解密与加密，仅用于授权测试' },
   lookup: { label: '哈希反查', hint: '输入 MD5 等哈希查询明文，免费平台无需配置' },
+  ip: { label: 'IP 查询', hint: '查询公网出口 IP；内网 IP 提供各系统查看命令' },
   cookie: { label: 'Cookie', hint: '只读取当前标签页站点，不写入、不联网' }
 };
 
@@ -1109,6 +1111,104 @@ export function createToolsPanel({
     }
   }
 
+  /* --------------------------------- IP 查询 -------------------------------- */
+
+  const ipResult = el('pre', {
+    className: 'rb-tool-output rb-ip-result',
+    attrs: { 'data-placeholder': '点击「查询公网 IP」获取当前出口地址' }
+  });
+  const ipMeta = el('div', { className: 'rb-ip-meta' });
+  const ipHint = hintBox();
+  const ipQueryBtn = button('查询公网 IP', 'rb-btn rb-btn--sm rb-btn--primary');
+  const ipCopyBtn = button('复制 IP');
+  ipCopyBtn.disabled = true;
+  let ipLookupToken = 0;
+  let ipLookupValue = '';
+
+  function createIpCommandRow(command, successText) {
+    const copyBtn = button('复制');
+    copyBtn.addEventListener('click', () => {
+      void copyToClipboard(command, ipHint, successText);
+    });
+    return el('div', { className: 'rb-ip-cmd' }, [
+      el('code', { text: command }),
+      copyBtn
+    ]);
+  }
+
+  const ipSection = el('section', {
+    className: 'rb-tool-section',
+    attrs: { role: 'tabpanel' },
+    dataset: { toolSection: 'ip' }
+  }, [
+    el('div', { className: 'rb-field-label', text: '公网 IP（自动查询）' }),
+    ipResult,
+    ipMeta,
+    el('div', { className: 'rb-tool-actions' }, [ipQueryBtn, ipCopyBtn]),
+    ipHint,
+    el('div', {
+      className: 'rb-tool-hint',
+      text: '查询只向公共 IP 接口发送一次 GET 请求，已禁用凭据；不会读取或发送 API Key、Cookie、设置、收藏等任何本地数据。'
+    }),
+    el('div', { className: 'rb-field-label', text: '内网 IP（需在本机查看）' }),
+    el('div', {
+      className: 'rb-tool-notice',
+      text: '浏览器扩展没有读取网卡信息的权限，无法自动显示 192.168 / 10.x 这类内网地址。请按下面系统命令在本机查看，命令可一键复制。'
+    }),
+    el('div', { className: 'rb-ip-os' }, [
+      el('div', { className: 'rb-ip-os-title', text: 'Windows' }),
+      el('div', {
+        className: 'rb-ip-os-desc',
+        text: '按 Win+R 打开「运行」，输入 cmd 回车，执行下面的命令，在输出里找到「IPv4 地址」。'
+      }),
+      createIpCommandRow('ipconfig', '已复制 Windows 命令')
+    ]),
+    el('div', { className: 'rb-ip-os' }, [
+      el('div', { className: 'rb-ip-os-title', text: 'macOS' }),
+      el('div', {
+        className: 'rb-ip-os-desc',
+        text: '打开「终端」，执行下面的命令，查看 en0 / en1 下的 inet 地址；127.0.0.1 是回环地址，不是内网 IP。'
+      }),
+      createIpCommandRow('ifconfig | grep "inet "', '已复制 macOS 命令')
+    ]),
+    el('div', { className: 'rb-ip-os' }, [
+      el('div', { className: 'rb-ip-os-title', text: 'Linux' }),
+      el('div', {
+        className: 'rb-ip-os-desc',
+        text: '打开终端，执行下面的命令，查看 192.168 / 10. / 172.16-31 开头的 inet 地址。'
+      }),
+      createIpCommandRow('ip addr', '已复制 Linux 命令')
+    ])
+  ]);
+
+  ipQueryBtn.addEventListener('click', async () => {
+    const token = ++ipLookupToken;
+    ipQueryBtn.disabled = true;
+    setHint(ipHint, '正在查询公网 IP…');
+    try {
+      const result = await queryPublicIp();
+      if (token !== ipLookupToken) return;
+      ipLookupValue = result.ip;
+      ipResult.textContent = result.ip;
+      const metaParts = [];
+      if (result.location) metaParts.push(`归属地：${result.location}`);
+      if (result.isp) metaParts.push(`运营商：${result.isp}`);
+      ipMeta.textContent = metaParts.join(' · ');
+      ipCopyBtn.disabled = false;
+      setHint(ipHint, `来源 ${result.sourceLabel}，仅获取公网 IP 与归属地`, 'ok');
+    } catch (error) {
+      if (token !== ipLookupToken) return;
+      setHint(ipHint, error?.message || '查询失败，请检查网络后重试', 'error');
+    } finally {
+      if (token === ipLookupToken) ipQueryBtn.disabled = false;
+    }
+  });
+
+  ipCopyBtn.addEventListener('click', () => {
+    if (!ipLookupValue) return;
+    void copyToClipboard(ipLookupValue, ipHint, '已复制公网 IP');
+  });
+
   /* --------------------------------- Cookie -------------------------------- */
 
   const cookieView = createCookieView({ mount: body });
@@ -1120,6 +1220,7 @@ export function createToolsPanel({
   sections.set('crypto', cryptoSection);
   sections.set('wechat', wechatSection);
   sections.set('lookup', lookupSection);
+  sections.set('ip', ipSection);
   sections.set('cookie', cookieView.element);
   for (const section of sections.values()) body.append(section);
 
@@ -1177,6 +1278,15 @@ export function createToolsPanel({
       lookupRunBtn.disabled = !lookupConfigured;
       lookupClearBtn.disabled = false;
       setHint(lookupHint, '');
+    } else if (tool === 'ip') {
+      // 清空时让进行中的请求失效，避免结果回填到已清空的界面
+      ipLookupToken += 1;
+      ipLookupValue = '';
+      ipResult.textContent = '';
+      ipMeta.textContent = '';
+      ipCopyBtn.disabled = true;
+      ipQueryBtn.disabled = false;
+      setHint(ipHint, '');
     } else {
       cookieView.clear();
     }

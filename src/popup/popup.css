@@ -1741,7 +1741,7 @@ body.is-fluid {
 
 .rb-tool-nav {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(7, minmax(0, 1fr));
   flex: 0 0 auto;
   border-bottom: 1px solid var(--rb-border);
   background: var(--rb-bg-elev);
@@ -1753,7 +1753,7 @@ body.is-fluid {
   padding: 7px 2px;
   border-bottom: 2px solid transparent;
   color: var(--rb-fg-muted);
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 500;
   transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
 }
@@ -1914,6 +1914,75 @@ body.is-fluid {
 
 .rb-tool-hint[data-state="ok"] {
   color: var(--rb-accent);
+}
+
+/* IP 查询：公网地址展示与内网查看指引 */
+.rb-ip-result {
+  min-height: 48px;
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.rb-ip-result:empty::before {
+  font-size: 12px;
+  font-weight: 400;
+  letter-spacing: 0;
+}
+
+.rb-ip-meta {
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--rb-fg-muted);
+  overflow-wrap: anywhere;
+}
+
+.rb-ip-os {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--rb-border);
+  border-radius: var(--rb-radius-sm);
+  background: var(--rb-bg-elev);
+}
+
+.rb-ip-os-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--rb-fg);
+}
+
+.rb-ip-os-desc {
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--rb-fg-muted);
+  overflow-wrap: anywhere;
+}
+
+.rb-ip-cmd {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.rb-ip-cmd code {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 4px 8px;
+  border: 1px solid var(--rb-border);
+  border-radius: var(--rb-radius-sm);
+  background: var(--rb-bg-input);
+  font-family: var(--rb-mono);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.rb-ip-cmd .rb-btn {
+  flex: 0 0 auto;
 }
 
 .rb-tool-notice {
@@ -2144,7 +2213,7 @@ body.is-fluid {
 
 @media (min-width: 680px) {
   .rb-tool-nav {
-    grid-template-columns: repeat(6, minmax(0, 1fr));
+    grid-template-columns: repeat(7, minmax(0, 1fr));
   }
 
   .rb-split {

@@ -82,7 +82,7 @@ const IS_MAC = isMacPlatform();
 // 面板的六个标签页，初始化与切换共用同一份白名单
 const TAB_IDS = ['snippets', 'payloads', 'cyber', 'ai', 'translate', 'tools'];
 // 工具面板的子工具白名单，用于恢复上次选择
-const TOOL_IDS = ['codec', 'hash', 'crypto', 'wechat', 'lookup', 'cookie'];
+const TOOL_IDS = ['codec', 'hash', 'crypto', 'wechat', 'lookup', 'ip', 'cookie'];
 const SHORTCUT = {
   search: IS_MAC ? '⌘K' : 'Ctrl+K',
   searchKbd: IS_MAC ? '⌘ K' : 'Ctrl K',
