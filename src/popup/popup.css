@@ -2481,12 +2481,62 @@ body.is-fluid {
   text-align: center;
 }
 
+.rb-note-empty-hint {
+  margin-top: 4px;
+  font-size: 10px;
+  line-height: 1.5;
+  opacity: 0.85;
+}
+
 .rb-note-sidebar-foot {
   flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
   padding-top: 6px;
   border-top: 1px solid var(--rb-border);
   font-size: 10px;
   color: var(--rb-fg-subtle);
+}
+
+.rb-note-foot-actions {
+  display: flex;
+  gap: 4px;
+}
+
+/* 备份/恢复按钮：与侧栏同宽等分，窄屏也不会挤压文字 */
+.rb-note-foot-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 4px 2px;
+  border: 1px solid var(--rb-border);
+  border-radius: var(--rb-radius-sm);
+  background: var(--rb-bg);
+  color: var(--rb-fg-muted);
+  font-size: 10px;
+  line-height: 1.5;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.rb-note-foot-btn:hover {
+  background: var(--rb-bg-hover);
+  border-color: var(--rb-accent-border);
+  color: var(--rb-fg);
+}
+
+.rb-note-foot-btn:focus-visible {
+  outline: 2px solid var(--rb-accent-border);
+  outline-offset: 1px;
+}
+
+.rb-note-foot-btn .rb-icon svg {
+  width: 12px;
+  height: 12px;
 }
 
 /* 右侧编辑器 */
@@ -2648,6 +2698,28 @@ body.is-fluid {
   flex: 1 1 auto;
   min-height: 0;
   display: flex;
+}
+
+/* 拖图入编辑区时给出明确的落点反馈 */
+.rb-note-editor-wrap.is-dragover {
+  border-radius: var(--rb-radius-sm);
+  box-shadow: inset 0 0 0 2px var(--rb-accent-border);
+}
+
+.rb-note-editor-wrap.is-dragover::after {
+  content: '松开即可插入图片';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  padding: 6px 14px;
+  border: 1px solid var(--rb-accent-border);
+  border-radius: 999px;
+  background: var(--rb-bg-elev);
+  color: var(--rb-fg);
+  font-size: 11px;
+  white-space: nowrap;
+  pointer-events: none;
 }
 
 .rb-note-editor {

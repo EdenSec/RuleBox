@@ -619,6 +619,7 @@ function buildPrintHtml(note) {
  * 相比新开窗口，iframe 不会因 popup 失焦关闭而中断。
  */
 export function exportNoteAsPdf(note) {
+
   return new Promise((resolve, reject) => {
     const iframe = document.createElement('iframe');
     iframe.setAttribute('aria-hidden', 'true');
@@ -646,4 +647,106 @@ export function exportNoteAsPdf(note) {
 
     document.body.appendChild(iframe);
   });
+}
+
+/* ------------------------------------------------------------------ */
+/* 整库备份 / 恢复（JSON）                                             */
+/* ------------------------------------------------------------------ */
+
+const BACKUP_KIND = 'rulebox-notebook-backup';
+const BACKUP_VERSION = 1;
+const MAX_BACKUP_BYTES = 60 * 1024 * 1024;
+const MAX_BACKUP_NOTES = 5000;
+const MAX_BACKUP_TITLE = 200;
+
+/** 备份文件名带日期，便于用户在多台设备间区分版本 */
+function backupDateStamp() {
+  const now = new Date();
+  const pad = (value) => String(value).padStart(2, '0');
+  return `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}`;
+}
+
+/**
+ * 导出整库备份。
+ * 文件只包含笔记正文与时间，不写入作者、设备、浏览器、路径等任何环境信息；
+ * 用户换设备或重装浏览器后，可在笔记本侧栏直接导入这份 JSON。
+ */
+export async function exportNotebookBackup(notes) {
+  const filename = `RuleBox-笔记备份-${backupDateStamp()}.json`;
+  // 先弹保存对话框，序列化放到之后，保证仍在用户点击手势内
+  const target = await chooseTarget({
+    suggestedName: filename,
+    mime: 'application/json',
+    extension: '.json',
+    description: 'JSON 备份文件'
+  });
+  if (target.mode === 'cancelled') return { status: 'cancelled' };
+
+  const payload = {
+    kind: BACKUP_KIND,
+    version: BACKUP_VERSION,
+    notes: (Array.isArray(notes) ? notes : []).map((note) => ({
+      id: String(note?.id || ''),
+      title: String(note?.title || ''),
+      html: String(note?.html || ''),
+      createdAt: Number(note?.createdAt) || 0,
+      updatedAt: Number(note?.updatedAt) || 0
+    }))
+  };
+
+  return writeTarget(target, JSON.stringify(payload), filename, 'application/json');
+}
+
+/**
+ * 校验并解析备份文件，返回清洗后的笔记数组。
+ * - 正文统一重新清洗，防止备份文件被篡改成脚本注入载体；
+ * - 文本由清洗后的正文重新生成，避免 title / text 与正文不一致；
+ * - 格式不符时抛出可读错误，由界面提示用户。
+ */
+export function parseNotebookBackup(text) {
+  const raw = String(text || '');
+  if (!raw.trim()) throw new Error('备份文件是空的');
+  if (raw.length > MAX_BACKUP_BYTES) throw new Error('备份文件超过 60MB，暂不支持导入');
+
+  let payload;
+  try {
+    payload = JSON.parse(raw);
+  } catch {
+    throw new Error('不是有效的 JSON 备份文件');
+  }
+
+  // 兼容完整备份对象与用户自己整理的笔记数组
+  const list = Array.isArray(payload) ? payload : payload?.notes;
+  if (!Array.isArray(list)) throw new Error('备份文件里没有笔记数据');
+  if (list.length > MAX_BACKUP_NOTES) throw new Error(`笔记数量超过 ${MAX_BACKUP_NOTES} 条`);
+
+  const now = Date.now();
+  const notes = [];
+  let skipped = 0;
+
+  for (const item of list) {
+    if (!item || typeof item !== 'object') {
+      skipped += 1;
+      continue;
+    }
+    const html = sanitizeNoteHtml(typeof item.html === 'string' ? item.html : '');
+    const plain = htmlToPlainText(html);
+    if (!plain && !html) {
+      skipped += 1;
+      continue;
+    }
+    const createdAt = Number(item.createdAt) > 0 ? Number(item.createdAt) : now;
+    const updatedAt = Number(item.updatedAt) > 0 ? Number(item.updatedAt) : createdAt;
+    notes.push({
+      id: typeof item.id === 'string' ? item.id.trim().slice(0, 80) : '',
+      title: String(item.title || '').trim().slice(0, MAX_BACKUP_TITLE),
+      html,
+      text: plain,
+      createdAt,
+      updatedAt
+    });
+  }
+
+  if (!notes.length) throw new Error('没有可导入的有效笔记');
+  return { notes, skipped };
 }

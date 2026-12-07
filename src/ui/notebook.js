@@ -20,7 +20,9 @@ import {
   htmlToPlainText,
   exportNoteAsTxt,
   exportNoteAsDocx,
-  exportNoteAsPdf
+  exportNoteAsPdf,
+  exportNotebookBackup,
+  parseNotebookBackup
 } from '../core/notebook-export.js';
 
 /** 上次打开的笔记 ID（纯界面偏好，只存本机 localStorage） */
@@ -30,6 +32,8 @@ const ALLOWED_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'i
 const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
 const MAX_IMAGE_WIDTH = 1400;
 const MAX_IMAGE_HEIGHT = 2000;
+/** 备份文件上限：防止误选超大文件把页面卡死 */
+const MAX_BACKUP_FILE_BYTES = 60 * 1024 * 1024;
 /** 压缩阈值：低于这个体积且无需缩放时保留原图，避免反复转码损失清晰度 */
 const COMPRESS_THRESHOLD = 900 * 1024;
 /** GIF 在阈值内保留原始数据，否则动画会丢失 */
@@ -56,6 +60,9 @@ export function createNotebook() {
   let exportButton = null;
   let exportMenu = null;
   let fileInput = null;
+  let editorWrap = null;
+  let restoreInput = null;
+  let searchDebounce = null;
 
   let notes = [];
   let current = emptyNote();
@@ -63,6 +70,10 @@ export function createNotebook() {
   let saving = false;
   let keyword = '';
   let savedRange = null;
+  /** 打开笔记本前的焦点，关闭后归还给触发按钮 */
+  let lastFocused = null;
+  /** 持久化存储权限只申请一次，失败不打扰用户 */
+  let persistTried = false;
 
   /* ------------------------------------------------------------------ */
   /* 构建界面                                                            */
@@ -129,6 +140,24 @@ export function createNotebook() {
     }, [icon('plus'), el('span', { text: '新建笔记' })]);
     newButton.addEventListener('click', () => void createNew());
 
+    const backupButton = el('button', {
+      className: 'rb-note-foot-btn',
+      attrs: { type: 'button', title: '把全部笔记备份为 JSON 文件', 'aria-label': '备份全部笔记' }
+    }, [icon('download'), el('span', { text: '备份' })]);
+    backupButton.addEventListener('click', () => void backupAll());
+
+    const restoreButton = el('button', {
+      className: 'rb-note-foot-btn',
+      attrs: { type: 'button', title: '从 JSON 备份文件恢复笔记', 'aria-label': '恢复笔记备份' }
+    }, [icon('upload'), el('span', { text: '恢复' })]);
+    restoreButton.addEventListener('click', () => restoreInput.click());
+
+    restoreInput = el('input', {
+      className: 'rb-note-file',
+      attrs: { type: 'file', accept: 'application/json,.json', 'aria-hidden': 'true', tabindex: '-1' }
+    });
+    restoreInput.addEventListener('change', () => void handleRestoreFile());
+
     const sidebar = el('aside', { className: 'rb-note-sidebar' }, [
       el('div', { className: 'rb-note-sidebar-head' }, [
         el('span', { className: 'rb-note-brand' }, [icon('book'), el('span', { text: '笔记本' })]),
@@ -137,7 +166,10 @@ export function createNotebook() {
       newButton,
       el('div', { className: 'rb-note-search' }, [icon('search'), searchInput]),
       listEl,
-      el('div', { className: 'rb-note-sidebar-foot' }, [countEl])
+      el('div', { className: 'rb-note-sidebar-foot' }, [
+        el('div', { className: 'rb-note-foot-actions' }, [backupButton, restoreButton, restoreInput]),
+        countEl
+      ])
     ]);
 
     titleInput = el('input', {
@@ -245,10 +277,12 @@ export function createNotebook() {
     charsEl = el('span', { className: 'rb-note-chars', text: '0 字' });
     statusEl = el('span', { className: 'rb-note-state', text: '新笔记' });
 
+    editorWrap = el('div', { className: 'rb-note-editor-wrap' }, [editor, placeholderEl, fileInput]);
+
     const main = el('section', { className: 'rb-note-main' }, [
       head,
       toolbar,
-      el('div', { className: 'rb-note-editor-wrap' }, [editor, placeholderEl, fileInput]),
+      editorWrap,
       el('div', { className: 'rb-note-status' }, [charsEl, statusEl])
     ]);
 
@@ -268,10 +302,11 @@ export function createNotebook() {
   /* ------------------------------------------------------------------ */
 
   function bindEvents() {
-    searchInput.addEventListener('input', debounce(() => {
+    searchDebounce = debounce(() => {
       keyword = searchInput.value.trim().toLowerCase();
       renderList();
-    }, 120));
+    }, 120);
+    searchInput.addEventListener('input', searchDebounce);
 
     titleInput.addEventListener('input', markDirty);
     editor.addEventListener('input', markDirty);
@@ -313,17 +348,134 @@ export function createNotebook() {
       if (!exportMenu.hidden && !event.target.closest('.rb-note-export')) hideExportMenu();
     });
 
-    overlay.addEventListener('keydown', (event) => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
-        event.preventDefault();
-        void save();
+    // 拖拽图片：拦住默认的文件跳转，交给编辑器插入
+    editorWrap.addEventListener('dragover', (event) => {
+      if (!isFileDrag(event.dataTransfer)) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'copy';
+      editorWrap.classList.add('is-dragover');
+    });
+    editorWrap.addEventListener('dragleave', (event) => {
+      if (!editorWrap.contains(event.relatedTarget)) editorWrap.classList.remove('is-dragover');
+    });
+    editorWrap.addEventListener('drop', (event) => {
+      if (!isFileDrag(event.dataTransfer)) return;
+      event.preventDefault();
+      editorWrap.classList.remove('is-dragover');
+      const files = imageFilesFrom(event.dataTransfer);
+      if (!files.length) {
+        toast('仅支持拖入 PNG、JPG、WEBP、GIF 图片', 'warn', 2400);
         return;
       }
-      if (event.key === 'Escape' && !event.defaultPrevented) {
-        event.preventDefault();
-        void close();
-      }
+      void insertImages(files, rangeFromPoint(event.clientX, event.clientY));
     });
+
+    // 拖到面板其他位置时阻止浏览器直接打开文件
+    overlay.addEventListener('dragover', (event) => {
+      if (isFileDrag(event.dataTransfer)) event.preventDefault();
+    });
+    overlay.addEventListener('drop', (event) => {
+      if (isFileDrag(event.dataTransfer)) event.preventDefault();
+    });
+
+    overlay.addEventListener('keydown', handleOverlayKeydown);
+  }
+
+  /** 文件拖拽判断：拖入文件时 dataTransfer.types 固定包含 Files */
+  function isFileDrag(dataTransfer) {
+    return Boolean(dataTransfer && Array.from(dataTransfer.types || []).includes('Files'));
+  }
+
+  function imageFilesFrom(dataTransfer) {
+    return Array.from(dataTransfer?.files || []).filter((file) => ALLOWED_IMAGE_TYPES.has(file.type));
+  }
+
+  /** 拖拽落点所在的光标位置，取不到时退回上次保存的选区 */
+  function rangeFromPoint(x, y) {
+    let range = null;
+    if (typeof document.caretRangeFromPoint === 'function') {
+      range = document.caretRangeFromPoint(x, y);
+    } else if (typeof document.caretPositionFromPoint === 'function') {
+      const position = document.caretPositionFromPoint(x, y);
+      if (position) {
+        range = document.createRange();
+        range.setStart(position.offsetNode, position.offset);
+        range.collapse(true);
+      }
+    }
+    if (!range || !editor.contains(range.commonAncestorContainer)) return savedRange;
+    return range;
+  }
+
+  /** 面板内 Tab 循环，避免焦点跑到被遮住的主界面 */
+  function trapFocus(event) {
+    const focusables = Array.from(
+      overlay.querySelectorAll('button, input, a[href], [contenteditable="true"]')
+    ).filter((node) => !node.disabled && node.offsetParent !== null);
+    if (!focusables.length) return;
+
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    const active = document.activeElement;
+
+    if (!overlay.contains(active)) {
+      event.preventDefault();
+      first.focus();
+      return;
+    }
+    if (event.shiftKey && active === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && active === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
+
+  function handleOverlayKeydown(event) {
+    const mod = event.ctrlKey || event.metaKey;
+    const key = event.key.toLowerCase();
+
+    if (event.key === 'Tab') {
+      trapFocus(event);
+      return;
+    }
+    if (mod && key === 's') {
+      event.preventDefault();
+      void save();
+      return;
+    }
+    if (mod && key === 'n') {
+      event.preventDefault();
+      void createNew();
+      return;
+    }
+    if (mod && key === 'f') {
+      event.preventDefault();
+      searchInput.focus();
+      searchInput.select();
+      return;
+    }
+    if (event.key !== 'Escape' || event.defaultPrevented) return;
+
+    // Esc 分层：先收导出菜单，再清空搜索，最后才关闭笔记本
+    if (!exportMenu.hidden) {
+      event.preventDefault();
+      hideExportMenu();
+      exportButton.focus();
+      return;
+    }
+    if (searchInput.value) {
+      event.preventDefault();
+      searchDebounce?.cancel();
+      searchInput.value = '';
+      keyword = '';
+      renderList();
+      searchInput.focus();
+      return;
+    }
+    event.preventDefault();
+    void close();
   }
 
   /* ------------------------------------------------------------------ */
@@ -336,6 +488,9 @@ export function createNotebook() {
       editor.focus();
       return;
     }
+
+    lastFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    requestPersistentStorage();
 
     overlay.hidden = false;
     requestAnimationFrame(() => overlay.classList.add('is-open'));
@@ -360,6 +515,22 @@ export function createNotebook() {
     hideExportMenu();
     overlay.classList.remove('is-open');
     overlay.hidden = true;
+
+    // 关闭后把焦点还给打开笔记本的按钮，键盘用户不会丢失位置
+    const target = lastFocused;
+    lastFocused = null;
+    if (target && document.contains(target)) target.focus();
+  }
+
+  /** 申请持久化存储，降低浏览器在空间紧张时清理笔记的概率 */
+  function requestPersistentStorage() {
+    if (persistTried) return;
+    persistTried = true;
+    try {
+      navigator.storage?.persist?.().catch(() => {});
+    } catch {
+      // 不支持 Storage API 的浏览器直接忽略，不影响笔记读写
+    }
   }
 
   async function createNew() {
@@ -518,10 +689,13 @@ export function createNotebook() {
       : notes;
 
     if (!items.length) {
-      listEl.replaceChildren(el('div', {
-        className: 'rb-note-empty',
-        text: keyword ? '没有匹配的笔记' : '还没有笔记，点上方新建一条'
-      }));
+      listEl.replaceChildren(el('div', { className: 'rb-note-empty' }, [
+        el('div', { text: keyword ? '没有匹配的笔记' : '还没有笔记，点上方新建一条' }),
+        el('div', {
+          className: 'rb-note-empty-hint',
+          text: keyword ? '换个关键词试试' : '笔记只存在当前浏览器，换设备前可在左下角备份'
+        })
+      ]));
     } else {
       listEl.replaceChildren(...items.map((note) => {
         const active = Boolean(note.id) && note.id === current.id;
@@ -770,6 +944,121 @@ export function createNotebook() {
     } catch {
       toast('导出失败，请稍后重试', 'warn', 3000);
     }
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* 备份 / 恢复                                                          */
+  /* ------------------------------------------------------------------ */
+
+  /** 备份快照：已保存笔记 + 当前未保存的修改，避免刚写的内容漏掉 */
+  function collectBackupNotes() {
+    const list = notes.map((note) => ({
+      id: note.id,
+      title: note.title,
+      html: note.html,
+      createdAt: note.createdAt,
+      updatedAt: note.updatedAt
+    }));
+
+    if (!current.id || !dirty) return list;
+
+    const html = sanitizeNoteHtml(editor.innerHTML);
+    const text = htmlToPlainText(html);
+    const snapshot = {
+      id: current.id,
+      title: titleInput.value.trim() || deriveTitle(text) || current.title || '未命名笔记',
+      html,
+      createdAt: current.createdAt || Date.now(),
+      updatedAt: Date.now()
+    };
+    const index = list.findIndex((note) => note.id === snapshot.id);
+    if (index >= 0) list[index] = snapshot;
+    else list.unshift(snapshot);
+    return list;
+  }
+
+  async function backupAll() {
+    const list = collectBackupNotes();
+    if (!list.length) {
+      toast('还没有可备份的笔记', 'info', 1800);
+      return;
+    }
+    try {
+      const result = await exportNotebookBackup(list);
+      if (result?.status === 'saved-picker') toast(`已备份 ${list.length} 条笔记`, 'success');
+      else if (result?.status === 'saved-download') toast('已开始下载备份文件', 'success');
+    } catch {
+      toast('备份失败，请稍后重试', 'warn', 3000);
+    }
+  }
+
+  function readFileText(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('备份文件读取失败'));
+      reader.readAsText(file, 'utf-8');
+    });
+  }
+
+  async function handleRestoreFile() {
+    const file = restoreInput.files?.[0];
+    restoreInput.value = '';
+    if (!file) return;
+    if (file.size > MAX_BACKUP_FILE_BYTES) {
+      toast('备份文件超过 60MB，暂不支持导入', 'warn', 3200);
+      return;
+    }
+
+    let parsed;
+    try {
+      parsed = parseNotebookBackup(await readFileText(file));
+    } catch (error) {
+      toast(error?.message || '备份文件无法识别', 'warn', 3200);
+      return;
+    }
+
+    const confirmed = await confirmDialog({
+      title: '导入备份',
+      message: `共 ${parsed.notes.length} 条笔记，会作为新笔记加入列表；ID 重复的会另存为副本，不覆盖现有内容。`,
+      confirmText: '开始导入'
+    });
+    if (!confirmed) return;
+    if (!(await guardUnsaved())) return;
+
+    const existing = new Set(notes.map((note) => note.id));
+    let imported = 0;
+    let first = null;
+
+    for (const note of parsed.notes) {
+      const record = {
+        id: note.id && !existing.has(note.id) ? note.id : uid('note'),
+        title: note.title || '未命名笔记',
+        html: note.html,
+        text: note.text,
+        createdAt: note.createdAt,
+        updatedAt: note.updatedAt
+      };
+      try {
+        await putNote(record);
+        existing.add(record.id);
+        imported += 1;
+        if (!first) first = record;
+      } catch {
+        // 单条失败不阻断其余笔记，最后按成功数量提示
+      }
+    }
+
+    if (!imported) {
+      toast('导入失败，请检查浏览器剩余存储空间', 'warn', 3200);
+      return;
+    }
+
+    await refreshList();
+    if (first) loadNote(first);
+    shell.classList.add('is-editing');
+    focusEditorEnd();
+    toast(`已导入 ${imported} 条笔记`, 'success');
   }
 
   return { open };

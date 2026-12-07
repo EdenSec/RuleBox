@@ -2,7 +2,7 @@
 
 <div align="center">
 
-![Version](https://img.shields.io/badge/version-2.5.0-blue) ![Chrome](https://img.shields.io/badge/Chrome-116%2B-green) ![Edge](https://img.shields.io/badge/Edge-116%2B-green) ![Manifest](https://img.shields.io/badge/Manifest-V3-3fb950) ![License](https://img.shields.io/badge/license-MIT-3fb950) ![Build](https://img.shields.io/badge/build-none-3fb950) ![Backend](https://img.shields.io/badge/backend-none-3fb950) ![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)
+![Version](https://img.shields.io/badge/version-2.6.0-blue) ![Chrome](https://img.shields.io/badge/Chrome-116%2B-green) ![Edge](https://img.shields.io/badge/Edge-116%2B-green) ![Manifest](https://img.shields.io/badge/Manifest-V3-3fb950) ![License](https://img.shields.io/badge/license-MIT-3fb950) ![Build](https://img.shields.io/badge/build-none-3fb950) ![Backend](https://img.shields.io/badge/backend-none-3fb950) ![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)
 
 **面向网络安全工程师的浏览器速取面板** — 测绘语法、安全测试 Payload、聚合查询、AI 助手、中英翻译、加解密工具箱，六者合一，一键复制。
 
@@ -28,9 +28,17 @@
 - 🤖 **AI 助手**（可选）：6 家预设 + 任意 OpenAI 兼容端点，自然语言生成定制语法与 Payload
 - 🌐 **翻译**：粘贴请求包 / 响应包 / 代码 / 文档里的英文，即时给出中文；Chrome 138+ 使用内置本地模型，离线、不上传原文，也可切换 AI 精翻
 - 🧰 **加解密工具箱**：Base64 / URL / Hex / Base32 / Base58 / JWT / ROT13 等编码解码，MD5 / SHA / HMAC 哈希，AES / RC4 / XOR 加解密，支持哈希格式识别与可选的反查平台对接；另有公网 IP 查询（附内网 IP 查看指引）与当前站点 Cookie 提取
-- 📝 **笔记本**：面板顶部一键打开，随手记录知识点与研究笔记；支持富文本、图片粘贴与上传，内容存本机 IndexedDB，可搜索、阅读、删除，并导出为 TXT / DOCX / PDF
+- 📝 **笔记本**：面板顶部一键打开，随手记录知识点与研究笔记；支持富文本、图片粘贴/上传/拖拽，内容存本机 IndexedDB，可搜索、阅读、删除，支持一键备份与恢复，并导出为 TXT / DOCX / PDF
 
 目前内置 **963 条语法、361 条 Payload、20 条 AI 提示词**，全部可搜索、可筛选、可收藏。
+
+### v2.6 新增
+
+- **整库备份与恢复**：侧栏底部新增「备份 / 恢复」，把所有笔记导出为一个 JSON 文件；换电脑、换浏览器或重装扩展后导入即可还原，导入前校验文件格式并二次确认，重复条目自动另存副本
+- **图片拖拽**：从文件管理器把图片直接拖进编辑区即可插入，拖拽时有明确的落点提示；拖到面板其他位置不会触发浏览器打开文件
+- **快捷键**：`Ctrl/Cmd + S` 保存、`Ctrl/Cmd + N` 新建、`Ctrl/Cmd + F` 定位搜索；`Esc` 按「收起导出菜单 → 清空搜索 → 关闭笔记本」逐层返回
+- **焦点与存储**：面板内 Tab 循环不会跑到被遮挡的区域，关闭后焦点回到打开按钮；打开时申请持久化存储，降低浏览器清理笔记的概率
+- **存储位置说明**：笔记由浏览器按扩展源存放在当前配置文件内，代码里没有任何本机绝对路径，不依赖作者电脑的环境；卸载扩展或清理站点数据会删除笔记，长期保存请定期备份
 
 ### v2.5 新增
 
@@ -386,14 +394,14 @@ RuleBox 以源码方式分发，没有应用商店的自动更新，拉到新代
 - **IP 查询**：点「查询公网 IP」同时查询 IPv4 与 IPv6 出口地址，有 IPv6 时显示两条、没有时只显示 IPv4，两条可分别复制；请求只发往 `api.ipify.org`、`api6.ipify.org` 与 `ipwho.is` 三个固定接口，只带 `Accept` 头、显式禁用凭据，不读取也不发送 API Key、Cookie、设置或收藏。内网 IP 因浏览器不提供网卡枚举能力，改为提供 Windows `ipconfig`、macOS `ifconfig`、Linux `ip addr` 的查看说明与复制按钮
 - **Cookie 提取**：顶部 Cookie 按钮读取当前标签页 Cookie，可搜索、隐藏值，复制为请求头 / JSON / 逐行 / curl 命令；只读取当前标签页、不读 localStorage、不落盘、不外传。Cookie 列表会自动跟随站点刷新令牌更新
 
-### 笔记本（v2.5）
+### 笔记本（v2.5 起，v2.6 增强）
 
 - **随手记**：面板顶部书本按钮打开，打开即可输入，支持加粗 / 斜体 / 下划线 / 标题 / 列表 / 代码块
-- **图片**：支持粘贴与选择图片，统一转为本地 data URL，大图自动压缩并限制尺寸，超出单条上限时给出提示
-- **本机存储**：内容保存在独立的 IndexedDB 数据库 `rulebox-notebook` 中，与设置、收藏等 `chrome.storage` 数据完全隔离，图片不会占满同步配额；不上传任何服务器
-- **管理**：左侧列表按更新时间排序，支持关键词搜索；关闭时若有未保存修改会提示，删除前二次确认
+- **图片**：支持粘贴、选择与拖拽图片，统一转为本地 data URL，大图自动压缩并限制尺寸，超出单条上限时给出提示
+- **本机存储**：内容保存在独立的 IndexedDB 数据库 `rulebox-notebook` 中，与设置、收藏等 `chrome.storage` 数据完全隔离，图片不会占满同步配额；不上传任何服务器。存储位置由浏览器按扩展源管理，代码里没有硬编码路径，任何用户安装后都会在自己的电脑上自动创建，不依赖原作者的环境
+- **管理与备份**：左侧列表按更新时间排序，支持关键词搜索；关闭时若有未保存修改会提示，删除前二次确认。侧栏底部可把全部笔记备份为 JSON，换设备或重装后在同一个入口导入恢复
 - **导出**：TXT / DOCX 通过系统「另存为」对话框自选路径，不支持时退回浏览器下载；PDF 走系统打印，在打印窗口选择「另存为 PDF」即可保存到任意位置。导出的文件不写入作者、设备、路径等元数据
-- **内容清洗**：粘贴的富文本按白名单清洗，剥离脚本、事件属性与远程图片，图片只接受本地 `data:` 地址，避免触发外部请求
+- **内容清洗**：粘贴的富文本按白名单清洗，剥离脚本、事件属性与远程图片，图片只接受本地 `data:` 地址，避免触发外部请求。恢复备份时同样重新清洗正文，防止备份文件被篡改后注入脚本
 
 ### 深色终端风主题
 
