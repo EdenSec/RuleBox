@@ -339,7 +339,12 @@ export async function requestAI({
       method: 'POST',
       headers,
       body: JSON.stringify(body),
-      signal: controller.signal
+      signal: controller.signal,
+      // 显式禁用凭据与缓存：只发送请求体与该档案的 Authorization，
+      // 不携带任何浏览器 Cookie、Referer 或扩展内其他数据
+      credentials: 'omit',
+      cache: 'no-store',
+      referrerPolicy: 'no-referrer'
     });
   } catch (error) {
     clearTimeout(timer);
@@ -459,7 +464,11 @@ export async function testConnection(settings) {
         max_tokens: 8,
         stream: false
       }),
-      signal: controller.signal
+      signal: controller.signal,
+      // 与正式请求保持一致：不带 Cookie、缓存与 Referer
+      credentials: 'omit',
+      cache: 'no-store',
+      referrerPolicy: 'no-referrer'
     });
 
     if (!response.ok) {
