@@ -562,8 +562,19 @@ export function openVariableDialog({ vars = [], values = {}, title = '填写变�
   });
 }
 
-/** 确认弹窗 */
-export function confirmDialog({ title = '确认操作', message = '', confirmText = '确认', danger = false } = {}) {
+/**
+ * 确认弹窗
+ * @param {object} [options]
+ * @param {string} [options.extraText] 可选的第三按钮文案；点击时返回 'extra'
+ * @returns {Promise<boolean|'extra'>} 取消为 false，确认为 true
+ */
+export function confirmDialog({
+  title = '确认操作',
+  message = '',
+  confirmText = '确认',
+  danger = false,
+  extraText = ''
+} = {}) {
   return new Promise((resolve) => {
     let releaseFocus = () => {};
 
@@ -587,8 +598,20 @@ export function confirmDialog({ title = '确认操作', message = '', confirmTex
       text: confirmText,
       attrs: { type: 'button' }
     });
+    const extra = extraText
+      ? el('button', {
+        className: 'rb-btn rb-btn--primary',
+        text: extraText,
+        attrs: { type: 'button' }
+      })
+      : null;
     cancel.addEventListener('click', () => close(false));
     confirm.addEventListener('click', () => close(true));
+    extra?.addEventListener('click', () => close('extra'));
+
+    const foot = [cancel];
+    if (extra) foot.push(extra);
+    foot.push(confirm);
 
     const dialog = el('div', {
       className: 'rb-dialog rb-dialog--sm',
@@ -596,7 +619,7 @@ export function confirmDialog({ title = '确认操作', message = '', confirmTex
     }, [
       el('div', { className: 'rb-dialog-head' }, [el('h2', { className: 'rb-dialog-title', text: title })]),
       el('div', { className: 'rb-dialog-body' }, [el('p', { className: 'rb-dialog-text', text: message })]),
-      el('div', { className: 'rb-dialog-foot' }, [cancel, confirm])
+      el('div', { className: 'rb-dialog-foot' }, foot)
     ]);
 
     const overlay = el('div', { className: 'rb-overlay' }, [dialog]);
@@ -607,7 +630,8 @@ export function confirmDialog({ title = '确认操作', message = '', confirmTex
     document.body.appendChild(overlay);
     document.addEventListener('keydown', onKeydown);
     releaseFocus = manageDialogFocus(dialog);
-    confirm.focus();
+    // 有「保存并继续」时把焦点放在保存上，避免回车误触危险操作
+    (extra || confirm).focus();
   });
 }
 

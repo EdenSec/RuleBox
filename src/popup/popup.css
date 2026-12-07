@@ -2654,6 +2654,10 @@ body.is-fluid {
   flex: 0 0 auto;
 }
 
+.rb-note-toolbar[hidden] {
+  display: none;
+}
+
 .rb-note-tool {
   display: inline-flex;
   align-items: center;
@@ -2732,6 +2736,20 @@ body.is-fluid {
   font-size: 13px;
   line-height: 1.75;
   color: var(--rb-fg);
+}
+
+/* 阅读模式下正文不可编辑，键盘聚焦时给一个可见的焦点框 */
+.rb-note-editor[contenteditable="false"] {
+  cursor: default;
+}
+
+.rb-note-editor:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--rb-accent-border);
+  border-radius: var(--rb-radius-sm);
+}
+
+.rb-note-title[readonly] {
+  cursor: default;
 }
 
 .rb-note-placeholder {
@@ -2893,11 +2911,11 @@ body.is-fluid {
     border-right: none;
   }
 
-  .rb-note-shell:not(.is-editing) .rb-note-main {
+  .rb-note-shell:not(.is-detail) .rb-note-main {
     display: none;
   }
 
-  .rb-note-shell.is-editing .rb-note-sidebar {
+  .rb-note-shell.is-detail .rb-note-sidebar {
     display: none;
   }
 

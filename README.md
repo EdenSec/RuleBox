@@ -2,7 +2,7 @@
 
 <div align="center">
 
-![Version](https://img.shields.io/badge/version-2.6.0-blue) ![Chrome](https://img.shields.io/badge/Chrome-116%2B-green) ![Edge](https://img.shields.io/badge/Edge-116%2B-green) ![Manifest](https://img.shields.io/badge/Manifest-V3-3fb950) ![License](https://img.shields.io/badge/license-MIT-3fb950) ![Build](https://img.shields.io/badge/build-none-3fb950) ![Backend](https://img.shields.io/badge/backend-none-3fb950) ![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)
+![Version](https://img.shields.io/badge/version-2.6.1-blue) ![Chrome](https://img.shields.io/badge/Chrome-116%2B-green) ![Edge](https://img.shields.io/badge/Edge-116%2B-green) ![Manifest](https://img.shields.io/badge/Manifest-V3-3fb950) ![License](https://img.shields.io/badge/license-MIT-3fb950) ![Build](https://img.shields.io/badge/build-none-3fb950) ![Backend](https://img.shields.io/badge/backend-none-3fb950) ![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)
 
 **面向网络安全工程师的浏览器速取面板** — 测绘语法、安全测试 Payload、聚合查询、AI 助手、中英翻译、加解密工具箱，六者合一，一键复制。
 
@@ -28,9 +28,17 @@
 - 🤖 **AI 助手**（可选）：6 家预设 + 任意 OpenAI 兼容端点，自然语言生成定制语法与 Payload
 - 🌐 **翻译**：粘贴请求包 / 响应包 / 代码 / 文档里的英文，即时给出中文；Chrome 138+ 使用内置本地模型，离线、不上传原文，也可切换 AI 精翻
 - 🧰 **加解密工具箱**：Base64 / URL / Hex / Base32 / Base58 / JWT / ROT13 等编码解码，MD5 / SHA / HMAC 哈希，AES / RC4 / XOR 加解密，支持哈希格式识别与可选的反查平台对接；另有公网 IP 查询（附内网 IP 查看指引）与当前站点 Cookie 提取
-- 📝 **笔记本**：面板顶部一键打开，随手记录知识点与研究笔记；支持富文本、图片粘贴/上传/拖拽，内容存本机 IndexedDB，可搜索、阅读、删除，支持一键备份与恢复，并导出为 TXT / DOCX / PDF
+- 📝 **笔记本**：面板顶部一键打开，随手记录知识点与研究笔记；默认阅读模式防误删，可切换编辑并撤销 / 重做，编辑内容自动草稿、弹窗关闭后也不丢；支持富文本、图片粘贴/上传/拖拽，内容存本机 IndexedDB，可搜索、阅读、删除，支持一键备份与恢复，并导出为 TXT / DOCX / PDF
 
 目前内置 **963 条语法、361 条 Payload、20 条 AI 提示词**，全部可搜索、可筛选、可收藏。
+
+### v2.6.1 新增
+
+- **阅读 / 编辑分离**：打开笔记默认进入阅读模式，正文不可编辑，避免误按 `Ctrl+A` 加 `Delete` 一次性清空；需要修改时点顶部「编辑」进入编辑态，写完点眼睛图标或保存回到阅读模式
+- **撤销 / 重做**：编辑工具栏新增撤销、重做按钮，也支持 `Ctrl/Cmd + Z` 与 `Ctrl/Cmd + Shift + Z`，误删可逐步恢复
+- **草稿自动恢复**：编辑中的内容会防抖写入草稿表，并在面板失焦、切后台、关闭前立即落库；浏览器弹窗因点击页面外部被关闭后，再次打开笔记本会自动恢复上次未保存的内容并提示
+- **不再自动打开上次笔记**：打开笔记本时展示笔记列表和引导文案，由用户自己选择新建或查看，不再强行定位到最近编辑的那条
+- **未保存确认三选一**：关闭、切换笔记或新建时若有未保存修改，弹窗提供「取消 / 保存并继续 / 放弃修改」，默认焦点在「保存并继续」，误触也不会直接丢内容
 
 ### v2.6 新增
 
@@ -396,10 +404,11 @@ RuleBox 以源码方式分发，没有应用商店的自动更新，拉到新代
 
 ### 笔记本（v2.5 起，v2.6 增强）
 
-- **随手记**：面板顶部书本按钮打开，打开即可输入，支持加粗 / 斜体 / 下划线 / 标题 / 列表 / 代码块
+- **随手记**：面板顶部书本按钮打开，默认阅读模式；点「编辑」进入编辑态，支持加粗 / 斜体 / 下划线 / 标题 / 列表 / 代码块，工具栏提供撤销 / 重做，写完点眼睛图标或保存回到阅读模式
+- **防丢失**：编辑中的内容会防抖写入草稿并在失焦、切后台、关闭前立即落库；浏览器弹窗被点击外部关闭后，再次打开会自动恢复上次未保存的内容
 - **图片**：支持粘贴、选择与拖拽图片，统一转为本地 data URL，大图自动压缩并限制尺寸，超出单条上限时给出提示
 - **本机存储**：内容保存在独立的 IndexedDB 数据库 `rulebox-notebook` 中，与设置、收藏等 `chrome.storage` 数据完全隔离，图片不会占满同步配额；不上传任何服务器。存储位置由浏览器按扩展源管理，代码里没有硬编码路径，任何用户安装后都会在自己的电脑上自动创建，不依赖原作者的环境
-- **管理与备份**：左侧列表按更新时间排序，支持关键词搜索；关闭时若有未保存修改会提示，删除前二次确认。侧栏底部可把全部笔记备份为 JSON，换设备或重装后在同一个入口导入恢复
+- **管理与备份**：左侧列表按更新时间排序，支持关键词搜索；打开时不自动定位上次的笔记，由用户自行选择；关闭或切换时若有未保存修改，会弹出「取消 / 保存并继续 / 放弃修改」三选一，删除前二次确认。侧栏底部可把全部笔记备份为 JSON，换设备或重装后在同一个入口导入恢复
 - **导出**：TXT / DOCX 通过系统「另存为」对话框自选路径，不支持时退回浏览器下载；PDF 走系统打印，在打印窗口选择「另存为 PDF」即可保存到任意位置。导出的文件不写入作者、设备、路径等元数据
 - **内容清洗**：粘贴的富文本按白名单清洗，剥离脚本、事件属性与远程图片，图片只接受本地 `data:` 地址，避免触发外部请求。恢复备份时同样重新清洗正文，防止备份文件被篡改后注入脚本
 

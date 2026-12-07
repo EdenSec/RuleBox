@@ -2,8 +2,11 @@
  * 笔记本面板
  *
  * 定位：浏览网页时随手记知识点，内容只保存在本机 IndexedDB，不发起任何网络请求。
- * 交互：头部按钮打开覆盖层，左侧是笔记列表（搜索、切换），右侧是接近文档编辑器的写作区，
- *       支持粘贴/上传图片、格式化、Ctrl+S 保存，以及导出 TXT / Word / PDF。
+ * 交互：头部按钮打开覆盖层，左侧是笔记列表（搜索、切换），右侧是阅读区；
+ *       默认只读，点「编辑」后进入编辑模式，支持粘贴/上传图片、格式化、撤销重做、
+ *       Ctrl+S 保存，以及导出 TXT / Word / PDF。
+ * 防丢失：编辑中的内容会定期写入草稿表。浏览器弹窗被点击外部关闭时，
+ *       下次打开会自动恢复草稿，避免未保存内容直接消失。
  *
  * 安全约束：
  * - 正文统一走 sanitizeNoteHtml 清洗后再落库，导出与重新打开都不会带回脚本、远程图片。
@@ -14,7 +17,14 @@
 import { el, uid, debounce, formatTime, truncate } from '../core/utils.js';
 import { icon } from './icons.js';
 import { toast, confirmDialog } from './components.js';
-import { listNotes, putNote, deleteNote } from '../core/notebook-store.js';
+import {
+  listNotes,
+  putNote,
+  deleteNote,
+  saveDraft,
+  getDraft,
+  clearDraft
+} from '../core/notebook-store.js';
 import {
   sanitizeNoteHtml,
   htmlToPlainText,
@@ -24,9 +34,6 @@ import {
   exportNotebookBackup,
   parseNotebookBackup
 } from '../core/notebook-export.js';
-
-/** 上次打开的笔记 ID（纯界面偏好，只存本机 localStorage） */
-const LAST_NOTE_KEY = 'rb.notebook.lastId';
 
 const ALLOWED_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
@@ -38,6 +45,8 @@ const MAX_BACKUP_FILE_BYTES = 60 * 1024 * 1024;
 const COMPRESS_THRESHOLD = 900 * 1024;
 /** GIF 在阈值内保留原始数据，否则动画会丢失 */
 const GIF_KEEP_BYTES = 1.5 * 1024 * 1024;
+/** 草稿写入间隔：弹窗随时可能被浏览器关闭，间隔不能太长 */
+const DRAFT_DELAY = 600;
 
 function emptyNote() {
   return { id: '', title: '', html: '', text: '', createdAt: 0, updatedAt: 0 };
@@ -59,6 +68,9 @@ export function createNotebook() {
   let deleteButton = null;
   let exportButton = null;
   let exportMenu = null;
+  let editButton = null;
+  let readButton = null;
+  let toolbar = null;
   let fileInput = null;
   let editorWrap = null;
   let restoreInput = null;
@@ -70,6 +82,10 @@ export function createNotebook() {
   let saving = false;
   let keyword = '';
   let savedRange = null;
+  /** 当前是否处于编辑模式；默认阅读模式，避免误触键盘直接改内容 */
+  let editing = false;
+  /** 草稿写入定时器 */
+  let draftTimer = null;
   /** 打开笔记本前的焦点，关闭后归还给触发按钮 */
   let lastFocused = null;
   /** 持久化存储权限只申请一次，失败不打扰用户 */
@@ -186,16 +202,18 @@ export function createNotebook() {
     editor = el('div', {
       className: 'rb-note-editor',
       attrs: {
-        contenteditable: 'true',
+        contenteditable: 'false',
+        tabindex: '0',
         role: 'textbox',
         'aria-multiline': 'true',
+        'aria-readonly': 'true',
         'aria-label': '笔记正文',
         spellcheck: 'true'
       }
     });
     placeholderEl = el('div', {
       className: 'rb-note-placeholder',
-      text: '在这里记录…可以直接输入、粘贴文字或图片'
+      text: '从左侧选择一条笔记，或点「新建笔记」开始记录'
     });
 
     fileInput = el('input', {
@@ -211,10 +229,12 @@ export function createNotebook() {
     imageButton.addEventListener('mousedown', () => rememberSelection());
     imageButton.addEventListener('click', () => fileInput.click());
 
-    const toolbar = el('div', {
+    toolbar = el('div', {
       className: 'rb-note-toolbar',
       attrs: { role: 'toolbar', 'aria-label': '编辑工具' }
     }, [
+      toolButton('↶', '撤销（Ctrl+Z）', 'undo'),
+      toolButton('↷', '重做（Ctrl+Shift+Z）', 'redo'),
       toolButton('B', '加粗', 'bold', null, 'rb-note-tool--bold'),
       toolButton('I', '斜体', 'italic', null, 'rb-note-tool--italic'),
       toolButton('U', '下划线', 'underline', null, 'rb-note-tool--underline'),
@@ -224,12 +244,21 @@ export function createNotebook() {
       toolButton('</>', '代码块', 'formatBlock', '<pre>', 'rb-note-tool--wide'),
       imageButton
     ]);
+    toolbar.hidden = true;
 
     saveButton = el('button', {
       className: 'rb-btn rb-btn--primary rb-btn--sm',
-      attrs: { type: 'button', title: '保存（Ctrl+S）' }
+      attrs: { type: 'button', title: '保存（Ctrl+S）', 'aria-label': '保存笔记' }
     }, [icon('check'), el('span', { className: 'rb-note-btn-label', text: '保存' })]);
     saveButton.addEventListener('click', () => void save());
+
+    editButton = el('button', {
+      className: 'rb-btn rb-btn--primary rb-btn--sm',
+      attrs: { type: 'button', title: '编辑这条笔记', 'aria-label': '编辑这条笔记' }
+    }, [icon('edit'), el('span', { className: 'rb-note-btn-label', text: '编辑' })]);
+    editButton.addEventListener('click', () => startEditing());
+
+    readButton = iconButton('eye', '完成编辑，回到阅读模式', () => void finishEditing());
 
     deleteButton = el('button', {
       className: 'rb-btn rb-btn--ghost rb-btn--danger rb-btn--icon',
@@ -240,7 +269,13 @@ export function createNotebook() {
 
     exportButton = el('button', {
       className: 'rb-btn rb-btn--ghost rb-btn--sm',
-      attrs: { type: 'button', title: '导出笔记', 'aria-haspopup': 'menu', 'aria-expanded': 'false' }
+      attrs: {
+        type: 'button',
+        title: '导出笔记',
+        'aria-label': '导出笔记',
+        'aria-haspopup': 'menu',
+        'aria-expanded': 'false'
+      }
     }, [icon('download'), el('span', { className: 'rb-note-btn-label', text: '导出' })]);
     exportButton.addEventListener('click', (event) => {
       event.stopPropagation();
@@ -261,7 +296,7 @@ export function createNotebook() {
       text: '←',
       attrs: { type: 'button', title: '返回笔记列表', 'aria-label': '返回笔记列表' }
     });
-    backButton.addEventListener('click', () => shell.classList.remove('is-editing'));
+    backButton.addEventListener('click', () => shell.classList.remove('is-detail'));
 
     const head = el('div', { className: 'rb-note-head' }, [
       backButton,
@@ -269,6 +304,8 @@ export function createNotebook() {
       el('div', { className: 'rb-note-head-actions' }, [
         deleteButton,
         el('div', { className: 'rb-note-export' }, [exportButton, exportMenu]),
+        readButton,
+        editButton,
         saveButton,
         iconButton('close', '关闭笔记本', () => void close())
       ])
@@ -286,7 +323,7 @@ export function createNotebook() {
       el('div', { className: 'rb-note-status' }, [charsEl, statusEl])
     ]);
 
-    shell = el('div', { className: 'rb-note-shell is-editing' }, [sidebar, main]);
+    shell = el('div', { className: 'rb-note-shell is-read' }, [sidebar, main]);
     overlay = el('div', {
       className: 'rb-note-overlay',
       attrs: { role: 'dialog', 'aria-modal': 'true', 'aria-label': '笔记本', hidden: 'true' }
@@ -294,7 +331,7 @@ export function createNotebook() {
 
     document.body.appendChild(overlay);
     bindEvents();
-    refreshStatus();
+    setMode(false);
   }
 
   /* ------------------------------------------------------------------ */
@@ -313,6 +350,7 @@ export function createNotebook() {
 
     // 粘贴：图片优先，其次清洗后的 HTML；纯文本交给浏览器默认行为
     editor.addEventListener('paste', (event) => {
+      if (!editing) return;
       const data = event.clipboardData;
       if (!data) return;
 
@@ -350,7 +388,7 @@ export function createNotebook() {
 
     // 拖拽图片：拦住默认的文件跳转，交给编辑器插入
     editorWrap.addEventListener('dragover', (event) => {
-      if (!isFileDrag(event.dataTransfer)) return;
+      if (!editing || !isFileDrag(event.dataTransfer)) return;
       event.preventDefault();
       event.dataTransfer.dropEffect = 'copy';
       editorWrap.classList.add('is-dragover');
@@ -359,7 +397,7 @@ export function createNotebook() {
       if (!editorWrap.contains(event.relatedTarget)) editorWrap.classList.remove('is-dragover');
     });
     editorWrap.addEventListener('drop', (event) => {
-      if (!isFileDrag(event.dataTransfer)) return;
+      if (!editing || !isFileDrag(event.dataTransfer)) return;
       event.preventDefault();
       editorWrap.classList.remove('is-dragover');
       const files = imageFilesFrom(event.dataTransfer);
@@ -379,6 +417,13 @@ export function createNotebook() {
     });
 
     overlay.addEventListener('keydown', handleOverlayKeydown);
+
+    // 弹窗随时会被浏览器关闭：失焦、切后台、卸载前都把草稿落库
+    window.addEventListener('blur', flushDraft);
+    window.addEventListener('pagehide', flushDraft);
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) flushDraft();
+    });
   }
 
   /** 文件拖拽判断：拖入文件时 dataTransfer.types 固定包含 Files */
@@ -410,7 +455,7 @@ export function createNotebook() {
   /** 面板内 Tab 循环，避免焦点跑到被遮住的主界面 */
   function trapFocus(event) {
     const focusables = Array.from(
-      overlay.querySelectorAll('button, input, a[href], [contenteditable="true"]')
+      overlay.querySelectorAll('button, input, a[href], [contenteditable="true"], [tabindex="0"]')
     ).filter((node) => !node.disabled && node.offsetParent !== null);
     if (!focusables.length) return;
 
@@ -442,7 +487,7 @@ export function createNotebook() {
     }
     if (mod && key === 's') {
       event.preventDefault();
-      void save();
+      if (editing) void save();
       return;
     }
     if (mod && key === 'n') {
@@ -474,6 +519,13 @@ export function createNotebook() {
       searchInput.focus();
       return;
     }
+    // 编辑中先退回阅读模式，再按一次才关闭面板
+    if (editing) {
+      event.preventDefault();
+      setMode(false);
+      if (!editButton.hidden) editButton.focus();
+      return;
+    }
     event.preventDefault();
     void close();
   }
@@ -485,7 +537,7 @@ export function createNotebook() {
   async function open() {
     build();
     if (!overlay.hidden) {
-      editor.focus();
+      if (editing) focusEditorEnd();
       return;
     }
 
@@ -494,24 +546,18 @@ export function createNotebook() {
 
     overlay.hidden = false;
     requestAnimationFrame(() => overlay.classList.add('is-open'));
-    shell.classList.add('is-editing');
 
     await refreshList();
-
-    const lastId = readLastId();
-    const last = lastId ? notes.find((note) => note.id === lastId) : null;
-    const target = last || notes[0] || emptyNote();
-    loadNote(target);
-
-    setTimeout(() => editor.focus(), 30);
+    await restoreDraftOrEmpty();
   }
 
   async function close() {
     if (!overlay || overlay.hidden) return;
     if (!(await guardUnsaved())) {
-      editor.focus();
+      if (editing) focusEditorEnd();
       return;
     }
+    flushDraft();
     hideExportMenu();
     overlay.classList.remove('is-open');
     overlay.hidden = true;
@@ -533,22 +579,77 @@ export function createNotebook() {
     }
   }
 
+  /**
+   * 打开面板时的落点：
+   * 1. 有未保存草稿就恢复并进入编辑模式，避免弹窗被关闭后内容消失；
+   * 2. 否则不自动打开任何笔记，只展示列表和引导文案，由用户自己选。
+   */
+  async function restoreDraftOrEmpty() {
+    let draft = null;
+    try {
+      draft = await getDraft();
+    } catch {
+      draft = null;
+    }
+
+    if (draft && (draft.html || draft.title)) {
+      const saved = draft.noteId ? notes.find((note) => note.id === draft.noteId) : null;
+      const html = sanitizeNoteHtml(draft.html || '');
+      // 草稿与已保存内容（含标题）完全相同，说明是保存后残留，直接清掉
+      const same = saved &&
+        sanitizeNoteHtml(saved.html || '') === html &&
+        (saved.title || '') === (draft.title || '');
+      if (!same) {
+        current = {
+          id: saved ? saved.id : '',
+          title: draft.title || '',
+          html,
+          text: htmlToPlainText(html),
+          createdAt: draft.createdAt || saved?.createdAt || Date.now(),
+          updatedAt: saved?.updatedAt || draft.updatedAt || Date.now()
+        };
+        titleInput.value = current.title;
+        editor.innerHTML = current.html;
+        dirty = true;
+        deleteButton.hidden = !current.id;
+        showDetail(true);
+        setMode(true, { focus: false });
+        renderList();
+        refreshStatus();
+        toast('已恢复上次未保存的草稿', 'info', 2600);
+        focusEditorEnd();
+        return;
+      }
+      await clearDraftState();
+    }
+
+    loadNote(emptyNote());
+    showDetail(false);
+    setMode(false);
+    // 有笔记时把焦点放到列表第一条，方便键盘直接打开
+    const firstItem = listEl.querySelector('.rb-note-item');
+    (firstItem || searchInput).focus();
+  }
+
   async function createNew() {
     if (!(await guardUnsaved())) return;
+    await clearDraftState();
     loadNote(emptyNote());
-    shell.classList.add('is-editing');
+    showDetail(true);
+    setMode(true, { focus: false });
     focusEditorEnd();
   }
 
   async function openNote(note) {
     if (note.id && note.id === current.id) {
-      shell.classList.add('is-editing');
+      showDetail(true);
       return;
     }
     if (!(await guardUnsaved())) return;
+    await clearDraftState();
     loadNote(note);
-    shell.classList.add('is-editing');
-    focusEditorEnd();
+    showDetail(true);
+    setMode(false);
   }
 
   function loadNote(note) {
@@ -565,20 +666,85 @@ export function createNotebook() {
     editor.innerHTML = current.html;
     dirty = false;
     deleteButton.hidden = !current.id;
-    persistLastId(current.id);
     refreshStatus();
     renderList();
     editor.scrollTop = 0;
   }
 
-  function guardUnsaved() {
-    if (!dirty) return Promise.resolve(true);
-    return confirmDialog({
-      title: '放弃未保存的修改？',
-      message: '当前笔记有改动尚未保存，继续操作会丢失这些内容。',
+  /** 切换列表 / 详情视图（窄屏下决定显示哪一栏） */
+  function showDetail(visible) {
+    shell.classList.toggle('is-detail', Boolean(visible));
+  }
+
+  /** 切换阅读 / 编辑模式；默认阅读，避免键盘误操作直接改内容 */
+  function setMode(next, { focus = false } = {}) {
+    editing = Boolean(next);
+    shell.classList.toggle('is-read', !editing);
+    editor.setAttribute('contenteditable', editing ? 'true' : 'false');
+    editor.setAttribute('aria-readonly', editing ? 'false' : 'true');
+    titleInput.readOnly = !editing;
+    titleInput.placeholder = editing ? '标题（可留空，自动取正文首行）' : '未选择笔记';
+    toolbar.hidden = !editing;
+    saveButton.hidden = !editing;
+    readButton.hidden = !editing;
+    editButton.hidden = editing || !hasContent();
+    exportButton.hidden = !hasContent();
+    if (!editing) editor.blur();
+    if (focus && editing) focusEditorEnd();
+    refreshStatus();
+  }
+
+  function startEditing() {
+    showDetail(true);
+    setMode(true, { focus: true });
+  }
+
+  /** 完成编辑并回到阅读模式：有改动就先存下来，存不下才留在编辑模式 */
+  async function finishEditing() {
+    if (dirty) {
+      if (hasContent()) {
+        const ok = await save();
+        if (!ok) return;
+      } else {
+        dirty = false;
+        await clearDraftState();
+      }
+    }
+    setMode(false);
+    if (!editButton.hidden) editButton.focus();
+  }
+
+  function hasContent() {
+    if (!editor) return false;
+    return Boolean(
+      (titleInput && titleInput.value.trim()) ||
+      editor.textContent.trim() ||
+      editor.querySelector('img')
+    );
+  }
+
+  async function guardUnsaved() {
+    if (!dirty) return true;
+
+    const result = await confirmDialog({
+      title: '有未保存的修改',
+      message: '可以先保存再继续，也可以放弃这次修改。',
       confirmText: '放弃修改',
-      danger: true
+      danger: true,
+      extraText: '保存并继续'
     });
+    if (result === false) return false;
+
+    if (result === 'extra') {
+      const ok = await save();
+      if (ok) return true;
+      // 内容为空时没有可保存的东西，按放弃处理；保存出错则留在当前页面
+      if (hasContent()) return false;
+    }
+
+    dirty = false;
+    await clearDraftState();
+    return true;
   }
 
   /* ------------------------------------------------------------------ */
@@ -598,7 +764,8 @@ export function createNotebook() {
 
     const html = sanitizeNoteHtml(editor.innerHTML);
     const text = htmlToPlainText(html);
-    if (!text) {
+    const typedTitle = titleInput.value.trim();
+    if (!text && !typedTitle && !editor.querySelector('img')) {
       toast('还没有内容，先写点什么吧', 'info', 1600);
       return false;
     }
@@ -609,7 +776,7 @@ export function createNotebook() {
       const now = Date.now();
       const note = {
         id: current.id || uid('note'),
-        title: titleInput.value.trim() || deriveTitle(text),
+        title: titleInput.value.trim() || deriveTitle(text) || '未命名笔记',
         html,
         text,
         createdAt: current.createdAt || now,
@@ -617,12 +784,12 @@ export function createNotebook() {
       };
 
       await putNote(note);
+      await clearDraftState();
 
       current = note;
       titleInput.value = note.title;
       dirty = false;
       deleteButton.hidden = false;
-      persistLastId(note.id);
       await refreshList();
       refreshStatus();
       toast('已保存到本机', 'success', 1600);
@@ -646,7 +813,9 @@ export function createNotebook() {
 
     const ok = await confirmDialog({
       title: '删除这条笔记？',
-      message: '删除后无法恢复，请确认这条笔记不再需要。',
+      message: dirty
+        ? '这条笔记还有未保存的修改，删除后同样无法恢复。'
+        : '删除后无法恢复，请确认这条笔记不再需要。',
       confirmText: '删除',
       danger: true
     });
@@ -661,10 +830,16 @@ export function createNotebook() {
 
     notes = notes.filter((note) => note.id !== current.id);
     dirty = false;
+    await clearDraftState();
     toast('已删除', 'info', 1400);
-    loadNote(notes[0] || emptyNote());
-    // 删除按钮随条目一起消失，焦点会落回 body；交还给编辑器，Esc / Ctrl+S 仍可用
-    focusEditorEnd();
+
+    const next = notes[0] || emptyNote();
+    loadNote(next);
+    showDetail(Boolean(next.id));
+    setMode(false);
+    // 删除按钮随条目一起消失，焦点交还给列表或新建按钮，Esc 仍可用
+    const firstItem = listEl.querySelector('.rb-note-item');
+    (firstItem || searchInput).focus();
   }
 
   /* ------------------------------------------------------------------ */
@@ -727,38 +902,85 @@ export function createNotebook() {
     const chars = raw.replace(/\s+/g, '').length;
     charsEl.textContent = `${chars} 字`;
 
+    const has = hasContent();
     if (dirty) {
       statusEl.textContent = '未保存';
     } else if (current.updatedAt) {
       statusEl.textContent = `已保存 · ${formatTime(current.updatedAt)}`;
     } else {
-      statusEl.textContent = '新笔记';
+      statusEl.textContent = '未选择笔记';
     }
     statusEl.classList.toggle('is-dirty', dirty);
 
-    const empty = !raw.trim() && !editor.querySelector('img');
-    placeholderEl.hidden = !empty;
+    placeholderEl.hidden = has;
+    if (!has) {
+      placeholderEl.textContent = editing
+        ? '在这里记录…可以直接输入、粘贴文字或图片'
+        : '从左侧选择一条笔记，或点「新建笔记」开始记录';
+    }
+
+    if (editButton) editButton.hidden = editing || !has;
+    if (exportButton) exportButton.hidden = !has;
   }
 
   function markDirty() {
     dirty = true;
     refreshStatus();
+    scheduleDraft();
   }
 
-  function persistLastId(id) {
+  /** 组装当前草稿快照；没有改动时不写，避免每次打开都提示恢复 */
+  function draftSnapshot() {
+    if (!dirty) return null;
+    const html = sanitizeNoteHtml(editor.innerHTML);
+    const title = titleInput.value.trim();
+    if (!html && !title) return null;
+    return {
+      noteId: current.id || '',
+      title,
+      html,
+      createdAt: current.createdAt || Date.now(),
+      updatedAt: Date.now()
+    };
+  }
+
+  async function persistDraft() {
+    const draft = draftSnapshot();
+    if (!draft) return;
     try {
-      if (id) localStorage.setItem(LAST_NOTE_KEY, id);
-      else localStorage.removeItem(LAST_NOTE_KEY);
+      await saveDraft(draft);
     } catch {
-      // 隐私模式或存储被禁用时忽略：只影响下次默认打开哪条笔记
+      // 草稿只是兜底，写失败不影响正常保存
     }
   }
 
-  function readLastId() {
+  function scheduleDraft() {
+    if (draftTimer) clearTimeout(draftTimer);
+    draftTimer = setTimeout(() => {
+      draftTimer = null;
+      void persistDraft();
+    }, DRAFT_DELAY);
+  }
+
+  /** 立即落一次草稿：弹窗失焦或被关闭时调用 */
+  function flushDraft() {
+    if (!overlay || overlay.hidden || !dirty) return;
+    if (draftTimer) {
+      clearTimeout(draftTimer);
+      draftTimer = null;
+    }
+    void persistDraft();
+  }
+
+  async function clearDraftState() {
+    if (draftTimer) {
+      clearTimeout(draftTimer);
+      draftTimer = null;
+    }
     try {
-      return localStorage.getItem(LAST_NOTE_KEY) || '';
+      await clearDraft();
     } catch {
-      return '';
+      // 清不掉也不会影响已保存内容
     }
   }
 
@@ -1028,7 +1250,6 @@ export function createNotebook() {
 
     const existing = new Set(notes.map((note) => note.id));
     let imported = 0;
-    let first = null;
 
     for (const note of parsed.notes) {
       const record = {
@@ -1043,7 +1264,6 @@ export function createNotebook() {
         await putNote(record);
         existing.add(record.id);
         imported += 1;
-        if (!first) first = record;
       } catch {
         // 单条失败不阻断其余笔记，最后按成功数量提示
       }
@@ -1055,9 +1275,9 @@ export function createNotebook() {
     }
 
     await refreshList();
-    if (first) loadNote(first);
-    shell.classList.add('is-editing');
-    focusEditorEnd();
+    loadNote(emptyNote());
+    showDetail(false);
+    setMode(false);
     toast(`已导入 ${imported} 条笔记`, 'success');
   }
 

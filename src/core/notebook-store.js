@@ -7,8 +7,11 @@
  */
 
 const DB_NAME = 'rulebox-notebook';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_NAME = 'notes';
+/** 草稿表：只存当前编辑中、尚未保存的一份快照，用于弹窗被浏览器关闭后的恢复 */
+const DRAFT_STORE = 'drafts';
+const DRAFT_ID = 'active';
 
 let dbPromise = null;
 
@@ -27,6 +30,9 @@ function openDatabase() {
         const store = db.createObjectStore(STORE_NAME, { keyPath: 'id' });
         store.createIndex('updatedAt', 'updatedAt', { unique: false });
       }
+      if (!db.objectStoreNames.contains(DRAFT_STORE)) {
+        db.createObjectStore(DRAFT_STORE, { keyPath: 'id' });
+      }
     };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error || new Error('本地数据库打开失败'));
@@ -39,12 +45,12 @@ function openDatabase() {
 }
 
 /** 在指定事务中执行一次请求，统一封装成功与失败回调 */
-function runRequest(mode, executor) {
+function runRequest(mode, executor, storeName = STORE_NAME) {
   return openDatabase().then(
     (db) =>
       new Promise((resolve, reject) => {
-        const transaction = db.transaction(STORE_NAME, mode);
-        const store = transaction.objectStore(STORE_NAME);
+        const transaction = db.transaction(storeName, mode);
+        const store = transaction.objectStore(storeName);
         let result;
         try {
           const request = executor(store);
@@ -92,4 +98,21 @@ export async function deleteNote(id) {
 /** 统计笔记数量（列表页脚展示） */
 export async function countNotes() {
   return runRequest('readonly', (store) => store.count());
+}
+
+/** 保存编辑中的草稿（覆盖同一份记录，避免堆积） */
+export async function saveDraft(draft) {
+  if (!draft) return;
+  await runRequest('readwrite', (store) => store.put({ ...draft, id: DRAFT_ID }), DRAFT_STORE);
+}
+
+/** 读取当前草稿，没有则返回 null */
+export async function getDraft() {
+  const draft = await runRequest('readonly', (store) => store.get(DRAFT_ID), DRAFT_STORE);
+  return draft || null;
+}
+
+/** 清除草稿：保存、放弃或删除后调用 */
+export async function clearDraft() {
+  await runRequest('readwrite', (store) => store.delete(DRAFT_ID), DRAFT_STORE);
 }
