@@ -108,8 +108,10 @@ export function createNotebook() {
     const button = el('button', {
       className: `rb-note-tool${className ? ` ${className}` : ''}`,
       text: label,
-      attrs: { type: 'button', title, 'aria-label': title }
+      attrs: { type: 'button', title, 'aria-label': title, 'aria-pressed': 'false' }
     });
+    button.dataset.command = command;
+    button.dataset.value = value || '';
     // 阻止默认行为，避免点击工具栏时编辑器失焦；同时记录点击前的真实选区，
     // 否则会沿用陈旧选区，导致加粗/斜体等命令作用在错误的位置（表现为“点了没反应”）
     button.addEventListener('mousedown', (event) => {
@@ -121,8 +123,34 @@ export function createNotebook() {
       restoreSelection();
       document.execCommand(command, false, value);
       markDirty();
+      syncToolbarState();
     });
     return button;
+  }
+
+  /** 让工具栏按钮跟随光标处的格式状态，避免用户不知道当前是否已加粗、是否在列表里 */
+  function syncToolbarState() {
+    if (!toolbar || toolbar.hidden) return;
+    for (const button of toolbar.querySelectorAll('.rb-note-tool[data-command]')) {
+      const command = button.dataset.command;
+      let active = false;
+      try {
+        if (command === 'undo' || command === 'redo') {
+          button.disabled = !document.queryCommandEnabled(command);
+          continue;
+        }
+        if (command === 'formatBlock') {
+          const current = String(document.queryCommandValue('formatBlock') || '').toLowerCase();
+          active = current === button.dataset.value.replace(/[<>]/g, '').toLowerCase();
+        } else {
+          active = document.queryCommandState(command);
+        }
+      } catch {
+        active = false;
+      }
+      button.classList.toggle('is-active', active);
+      button.setAttribute('aria-pressed', active ? 'true' : 'false');
+    }
   }
 
   function menuItem(title, desc, onClick) {
@@ -370,9 +398,15 @@ export function createNotebook() {
       if (html) {
         event.preventDefault();
         const clean = sanitizeNoteHtml(html);
+        const plain = data.getData('text/plain');
+        // 清洗后可能为空（例如只含远程图片或被过滤的样式），此时回退到纯文本，避免整次粘贴被吞掉
         if (clean) {
           restoreSelection();
           document.execCommand('insertHTML', false, clean);
+          markDirty();
+        } else if (plain) {
+          restoreSelection();
+          document.execCommand('insertText', false, plain);
           markDirty();
         }
       }
@@ -388,6 +422,11 @@ export function createNotebook() {
     // 点击面板空白处收起导出菜单
     overlay.addEventListener('click', (event) => {
       if (!exportMenu.hidden && !event.target.closest('.rb-note-export')) hideExportMenu();
+    });
+
+    // 焦点离开菜单（Tab 走远或点击别处）时自动收起，避免菜单一直浮在工具栏上
+    exportMenu.addEventListener('focusout', (event) => {
+      if (!exportMenu.contains(event.relatedTarget)) hideExportMenu();
     });
 
     // 拖拽图片：拦住默认的文件跳转，交给编辑器插入
@@ -435,6 +474,7 @@ export function createNotebook() {
       if (!overlay || overlay.hidden || !editing) return;
       const range = currentRange();
       if (range) savedRange = range;
+      syncToolbarState();
     });
   }
 
@@ -502,13 +542,16 @@ export function createNotebook() {
       if (editing) void save();
       return;
     }
-    if (mod && key === 'n') {
+    // Ctrl+N 被 Chrome 占用（新建窗口，会直接关闭扩展弹窗），改用 Ctrl+Alt+N
+    if (mod && event.altKey && key === 'n') {
       event.preventDefault();
       void createNew();
       return;
     }
     if (mod && key === 'f') {
       event.preventDefault();
+      // 详情视图下侧栏被隐藏，必须先切回列表视图，否则焦点会落到不可见的搜索框
+      showDetail(false);
       searchInput.focus();
       searchInput.select();
       return;
@@ -518,8 +561,9 @@ export function createNotebook() {
     // Esc 分层：先收导出菜单，再清空搜索，最后才关闭笔记本
     if (!exportMenu.hidden) {
       event.preventDefault();
+      const focusInsideMenu = exportMenu.contains(document.activeElement);
       hideExportMenu();
-      exportButton.focus();
+      if (focusInsideMenu) exportButton.focus();
       return;
     }
     if (searchInput.value) {
@@ -606,6 +650,16 @@ export function createNotebook() {
 
     if (draft && (draft.html || draft.title)) {
       const saved = draft.noteId ? notes.find((note) => note.id === draft.noteId) : null;
+      // 别的窗口已经保存了更新版本：当前草稿是旧的，恢复它会盖掉新内容
+      if (saved && draft.updatedAt && saved.updatedAt && saved.updatedAt > draft.updatedAt) {
+        await clearDraftState();
+        loadNote(saved);
+        showDetail(true);
+        setMode(false);
+        renderList();
+        toast('该笔记已在其他窗口更新，已为你加载最新版本', 'info', 2600);
+        return;
+      }
       const html = sanitizeNoteHtml(draft.html || '');
       // 草稿与已保存内容（含标题）完全相同，说明是保存后残留，直接清掉
       const same = saved &&
@@ -628,7 +682,9 @@ export function createNotebook() {
         setMode(true, { focus: false });
         renderList();
         refreshStatus();
-        toast('已恢复上次未保存的草稿', 'info', 2600);
+        toast(draft.noteId && !saved
+          ? '原笔记已不存在，已把草稿作为新笔记恢复'
+          : '已恢复上次未保存的草稿', 'info', 2600);
         focusEditorEnd();
         return;
       }
@@ -659,9 +715,10 @@ export function createNotebook() {
     }
     if (!(await guardUnsaved())) return;
     await clearDraftState();
+    // 先退出编辑态再替换内容，避免可编辑节点被改写后撤销栈把上一条笔记带回新笔记
+    setMode(false);
     loadNote(note);
     showDetail(true);
-    setMode(false);
   }
 
   function loadNote(note) {
@@ -703,6 +760,7 @@ export function createNotebook() {
     exportButton.hidden = !hasContent();
     if (!editing) editor.blur();
     if (focus && editing) focusEditorEnd();
+    if (editing) syncToolbarState();
     refreshStatus();
   }
 
@@ -717,7 +775,12 @@ export function createNotebook() {
       if (hasContent()) {
         const ok = await save();
         if (!ok) return;
+      } else if (current.id) {
+        // 已有笔记被清空：库里仍是旧正文，不能标成“已保存”静默退出
+        toast('内容为空，无法保存；如需删除请使用右上角删除', 'warn', 2800);
+        return;
       } else {
+        // 新建且没写任何内容：没有保存的意义，直接丢弃空草稿
         dirty = false;
         await clearDraftState();
       }
@@ -748,10 +811,15 @@ export function createNotebook() {
     if (result === false) return false;
 
     if (result === 'extra') {
-      const ok = await save();
-      if (ok) return true;
-      // 内容为空时没有可保存的东西，按放弃处理；保存出错则留在当前页面
-      if (hasContent()) return false;
+      if (hasContent()) {
+        return await save();
+      }
+      // 已有笔记被清空时不能当成“放弃”直接放行，否则库中旧内容与界面不一致
+      if (current.id) {
+        toast('内容为空，无法保存；可以选择“放弃修改”', 'warn', 2600);
+        return false;
+      }
+      // 新建的空笔记没有可保存内容，允许直接放弃
     }
 
     dirty = false;
@@ -1138,6 +1206,8 @@ export function createNotebook() {
     if (exportMenu.hidden) {
       exportMenu.hidden = false;
       exportButton.setAttribute('aria-expanded', 'true');
+      // 展开后把焦点移到第一个菜单项，键盘用户可以直接选择
+      exportMenu.querySelector('[role="menuitem"]')?.focus();
     } else {
       hideExportMenu();
     }
@@ -1194,12 +1264,12 @@ export function createNotebook() {
       updatedAt: note.updatedAt
     }));
 
-    if (!current.id || !dirty) return list;
+    if (!dirty || !hasContent()) return list;
 
     const html = sanitizeNoteHtml(editor.innerHTML);
     const text = htmlToPlainText(html);
     const snapshot = {
-      id: current.id,
+      id: current.id || '',
       title: titleInput.value.trim() || deriveTitle(text) || current.title || '未命名笔记',
       html,
       createdAt: current.createdAt || Date.now(),
@@ -1207,6 +1277,7 @@ export function createNotebook() {
     };
     const index = list.findIndex((note) => note.id === snapshot.id);
     if (index >= 0) list[index] = snapshot;
+    // 新建但还没保存过的笔记也要进入备份，否则备份会漏掉刚写的内容
     else list.unshift(snapshot);
     return list;
   }
@@ -1252,9 +1323,10 @@ export function createNotebook() {
       return;
     }
 
+    const skippedNote = parsed.skipped ? `；另有 ${parsed.skipped} 条内容为空或格式不符，将被跳过` : '';
     const confirmed = await confirmDialog({
       title: '导入备份',
-      message: `共 ${parsed.notes.length} 条笔记，会作为新笔记加入列表；ID 重复的会另存为副本，不覆盖现有内容。`,
+      message: `共 ${parsed.notes.length} 条可导入笔记${skippedNote}。会作为新笔记加入列表；ID 重复的会另存为副本，不覆盖现有内容。`,
       confirmText: '开始导入'
     });
     if (!confirmed) return;
@@ -1290,7 +1362,16 @@ export function createNotebook() {
     loadNote(emptyNote());
     showDetail(false);
     setMode(false);
-    toast(`已导入 ${imported} 条笔记`, 'success');
+    const failed = parsed.notes.length - imported;
+    if (failed > 0 || parsed.skipped > 0) {
+      toast(
+        `已导入 ${imported} 条，跳过 ${failed + parsed.skipped} 条（内容为空、格式不符或写入失败）`,
+        'warn',
+        4000
+      );
+    } else {
+      toast(`已导入 ${imported} 条笔记`, 'success');
+    }
   }
 
   return { open };

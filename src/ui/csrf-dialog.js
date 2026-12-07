@@ -105,6 +105,8 @@ export function openCsrfGeneratorDialog({ title = '从请求包生成 CSRF PoC' 
       preview.textContent = '（生成失败，按上方提示修正请求）';
       preview.classList.add('is-empty');
       setActionsEnabled(false);
+      // 生成失败时同样展示被忽略的请求头等警告，帮助定位真正的失败原因
+      renderWarnings(result.warnings);
       return;
     }
 
@@ -114,11 +116,14 @@ export function openCsrfGeneratorDialog({ title = '从请求包生成 CSRF PoC' 
     preview.textContent = html;
     preview.classList.remove('is-empty');
     setActionsEnabled(true);
+    renderWarnings(result.warnings);
+  };
 
-    for (const message of result.warnings) {
+  function renderWarnings(list) {
+    for (const message of list || []) {
       warnings.append(el('li', {}, [icon('warning'), el('span', { text: message })]));
     }
-  };
+  }
 
   request.addEventListener('input', refresh);
   autoSubmit.addEventListener('change', refresh);

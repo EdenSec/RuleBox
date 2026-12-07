@@ -153,6 +153,18 @@ const LEGACY_MODEL_ALIAS = {
   }
 };
 
+/** extraBody 必须是 JSON 对象文本，非法内容直接清空，避免坏配置带进 AI 请求 */
+function sanitizeExtraBody(value) {
+  if (typeof value !== 'string' || !value.trim()) return '';
+  try {
+    const parsed = JSON.parse(value);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return '';
+    return value.trim();
+  } catch {
+    return '';
+  }
+}
+
 /** 深合并默认配置，保证旧版本配置缺失字段时仍可运行 */
 export function mergeSettings(input) {
   const base = structuredClone(DEFAULT_SETTINGS);
@@ -242,7 +254,7 @@ export function mergeSettings(input) {
         maxTokens: Number.isFinite(profile.maxTokens) ? profile.maxTokens : 2048,
         timeoutMs: Number.isFinite(profile.timeoutMs) ? profile.timeoutMs : 60000,
         thinking: typeof profile.thinking === 'string' ? profile.thinking : '',
-        extraBody: typeof profile.extraBody === 'string' ? profile.extraBody : ''
+        extraBody: sanitizeExtraBody(profile.extraBody)
       };
     });
   }

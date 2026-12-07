@@ -593,6 +593,11 @@ body {
     justify-content: flex-end;
   }
 
+  /* 头部按钮换行后整体变高，导航吸顶位置同步下移，否则会被头部盖住 */
+  .rb-opt-nav {
+    top: 112px;
+  }
+
   .rb-opt-brand-text p {
     display: none;
   }

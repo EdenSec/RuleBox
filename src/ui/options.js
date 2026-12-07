@@ -370,12 +370,16 @@ async function saveProfileNow() {
   const profile = collectProfileForm(currentProfile());
   const error = validateProfile(profile, { requireKey: false });
   if (error) {
-    // 其他字段允许边输边改，JSON 格式错误会阻止保存，必须明确提示
-    if (error.includes('额外请求参数')) setStatus(error, 'error');
+    // 名称、地址、模型与额外参数只要有一项不合法就不落库，并明确告知原因
+    setStatus(error, 'error');
     return false;
   }
   const ok = await persistProfile(profile);
-  if (ok) setStatus('已保存', 'saved');
+  if (ok) {
+    // 档案改名后同步下拉选项，否则左侧仍显示旧名称
+    renderProfileOptions();
+    setStatus('已保存', 'saved');
+  }
   return ok;
 }
 
@@ -429,11 +433,22 @@ async function switchProfile(profileId) {
   }
   // 先把旧档案的表单值写回，再切换激活档案（同一次写入，避免竞态）
   const captured = collectProfileForm(current);
-  await updateSettings((draft) => {
+  const error = validateProfile(captured, { requireKey: false });
+  if (error) {
+    // 旧档案内容不合法时直接切换会丢失输入且把错误配置写进存储，先让用户修正
+    toast(error, 'warn');
+    renderProfileOptions();
+    return;
+  }
+  const saved = await updateSettings((draft) => {
     const index = draft.ai.profiles.findIndex((item) => item.id === captured.id);
     if (index >= 0) draft.ai.profiles[index] = captured;
     draft.ai.activeProfileId = profileId;
   });
+  if (!saved) {
+    toast('切换档案失败，请重试', 'danger');
+    return;
+  }
   renderProfileOptions();
   fillProfileForm();
 }
@@ -444,6 +459,11 @@ async function addProfile() {
     profileTimer = null;
   }
   const captured = collectProfileForm(currentProfile());
+  const error = validateProfile(captured, { requireKey: false });
+  if (error) {
+    toast(error, 'warn');
+    return;
+  }
   const id = uid('profile');
   const names = new Set(state.settings.ai.profiles.map((profile) => profile.name));
   let index = state.settings.ai.profiles.length + 1;
@@ -452,15 +472,16 @@ async function addProfile() {
     index += 1;
     name = `档案 ${index}`;
   }
-  await updateSettings((draft) => {
+  const preset = getProvider('deepseek');
+  const saved = await updateSettings((draft) => {
     const pos = draft.ai.profiles.findIndex((item) => item.id === captured.id);
     if (pos >= 0) draft.ai.profiles[pos] = captured;
     draft.ai.profiles.push({
       id,
       name,
-      providerId: 'deepseek',
-      baseUrl: 'https://api.deepseek.com/v1',
-      model: 'deepseek-v4-flash',
+      providerId: preset.id,
+      baseUrl: preset.baseUrl || '',
+      model: (preset.models || [])[0] || '',
       apiKey: '',
       temperature: 0.2,
       maxTokens: 2048,
@@ -470,6 +491,10 @@ async function addProfile() {
     });
     draft.ai.activeProfileId = id;
   });
+  if (!saved) {
+    toast('新增档案失败，请重试', 'danger');
+    return;
+  }
   renderProfileOptions();
   fillProfileForm();
   setStatus('已新增档案', 'saved');
@@ -496,13 +521,18 @@ async function deleteProfile() {
     danger: true
   });
   if (!ok) return;
-  await updateSettings((draft) => {
-    const rest = draft.ai.profiles.filter((item) => item.id !== draft.ai.activeProfileId);
+  const removedId = current?.id || state.settings.ai.activeProfileId;
+  const saved = await updateSettings((draft) => {
+    const rest = draft.ai.profiles.filter((item) => item.id !== removedId);
     draft.ai.profiles = rest;
     if (!rest.some((item) => item.id === draft.ai.activeProfileId)) {
       draft.ai.activeProfileId = rest[0]?.id || 'default';
     }
   });
+  if (!saved) {
+    toast('删除档案失败，请重试', 'danger');
+    return;
+  }
   renderProfileOptions();
   fillProfileForm();
   toast('档案已删除', 'success');
@@ -687,6 +717,15 @@ async function handleImport(file) {
     fillAll();
     invalidateCache();
     await refreshData();
+    // 导入的是一份全新数据，沿用旧的搜索词 / 只看已隐藏 / 翻页会让人误以为条目丢失
+    builtinQuery = '';
+    builtinOnlyHidden = false;
+    builtinLimit = BUILTIN_PAGE;
+    const builtinSearchInput = $('#builtin-search');
+    if (builtinSearchInput) builtinSearchInput.value = '';
+    const onlyHiddenBox = $('#builtin-only-hidden');
+    if (onlyHiddenBox) onlyHiddenBox.checked = false;
+    renderBuiltinList();
     renderPlatformList();
     renderItemList();
     renderSources();
@@ -1034,9 +1073,11 @@ function renderBuiltinList() {
 
   const moreBtn = $('#btn-builtin-more');
   if (!entries.length) {
-    const text = builtinOnlyHidden
-      ? '还没有隐藏任何条目。'
-      : (query ? '没有匹配的条目，换个关键词试试。' : '内置数据尚未加载完成。');
+    const text = query
+      ? (builtinOnlyHidden
+        ? '已隐藏的条目中没有匹配结果，换个关键词或取消“只看已隐藏”试试。'
+        : '没有匹配的条目，换个关键词试试。')
+      : (builtinOnlyHidden ? '还没有隐藏任何条目。' : '内置数据尚未加载完成。');
     list.append(el('p', { className: 'rb-data-empty', text }));
     if (moreBtn) moreBtn.hidden = true;
     return;
@@ -1344,7 +1385,13 @@ function bindCheckbox(selector, mutator, after) {
   node.addEventListener('change', async () => {
     const checked = node.checked;
     const saved = await updateSettings((draft) => { mutator(draft, checked); });
-    if (saved && after) after(saved);
+    if (!saved) {
+      // 保存失败时把勾选框退回原状态，避免界面显示已开启但实际没生效
+      node.checked = !checked;
+      toast('保存失败，请重试', 'danger');
+      return;
+    }
+    if (after) after(saved);
   });
 }
 
@@ -1681,7 +1728,7 @@ function bindTools() {
         if (!granted) {
           showCyberTestResult(status, 'error', '未获得该平台域名访问权限，请重新加载扩展后重试');
         } else if (!input.value.trim()) {
-          showCyberTestResult(status, 'ok', '请填写 API Key');
+          showCyberTestResult(status, 'error', '请先填写 API Key，再检查是否已保存');
         } else {
           showCyberTestResult(status, 'ok', '已保存');
         }
@@ -1698,6 +1745,24 @@ function bindTools() {
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') flushToolsKeySaves();
   });
+}
+
+/** 离开页面时立即落盘提示词与当前档案，避免防抖窗口内的输入丢失 */
+function flushAiDrafts() {
+  const promptInput = $('#opt-ai-system-prompt');
+  const appendInput = $('#opt-ai-system-append');
+  if (promptInput) {
+    const normalized = promptInput.value.trim();
+    const useDefault = !normalized || normalized === DEFAULT_SYSTEM_PROMPT.trim();
+    const next = useDefault ? '' : promptInput.value;
+    if (next !== (state.settings?.ai?.systemPrompt || '')) {
+      void updateSettings((draft) => { draft.ai.systemPrompt = next; });
+    }
+  }
+  if (appendInput && appendInput.value !== (state.settings?.ai?.systemPromptAppend || '')) {
+    void updateSettings((draft) => { draft.ai.systemPromptAppend = appendInput.value; });
+  }
+  void flushProfileForm();
 }
 
 function bindAi() {
@@ -1747,7 +1812,11 @@ function bindAi() {
     const saved = await updateSettings((draft) => {
       draft.ai.dailyRequestLimit = Math.round(clamp(numberOr($('#opt-ai-daily-limit').value, 200), 0, 100000));
     });
-    if (saved) $('#opt-ai-daily-limit').value = String(saved.ai.dailyRequestLimit);
+    if (saved) {
+      $('#opt-ai-daily-limit').value = String(saved.ai.dailyRequestLimit);
+      // 上限变化会直接影响“今日 x / y”的展示与超限提醒
+      void renderUsage();
+    }
   });
 
   bindCheckbox('#opt-ai-stream', (draft, checked) => { draft.ai.stream = checked; });
@@ -1794,6 +1863,11 @@ function bindAi() {
     if (!ok) return;
     await setAiHistory([]);
     toast('AI 对话历史已清空', 'success');
+  });
+
+  window.addEventListener('pagehide', flushAiDrafts);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flushAiDrafts();
   });
 }
 

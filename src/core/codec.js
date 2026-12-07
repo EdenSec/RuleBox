@@ -1,4 +1,4 @@
-﻿/**
+﻿﻿/**
  * 编码 / 解码合集
  * 全部为纯函数，不依赖浏览器专有 API，便于在 Node 中直接测试。
  * 安全约定：这里只做文本与字节转换，不执行用户输入。
@@ -135,7 +135,9 @@ export function base32Decode(text) {
 
 /** 字符串转 Bitcoin Base58 */
 export function base58Encode(text) {
-  const bytes = utf8Encode(text);
+  const source = String(text ?? '');
+  if (source.length > 2048) throw new Error('Base58 内容过长，请控制在 2048 字符以内');
+  const bytes = utf8Encode(source);
   if (!bytes.length) return '';
   let zeros = 0;
   while (zeros < bytes.length && bytes[zeros] === 0) zeros += 1;
@@ -205,8 +207,13 @@ export function htmlEntityDecode(text) {
   const named = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: '\u00a0' };
   return String(text ?? '').replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos|nbsp);/gi, (match, body) => {
     const lower = body.toLowerCase();
-    if (lower.startsWith('#x')) return String.fromCodePoint(parseInt(lower.slice(2), 16));
-    if (lower.startsWith('#')) return String.fromCodePoint(parseInt(lower.slice(1), 10));
+    const code = lower.startsWith('#x')
+      ? parseInt(lower.slice(2), 16)
+      : lower.startsWith('#') ? parseInt(lower.slice(1), 10) : null;
+    if (code !== null) {
+      if (!Number.isFinite(code) || code > 0x10ffff) throw new Error('HTML 实体码点超出 Unicode 范围');
+      return String.fromCodePoint(code);
+    }
     return named[lower] ?? match;
   });
 }
@@ -297,6 +304,7 @@ export function convertRadix(value, fromBase, toBase) {
   if (!Number.isInteger(to) || to < 2 || to > 36) throw new Error('目标进制必须在 2-36 之间');
   const text = String(value ?? '').trim().toLowerCase();
   if (!text) throw new Error('请输入要转换的数值');
+  if (text.length > 4096) throw new Error('数值过长，请控制在 4096 字符以内');
 
   const negative = text.startsWith('-');
   const digits = negative ? text.slice(1) : text;

@@ -15,7 +15,7 @@
   /* 文本 */
   --rb-fg: #e6edf3;
   --rb-fg-muted: #8b949e;
-  --rb-fg-subtle: #6e7681;
+  --rb-fg-subtle: #7d8590;
 
   /* 线条 */
   --rb-border: #30363d;
@@ -64,7 +64,7 @@
 
   --rb-fg: #1f2328;
   --rb-fg-muted: #59636e;
-  --rb-fg-subtle: #818b98;
+  --rb-fg-subtle: #6b7480;
 
   --rb-border: #d1d9e0;
   --rb-border-strong: #b7c0c9;
@@ -99,7 +99,7 @@
 
     --rb-fg: #1f2328;
     --rb-fg-muted: #59636e;
-    --rb-fg-subtle: #818b98;
+    --rb-fg-subtle: #6b7480;
 
     --rb-border: #d1d9e0;
     --rb-border-strong: #b7c0c9;

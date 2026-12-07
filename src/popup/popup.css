@@ -1755,6 +1755,7 @@ body.is-fluid {
   color: var(--rb-fg-muted);
   font-size: 11px;
   font-weight: 500;
+  white-space: nowrap;
   transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
 }
 
@@ -2679,6 +2680,25 @@ body.is-fluid {
   color: var(--rb-fg);
 }
 
+/* 当前光标所在位置的格式状态：让用户一眼看出是否已加粗、是否在列表里 */
+.rb-note-tool.is-active {
+  border-color: var(--rb-accent-border);
+  background: var(--rb-accent-weak);
+  color: var(--rb-accent);
+}
+
+/* 撤销 / 重做无可执行历史时禁用，避免误以为点击无效 */
+.rb-note-tool:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.rb-note-tool:disabled:hover {
+  border-color: transparent;
+  background: transparent;
+  color: var(--rb-fg-muted);
+}
+
 .rb-note-tool--bold {
   font-weight: 700;
 }
@@ -2944,7 +2964,7 @@ body.is-fluid {
     padding: 8px 2px;
   }
 
-  /* 六个工具分类在极窄屏放不下，改为可横向滑动的单行，避免文字挤压穿模 */
+  /* 工具分类较多，极窄屏放不下，改为可横向滑动的单行，避免文字挤压穿模 */
   .rb-tool-nav {
     display: flex;
     overflow-x: auto;

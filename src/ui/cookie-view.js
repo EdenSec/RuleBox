@@ -104,35 +104,42 @@ export function createCookieView({ mount }) {
   });
   copyHeaderBtn.addEventListener('click', () => {
     if (!cookies.length) return;
-    if (hideValues) {
-      void feedback(copyText(buildHeaderLine()).then(() => '已复制 Cookie 请求头（值已隐藏）'));
-      return;
-    }
-    void feedback(copyText(formatCookieHeader(cookies)).then(() => '已复制 Cookie 请求头'));
+    const line = buildHeaderLine();
+    void copyAndReport(
+      hideValues ? line : formatCookieHeader(cookies),
+      hideValues ? '已复制 Cookie 请求头（值已隐藏）' : '已复制 Cookie 请求头'
+    );
   });
   copyJsonBtn.addEventListener('click', () => copyWith(formatCookieJson, '已复制 Cookie JSON'));
   copyLinesBtn.addEventListener('click', () => copyWith(formatCookieLines, '已复制逐行 Cookie'));
   copyCurlBtn.addEventListener('click', () => {
     if (!cookies.length) return;
-    void feedback(copyText(formatCookieCurl(cookies, pageUrl)).then(() => '已复制 curl 命令'));
+    const list = exportCookies();
+    void copyAndReport(
+      formatCookieCurl(list, pageUrl),
+      hideValues ? '已复制 curl 命令（值已隐藏）' : '已复制 curl 命令'
+    );
   });
 
   function visibleCookies() {
     return filterCookies(cookies, keyword);
   }
 
-  function copyWith(formatter, doneText) {
-    if (!cookies.length) return;
-    void feedback(copyText(formatter(cookies)).then(() => doneText));
+  /** 隐藏值时所有复制出口都必须使用掩码数据，不能只在列表和请求头里隐藏 */
+  function exportCookies() {
+    if (!hideValues) return cookies;
+    return cookies.map((cookie) => ({ ...cookie, value: maskCookieValue() }));
   }
 
-  async function feedback(promise) {
-    try {
-      const text = await promise;
-      setHint(text, 'ok');
-    } catch {
-      setHint('复制失败，请手动选择文本复制', 'error');
-    }
+  function copyWith(formatter, doneText) {
+    if (!cookies.length) return;
+    void copyAndReport(formatter(exportCookies()), hideValues ? `${doneText}（值已隐藏）` : doneText);
+  }
+
+  async function copyAndReport(text, doneText) {
+    // copyText 通过返回值表示成功与否，失败时也要给出提示
+    const ok = await copyText(text);
+    setHint(ok ? doneText : '复制失败，请手动选择文本复制', ok ? 'ok' : 'error');
   }
 
   function setHint(text, state = '') {
@@ -147,14 +154,20 @@ export function createCookieView({ mount }) {
     refreshBtn.textContent = busy ? '读取中…' : '刷新';
   }
 
+  /** 无数据时置灰复制按钮，避免点击后毫无反应 */
+  function updateCopyState() {
+    const hasCookies = cookies.length > 0;
+    for (const btn of [copyHeaderBtn, copyJsonBtn, copyLinesBtn, copyCurlBtn]) {
+      btn.disabled = !hasCookies;
+    }
+  }
+
   function renderList() {
     listNode.textContent = '';
     const items = visibleCookies();
     const hasCookies = cookies.length > 0;
 
-    for (const btn of [copyHeaderBtn, copyJsonBtn, copyLinesBtn, copyCurlBtn]) {
-      btn.disabled = !hasCookies;
-    }
+    updateCopyState();
 
     // 请求头预览始终展示当前站点全部 Cookie，与浏览器实际发送的 Cookie 行一致；
     // 勾选“隐藏值”时用固定掩码，避免录屏或截图泄露登录态。
@@ -212,9 +225,9 @@ export function createCookieView({ mount }) {
     ]);
   }
 
-  async function readCookies() {
+  async function readCookies({ keepFilters = true } = {}) {
     if (loading) return;
-    reset();
+    resetData(keepFilters);
     setBusy(true);
     setHint('正在读取当前站点 Cookie…');
 
@@ -314,28 +327,35 @@ export function createCookieView({ mount }) {
     }
   }
 
-  function reset() {
+  /**
+   * 清空数据。keepFilters 为 true 时保留筛选词和“隐藏值”，
+   * 避免刷新或切回工具页后，用户刚设置的条件全部丢失。
+   */
+  function resetData(keepFilters = true) {
     cookies = [];
-    keyword = '';
-    hideValues = false;
     lastStatus = '';
     lastSignature = '';
-    searchInput.value = '';
-    hideCheck.checked = false;
+    if (!keepFilters) {
+      keyword = '';
+      hideValues = false;
+      searchInput.value = '';
+      hideCheck.checked = false;
+    }
     listNode.textContent = '';
     headerPreviewBox.hidden = true;
     headerPreview.textContent = '';
     titleNode.textContent = '';
     originNode.textContent = '未读取当前站点';
+    updateCopyState();
   }
 
   function clear() {
-    reset();
+    resetData(false);
     setHint('');
   }
 
   // 初始化时先给一个空状态提示
-  reset();
+  resetData(false);
   setHint('点击“刷新”读取当前站点 Cookie');
 
   window.setInterval(() => {

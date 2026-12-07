@@ -24,6 +24,17 @@ function openDatabase() {
       return;
     }
     const request = indexedDB.open(DB_NAME, DB_VERSION);
+    let blocked = false;
+    // 已经因超时或失败返回过结果，之后到达的成功回调只负责关闭连接，避免留下僵尸连接
+    let settled = false;
+    // IndexedDB 在被其他窗口占用时可能既不成功也不失败，必须给出超时兜底，
+    // 否则整个笔记本会永久停在“读取中”，用户看不到任何原因。
+    const timer = setTimeout(() => {
+      settled = true;
+      reject(new Error(blocked
+        ? '本地数据库被其他窗口占用，请关闭其他 RuleBox 窗口后重试'
+        : '本地数据库打开超时，请稍后重试'));
+    }, 8000);
     request.onupgradeneeded = () => {
       const db = request.result;
       if (!db.objectStoreNames.contains(STORE_NAME)) {
@@ -34,8 +45,31 @@ function openDatabase() {
         db.createObjectStore(DRAFT_STORE, { keyPath: 'id' });
       }
     };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error || new Error('本地数据库打开失败'));
+    request.onblocked = () => {
+      blocked = true;
+    };
+    request.onsuccess = () => {
+      clearTimeout(timer);
+      const db = request.result;
+      // 超时后连接才打开：直接关闭，否则它会一直占着旧版本，挡住后续升级
+      if (settled) {
+        db.close();
+        return;
+      }
+      settled = true;
+      // 主动让出旧连接，避免旧窗口一直挡住版本升级
+      db.onversionchange = () => {
+        db.close();
+        dbPromise = null;
+      };
+      resolve(db);
+    };
+    request.onerror = () => {
+      clearTimeout(timer);
+      if (settled) return;
+      settled = true;
+      reject(request.error || new Error('本地数据库打开失败'));
+    };
   });
   // 打开失败时清空缓存，下次调用可以重试，避免一直拿到同一个失败结果
   dbPromise.catch(() => {

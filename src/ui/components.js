@@ -162,7 +162,13 @@ export function copyButton(onClick, { label = '复制', showLabel = true, small 
   let timer = null;
   button.addEventListener('click', async (event) => {
     event.stopPropagation();
-    const ok = await onClick?.();
+    let ok;
+    try {
+      ok = await onClick?.();
+    } catch {
+      // 复制流程内部的存储写入等异常不应表现为“未复制”，也不应冒成未捕获拒绝
+      return;
+    }
     if (ok === false) return;
     button.classList.add('is-copied');
     button.replaceChildren(icon('check'), showLabel ? el('span', { text: '已复制' }) : null);
@@ -486,10 +492,11 @@ export function openVariableDialog({ vars = [], values = {}, title = '填写变�
     };
 
     const onKeydown = (event) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        close(null);
-      }
+      if (event.key !== 'Escape') return;
+      if (!isTopOverlay(overlay)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      close(null);
     };
 
     const confirm = el('button', {
@@ -562,6 +569,12 @@ export function openVariableDialog({ vars = [], values = {}, title = '填写变�
   });
 }
 
+/** 判断弹层是否为最顶层，避免嵌套弹窗时 Esc 同时关闭外层并触发外层快捷键 */
+function isTopOverlay(node) {
+  const overlays = document.querySelectorAll('.rb-overlay');
+  return overlays[overlays.length - 1] === node;
+}
+
 /**
  * 确认弹窗
  * @param {object} [options]
@@ -585,7 +598,12 @@ export function confirmDialog({
       resolve(result);
     };
     const onKeydown = (event) => {
-      if (event.key === 'Escape') close(false);
+      if (event.key !== 'Escape') return;
+      // 只有最顶层弹窗响应 Esc，避免一次按键同时关闭确认框并中断底层的 AI 生成/翻译
+      if (!isTopOverlay(overlay)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      close(false);
     };
 
     const cancel = el('button', {

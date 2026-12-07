@@ -312,7 +312,11 @@ export function openFormDialog({
   submit.addEventListener('click', runSubmit);
   body.addEventListener('keydown', (event) => {
     if (event.key !== 'Enter' || event.shiftKey) return;
-    if (event.target.tagName === 'TEXTAREA') return;
+    // 输入法组合中的回车用于选词，不能当成提交
+    if (event.isComposing) return;
+    const target = event.target;
+    if (target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.tagName === 'BUTTON') return;
+    if (target.tagName === 'A' || target.closest('summary') || target.isContentEditable) return;
     event.preventDefault();
     submit.click();
   });

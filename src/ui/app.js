@@ -565,7 +565,7 @@ function bindHeader() {
   favButton.addEventListener('click', () => setFavoritesOnly(!state.favoritesOnly));
   // HTML 中该按钮是空节点，图标与文案必须由这里注入，
   // 否则头部会出现一个看不见却可点击的空白按钮（历史遗漏）
-  setFavoritesOnly(state.favoritesOnly, { render: false });
+  setFavoritesOnly(state.favoritesOnly, { render: false, resetLimit: false });
 
   // 页脚“已隐藏 N 条 · 恢复”直达设置页的内置条目显示分区
   const hiddenLink = $('#footer-hidden');
@@ -578,9 +578,10 @@ function bindHeader() {
  * 任何入口（头部按钮、空状态里的“在全部条目中搜索”）都走这里，
  * 避免出现“状态已关闭但按钮还是高亮”的两套实现。
  */
-function setFavoritesOnly(value, { render = true } = {}) {
+function setFavoritesOnly(value, { render = true, resetLimit = true } = {}) {
   state.favoritesOnly = Boolean(value);
-  state.limit = 60;
+  // 初始化恢复状态时不能重置已加载条数，否则用户“加载更多”之后重新打开又退回 60 条
+  if (resetLimit) state.limit = 60;
 
   const button = $('#btn-favorites');
   if (button) {
@@ -743,6 +744,9 @@ function bindTabs() {
   });
 
   document.addEventListener('keydown', (event) => {
+    // 弹窗/抽屉打开时（条目编辑、CSRF、AI 档案表单等）不响应全局切换快捷键，
+    // 否则会在遮罩后面切换标签并夺走弹窗内的焦点。
+    if (document.querySelector('.rb-overlay')) return;
     const mod = event.ctrlKey || event.metaKey;
     if (mod && event.key.toLowerCase() === 'k') {
       event.preventDefault();
@@ -1175,7 +1179,7 @@ async function handleDeleteItem(item) {
   const custom = await getCustom();
   const items = (custom.items || []).filter((entry) => !(entry.id === item.id && entry.kind === item.kind));
   if (!(await setCustom({ platforms: custom.platforms || [], items }))) {
-    toast('删除失败，请重试', 'error');
+    toast('删除失败，请重试', 'danger');
     return;
   }
 
@@ -1208,7 +1212,7 @@ function handleHideItem(item) {
       if (hidden.includes(key)) return;
       await setHidden([...hidden, key]);
     } catch {
-      toast('隐藏失败，请重试', 'error');
+      toast('隐藏失败，请重试', 'danger');
       return;
     }
 
@@ -1441,6 +1445,17 @@ function viewOtherKindButton(kind, count, ghost = false) {
   return button;
 }
 
+/** 把某个列表的筛选重置为全库范围，供空状态里的“放宽搜索”复用 */
+function widenFiltersFor(kind) {
+  if (kind === 'payload') {
+    state.payloadGroup = 'all';
+    state.payloadCategory = 'all';
+  } else {
+    state.platform = 'all';
+    state.snippetCategory = 'all';
+  }
+}
+
 function emptyResult(kind) {
   const query = state.query.trim();
 
@@ -1469,7 +1484,14 @@ function emptyResult(kind) {
         text: '在全部条目中搜索',
         attrs: { type: 'button' }
       });
-      widen.addEventListener('click', () => setFavoritesOnly(false));
+      // 除了关闭“只看收藏”，还要清掉平台/分类，否则叠加筛选后点一次仍然为空
+      widen.addEventListener('click', () => {
+        setFavoritesOnly(false, { render: false });
+        widenFiltersFor(kind);
+        resetContentScroll();
+        renderAll();
+        persistUiState();
+      });
       return emptyState({
         iconName: 'star',
         title: '收藏中没有匹配',
@@ -1497,8 +1519,8 @@ function emptyResult(kind) {
 
   if (query) {
     const narrowed = kind === 'payload'
-      ? state.payloadGroup !== 'all'
-      : state.platform !== 'all';
+      ? state.payloadGroup !== 'all' || state.payloadCategory !== 'all'
+      : state.platform !== 'all' || state.snippetCategory !== 'all';
 
     // 搜索是在已选平台/类型内执行的，没有命中时最该给的是“放宽范围”，
     // 而不是让用户自己意识到要先去点“全部平台”。
@@ -1515,16 +1537,11 @@ function emptyResult(kind) {
       });
       widen.addEventListener('click', () => {
         state.limit = 60;
-        if (kind === 'payload') {
-          state.payloadGroup = 'all';
-          state.payloadCategory = 'all';
-          renderPayloads();
-        } else {
-          state.platform = 'all';
-          state.snippetCategory = 'all';
-          renderSnippets();
-        }
+        widenFiltersFor(kind);
         resetContentScroll();
+        if (kind === 'payload') renderPayloads();
+        else renderSnippets();
+        persistUiState();
       });
       const otherCount = otherKindHits(kind);
       return emptyState({
@@ -1573,16 +1590,45 @@ function emptyResult(kind) {
   }
 
   if (kind === 'payload') {
+    const canWiden = state.payloadGroup !== 'all' || state.payloadCategory !== 'all';
+    const widen = canWiden
+      ? el('button', {
+        className: 'rb-btn rb-btn--primary rb-btn--sm',
+        text: '查看全部 Payload',
+        attrs: { type: 'button' }
+      })
+      : null;
+    widen?.addEventListener('click', () => {
+      widenFiltersFor('payload');
+      renderPayloads();
+      persistUiState();
+    });
     return emptyState({
       iconName: 'shield',
       title: state.payloadCategory === 'all' ? '该类型暂无 Payload' : '该分类暂无 Payload',
-      desc: '可以在设置页添加自定义条目，或导入配置文件。'
+      desc: '可以在设置页添加自定义条目，或检查是否有条目被隐藏、筛选条件是否过窄。',
+      action: widen
     });
   }
+
+  const canWiden = state.platform !== 'all' || state.snippetCategory !== 'all';
+  const widen = canWiden
+    ? el('button', {
+      className: 'rb-btn rb-btn--primary rb-btn--sm',
+      text: '查看全部语法',
+      attrs: { type: 'button' }
+    })
+    : null;
+  widen?.addEventListener('click', () => {
+    widenFiltersFor('snippet');
+    renderSnippets();
+    persistUiState();
+  });
   return emptyState({
     iconName: 'book',
     title: state.snippetCategory === 'all' ? '该平台暂无语法' : '该分类暂无语法',
-    desc: '可以在设置页添加自定义条目，或导入配置文件。'
+    desc: '可以在设置页添加自定义条目，或检查是否有条目被隐藏、筛选条件是否过窄。',
+    action: widen
   });
 }
 
@@ -1590,14 +1636,23 @@ async function handleCopy(item) {
   const ok = await copyWithVariables(item, {
     settings: state.settings,
     variables: state.variables,
+    // 变量记忆失败不应该影响这次复制结果与后续提示
     onRemember: async (filled) => {
       state.variables = { ...state.variables, ...filled };
-      await setVariables(state.variables);
+      try {
+        await setVariables(state.variables);
+      } catch {
+        /* 忽略：仅影响下次自动填充 */
+      }
     }
   });
   if (!ok) return;
 
-  await rememberRecent(item);
+  try {
+    await rememberRecent(item);
+  } catch {
+    /* 最近使用写入失败不阻断复制反馈 */
+  }
 
   // 复制语法后提供“一站式查询”入口；提示出现时暂不自动关闭弹窗，
   // 否则用户还没来得及点击就被关掉了
@@ -1617,11 +1672,19 @@ async function handleDownload(item) {
     variables: state.variables,
     onRemember: async (filled) => {
       state.variables = { ...state.variables, ...filled };
-      await setVariables(state.variables);
+      try {
+        await setVariables(state.variables);
+      } catch {
+        /* 忽略：仅影响下次自动填充 */
+      }
     }
   });
   if (!ok) return;
-  await rememberRecent(item);
+  try {
+    await rememberRecent(item);
+  } catch {
+    /* 最近使用写入失败不阻断下载 */
+  }
 }
 
 /** 打开 CSRF 生成弹窗；与卡片里的模板内容无关，单独一条抓包请求即可生成 */
@@ -1631,9 +1694,18 @@ function handleCsrfGen() {
 
 async function handleToggleFavorite(item) {
   const key = itemKey(item);
-  if (state.favorites.has(key)) state.favorites.delete(key);
+  const wasFavorite = state.favorites.has(key);
+  if (wasFavorite) state.favorites.delete(key);
   else state.favorites.add(key);
-  await setFavorites(Array.from(state.favorites));
+  try {
+    await setFavorites(Array.from(state.favorites));
+  } catch {
+    // 写入失败时回滚内存状态，避免界面星标与实际存储不一致
+    if (wasFavorite) state.favorites.add(key);
+    else state.favorites.delete(key);
+    toast('收藏失败，请重试', 'danger');
+    return;
+  }
 
   if (state.favoritesOnly) {
     renderAll();
@@ -2084,11 +2156,11 @@ function renderCyberStatus() {
   }`;
 }
 
-async function runCyberSearch({ page = 1 } = {}) {
+async function runCyberSearch({ page = 1, providers: onlyProviders = null, query: queryOverride = null } = {}) {
   if (state.cyber.loading) return;
 
   const input = $('#cyber-query');
-  const query = String(input?.value || '').trim();
+  const query = String(queryOverride ?? input?.value ?? '').trim();
   if (!query) {
     toast('请输入查询语法', 'warn');
     input?.focus();
@@ -2099,16 +2171,20 @@ async function runCyberSearch({ page = 1 } = {}) {
     return;
   }
 
-  const providers = state.cyber.providers.filter((id) => SEARCH_PROVIDERS.some((provider) => provider.id === id));
+  const providers = (onlyProviders || state.cyber.providers)
+    .filter((id) => SEARCH_PROVIDERS.some((provider) => provider.id === id));
   if (!providers.length) {
     toast('请至少选择一个查询平台', 'warn');
     return;
   }
 
+  // 单个平台重试时保留其他平台的结果，避免整页闪烁并重复消耗其他平台的额度
+  const mergeResults = Boolean(onlyProviders) && Array.isArray(state.cyber.results?.results);
+
   state.cyber.query = query;
   state.cyber.page = Math.max(1, Number(page) || 1);
   state.cyber.loading = true;
-  state.cyber.results = null;
+  if (!mergeResults) state.cyber.results = null;
   renderCyber();
 
   try {
@@ -2122,17 +2198,39 @@ async function runCyberSearch({ page = 1 } = {}) {
     if (!response || response.ok === false) {
       throw new Error(response?.error || '查询失败');
     }
-    state.cyber.results = response;
+    if (mergeResults) {
+      const providerIds = new Set(providers);
+      const rest = state.cyber.results.results.filter((group) => !providerIds.has(group.provider));
+      state.cyber.results = {
+        ...state.cyber.results,
+        ...response,
+        results: [...rest, ...(response.results || [])]
+      };
+    } else {
+      state.cyber.results = response;
+    }
     state.cyber.page = response.page || state.cyber.page;
     if (response.size) state.cyber.pageSize = response.size;
     state.cyber.restored = false;
     // 落一份快照：popup 关闭后重新打开仍能看到这批结果，不必重复查询
     void saveCyberSession();
   } catch (error) {
-    state.cyber.results = {
-      error: error?.message || '查询失败，请稍后重试',
-      results: []
-    };
+    if (mergeResults) {
+      // 重试失败只标记该平台，已有结果保持可读
+      state.cyber.results = {
+        ...state.cyber.results,
+        results: state.cyber.results.results.map((group) => (
+          providers.includes(group.provider)
+            ? { ...group, ok: false, error: error?.message || '查询失败，请稍后重试' }
+            : group
+        ))
+      };
+    } else {
+      state.cyber.results = {
+        error: error?.message || '查询失败，请稍后重试',
+        results: []
+      };
+    }
   } finally {
     state.cyber.loading = false;
     renderCyber();
@@ -2556,7 +2654,13 @@ function cyberGroupNode(group) {
         text: '重试',
         attrs: { type: 'button' }
       });
-      retry.addEventListener('click', () => { void runCyberSearch({ page: state.cyber.page || 1 }); });
+      retry.addEventListener('click', () => {
+        void runCyberSearch({
+          page: state.cyber.page || 1,
+          providers: [group.provider],
+          query: state.cyber.query
+        });
+      });
       actions.appendChild(retry);
     }
     const configure = el('button', {
@@ -2887,8 +2991,13 @@ function bindAi() {
       toast('正在生成回答，请先停止', 'warn', 1600);
       return;
     }
+    try {
+      await setAiHistory([]);
+    } catch {
+      toast('清空失败，请重试', 'danger', 2000);
+      return;
+    }
     state.ai.messages = [];
-    await setAiHistory([]);
     renderAiMessages();
     toast('对话已清空', 'info', 1200);
   });
@@ -3458,12 +3567,16 @@ async function sendAi(question) {
       holder.scrollTop = previousTop;
       aiScroll = holder.scrollTop;
     }
-    await setAiHistory(
-      state.ai.messages
-        .filter((message) => !message.pending)
-        .slice(-40)
-        .map((message) => ({ role: message.role, content: message.content, ts: message.ts }))
-    );
+    try {
+      await setAiHistory(
+        state.ai.messages
+          .filter((message) => !message.pending)
+          .slice(-40)
+          .map((message) => ({ role: message.role, content: message.content, ts: message.ts }))
+      );
+    } catch {
+      // 历史保存失败只影响下次打开时的记录，不应让按钮和状态栏卡在“生成中”
+    }
     updateAiStatus();
   }
 }
@@ -3902,7 +4015,7 @@ function bindTranslate() {
       const text = $('#translate-output')?.textContent || '';
       if (!text.trim()) return;
       const ok = await copyText(text);
-      toast(ok ? '译文已复制' : '复制失败，请手动选择文本复制');
+      toast(ok ? '译文已复制' : '复制失败，请手动选择文本复制', ok ? 'success' : 'danger');
     });
   }
 
@@ -3920,7 +4033,9 @@ function bindTranslate() {
 
   // Esc 取消正在进行的翻译，与 AI 面板的操作习惯保持一致
   document.addEventListener('keydown', (event) => {
-    if (event.key !== 'Escape' || state.tab !== 'translate' || !state.translate.busy) return;
+    // 弹层打开时 Esc 属于弹层，不能顺带取消后台翻译
+    if (event.key !== 'Escape' || document.querySelector('.rb-overlay')) return;
+    if (state.tab !== 'translate' || !state.translate.busy) return;
     cancelTranslate();
     setTranslateStatus('已取消', 'off');
     renderFooter();

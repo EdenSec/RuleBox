@@ -422,7 +422,8 @@ function pushImageNode(image, output, context) {
 function pushInlineParagraph(node, output, context, options = {}) {
   const runs = [];
   const images = [];
-  collectInline(node, options.format || {}, runs, images, context);
+  // 透传 options，让 skipLists 等控制项继续下沉到子节点
+  collectInline(node, options.format || {}, runs, images, context, options);
   if (options.prefix) runs.unshift(run(options.prefix, options.format || {}));
   if (runs.length) output.push(paragraph(runs, { indent: options.indent, spacingAfter: options.spacingAfter }));
   images.forEach((image) => pushImageNode(image, output, context));
@@ -440,9 +441,12 @@ function pushList(list, ordered, output, context, level = 0) {
   let index = 1;
   for (const item of Array.from(list.children)) {
     if (item.tagName !== 'LI') continue;
+    // 列表项自身只输出当前层级文字，嵌套列表在下方递归处理，
+    // 否则子列表文字会被当作本项内容重复导出一次
     pushInlineParagraph(item, output, context, {
       prefix: ordered ? `${index}. ` : '• ',
-      indent: 420 + level * 300
+      indent: 420 + level * 300,
+      skipLists: true
     });
     for (const child of Array.from(item.children)) {
       if (child.tagName === 'UL') pushList(child, false, output, context, level + 1);

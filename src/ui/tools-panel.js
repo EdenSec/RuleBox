@@ -101,12 +101,9 @@ function setHint(node, text, state = '') {
 }
 
 async function copyToClipboard(text, hintNode, okText) {
-  try {
-    await copyText(text);
-    setHint(hintNode, okText, 'ok');
-  } catch {
-    setHint(hintNode, '复制失败，请手动选择文本复制', 'error');
-  }
+  // copyText 用返回值表示成功与否，不会抛异常；必须判断返回值，否则失败也会提示“已复制”
+  const ok = await copyText(text);
+  setHint(hintNode, ok ? okText : '复制失败，请手动选择文本复制', ok ? 'ok' : 'error');
 }
 
 function detectCodec(text) {
@@ -255,11 +252,24 @@ export function createToolsPanel({
     setHint(codecHint, '已回填到输入', 'ok');
   });
   codecSwapBtn.addEventListener('click', () => {
+    if (!codecOutput.textContent) {
+      setHint(codecHint, '输出为空，没有可交换的结果', 'warn');
+      return;
+    }
     const temp = codecInput.value;
     codecInput.value = codecOutput.textContent;
     codecOutput.textContent = temp;
     setHint(codecHint, '已交换输入与输出', 'ok');
+    syncCodecActions();
   });
+
+  /** 输出为空时禁用复制、回填、交换，避免点了没有任何反应 */
+  function syncCodecActions() {
+    const hasOutput = Boolean(codecOutput.textContent);
+    codecCopyBtn.disabled = !hasOutput;
+    codecUseBtn.disabled = !hasOutput;
+    codecSwapBtn.disabled = !hasOutput;
+  }
 
   function syncCodecForm() {
     const method = getCodecMethod(codecSelect.value);
@@ -285,12 +295,7 @@ export function createToolsPanel({
       to.dataset.role = 'codec-radix-to';
       codecExtras.append(field('源进制', from), field('目标进制', to));
     } else if (method.id === 'timestamp') {
-      const unit = makeSelect([
-        { value: 'seconds', label: '秒级时间戳' },
-        { value: 'ms', label: '毫秒时间戳' }
-      ], 'seconds');
-      unit.dataset.role = 'codec-timestamp-unit';
-      codecExtras.append(field('日期转时间戳时使用', unit));
+      // 时间转换同时给出秒与毫秒，单位选择没有实际意义，因此不再提供该下拉
     } else if (method.id === 'jwt') {
       codecExtras.append(el('div', { className: 'rb-tool-hint', text: '只解析 header 与 payload，不校验签名。' }));
     }
@@ -350,8 +355,11 @@ export function createToolsPanel({
     }
 
     const method = getCodecMethod(codecSelect.value);
-    // 自动模式由识别结果决定方向；识别不出方向时按解码处理，粘贴的通常是已编码内容
-    const direction = method.special ? 'decode' : codecMode === 'auto' ? (detected?.direction || 'decode') : codecMode;
+    // 自动模式由识别结果决定方向；识别不出方向时按解码处理，粘贴的通常是已编码内容。
+    // 凯撒位移同时支持编码与解码，必须尊重用户显式选择的段位，只有自动模式才回退。
+    const direction = method.special === 'caesar'
+      ? (codecMode === 'auto' ? 'encode' : codecMode)
+      : method.special ? 'decode' : codecMode === 'auto' ? (detected?.direction || 'decode') : codecMode;
     const prefix = autoNote ? `${autoNote}，` : '';
 
     try {
@@ -386,6 +394,8 @@ export function createToolsPanel({
     } catch (error) {
       codecOutput.textContent = '';
       setHint(codecHint, error?.message || '处理失败', 'error');
+    } finally {
+      syncCodecActions();
     }
   }
 
@@ -395,10 +405,9 @@ export function createToolsPanel({
       const result = timestampToDate(raw);
       return `ISO：${result.iso}\n本地：${result.local}\n毫秒：${result.ms}`;
     }
-    const unit = codecExtras.querySelector('[data-role="codec-timestamp-unit"]')?.value || 'seconds';
     const seconds = dateToTimestamp(raw, 'seconds');
     const ms = dateToTimestamp(raw, 'ms');
-    return `秒：${seconds}\n毫秒：${ms}${unit === 'ms' ? '（按毫秒输入）' : ''}`;
+    return `秒：${seconds}\n毫秒：${ms}`;
   }
 
   /* --------------------------------- 哈希 --------------------------------- */
@@ -474,6 +483,13 @@ export function createToolsPanel({
     hashInput.value = hashOutput.textContent;
     setHint(hashHint, '已回填到输入', 'ok');
   });
+
+  /** 哈希结果为空时禁用复制与回填 */
+  function syncHashActions() {
+    const hasOutput = Boolean(hashOutput.textContent);
+    hashCopyBtn.disabled = !hasOutput;
+    hashUseBtn.disabled = !hasOutput;
+  }
   // 识别到单条哈希时，提供直达反查标签页的入口；反查需要用户在设置中配置平台 Key
   hashLookupBtn.addEventListener('click', () => {
     const value = hashInput.value.trim().split(/\s+/)[0];
@@ -543,6 +559,7 @@ export function createToolsPanel({
       setHint(hashHint, error?.message || '计算失败', 'error');
     } finally {
       hashRunBtn.disabled = false;
+      syncHashActions();
     }
   }
 
@@ -680,6 +697,8 @@ export function createToolsPanel({
     const cipher = CIPHER_ALGOS.find((item) => item.id === cryptoAlgo.value);
     if (!cipher?.ivLength) return;
     cryptoIv.value = randomHex(cipher.ivLength);
+    // 生成的是十六进制串，必须同步 IV 格式，否则会被按 UTF-8/Base64 解析导致长度不符
+    cryptoIvFormat.value = 'hex';
     setHint(cryptoHint, '已生成随机 IV', 'ok');
   });
   cryptoRunBtn.addEventListener('click', () => {
@@ -694,6 +713,13 @@ export function createToolsPanel({
     cryptoInput.value = cryptoOutput.textContent;
     setHint(cryptoHint, '已回填到输入', 'ok');
   });
+
+  /** 加解密结果为空时禁用复制与回填 */
+  function syncCryptoActions() {
+    const hasOutput = Boolean(cryptoOutput.textContent);
+    cryptoCopyBtn.disabled = !hasOutput;
+    cryptoUseBtn.disabled = !hasOutput;
+  }
 
   function syncCryptoForm() {
     const cipher = CIPHER_ALGOS.find((item) => item.id === cryptoAlgo.value) || CIPHER_ALGOS[0];
@@ -758,6 +784,7 @@ export function createToolsPanel({
           setHint(cryptoHint, error?.message || '解密失败：请检查口令或密文格式', 'error');
         } finally {
           cryptoRunBtn.disabled = false;
+          syncCryptoActions();
         }
         return;
       }
@@ -765,6 +792,7 @@ export function createToolsPanel({
 
     if (cipher.type === 'aes' && cryptoDirection === 'encrypt' && !openSsl && !cryptoIv.value.trim()) {
       cryptoIv.value = randomHex(cipher.ivLength);
+      cryptoIvFormat.value = 'hex';
       setHint(cryptoHint, '已自动生成随机 IV 并回填', 'ok');
     }
     // 口令派生需要盐值：留空时生成一次并回填，否则解密方无从复现同一个密钥
@@ -806,6 +834,7 @@ export function createToolsPanel({
       setHint(cryptoHint, error?.message || fallback, 'error');
     } finally {
       cryptoRunBtn.disabled = false;
+      syncCryptoActions();
     }
   }
 
@@ -909,6 +938,14 @@ export function createToolsPanel({
     void copyToClipboard(wechatCipher.value.trim(), wechatHint, '已复制 EncryptedData');
   });
 
+  /** 两个文本框都可手动编辑，复制按钮状态需要跟着内容走 */
+  function syncWechatActions() {
+    wechatCopyPlainBtn.disabled = !wechatPlain.value;
+    wechatCopyCipherBtn.disabled = !wechatCipher.value.trim();
+  }
+  wechatPlain.addEventListener('input', syncWechatActions);
+  wechatCipher.addEventListener('input', syncWechatActions);
+
   // 清空或重复执行时让上一次异步结果失效，避免旧结果写回已清空的界面
   let wechatRunToken = 0;
 
@@ -934,6 +971,7 @@ export function createToolsPanel({
       setHint(wechatHint, error?.message || '解密失败', 'error');
     } finally {
       wechatDecryptBtn.disabled = false;
+      syncWechatActions();
     }
   }
 
@@ -955,10 +993,11 @@ export function createToolsPanel({
       setHint(wechatHint, '加密完成，已生成新的 EncryptedData', 'ok');
     } catch (error) {
       if (runToken !== wechatRunToken) return;
-      wechatCipher.value = '';
+      // 不清空输入框：这里常放着用户用于解密的原始密文，清掉会丢失粘贴内容
       setHint(wechatHint, error?.message || '加密失败', 'error');
     } finally {
       wechatEncryptBtn.disabled = false;
+      syncWechatActions();
     }
   }
 
@@ -1094,9 +1133,18 @@ export function createToolsPanel({
     }
     const normalized = normalizeLookupHashes(lookupInput.value);
     if (!normalized.hashes.length) {
-      setHint(lookupHint, '请输入至少一个合法的哈希', 'warn');
+      const invalidNote = normalized.invalid.length
+        ? `（${normalized.invalid.length} 条不是合法的十六进制哈希）`
+        : '';
+      setHint(lookupHint, `请输入至少一个合法的哈希${invalidNote}`, 'warn');
       return;
     }
+
+    // 非法与重复条目会被静默丢弃，必须在结果里说明，否则用户以为每行都查过
+    const skipParts = [];
+    if (normalized.invalid.length) skipParts.push(`跳过 ${normalized.invalid.length} 条非法输入`);
+    if (normalized.duplicates) skipParts.push(`去重 ${normalized.duplicates} 条`);
+    const skipNote = skipParts.length ? `；已${skipParts.join('，')}` : '';
 
     const limit = Math.min(LOOKUP_LIMIT, provider.batchLimit || LOOKUP_LIMIT);
     const hashes = normalized.hashes.slice(0, limit);
@@ -1104,7 +1152,7 @@ export function createToolsPanel({
       ? `；输入 ${normalized.hashes.length} 条，仅查询前 ${limit} 条`
       : '';
     if (overflowNote) {
-      setHint(lookupHint, `单次最多 ${limit} 条，已截取前 ${limit} 条`, 'warn');
+      setHint(lookupHint, `单次最多 ${limit} 条，已截取前 ${limit} 条${skipNote}`, 'warn');
     } else {
       setHint(lookupHint, '正在查询…');
     }
@@ -1131,7 +1179,7 @@ export function createToolsPanel({
       const found = lookupResultsData.filter((item) => item.found).length;
       setHint(
         lookupHint,
-        `已查询 ${response.submitted} 条，命中 ${found} 条${response.truncated ? '（已截断）' : ''}${overflowNote}`,
+        `已查询 ${response.submitted} 条，命中 ${found} 条${response.truncated ? '（已截断）' : ''}${skipNote}`,
         found ? 'ok' : ''
       );
     } catch (error) {
@@ -1286,9 +1334,9 @@ export function createToolsPanel({
       if (result.ipv4 && result.ipv6) {
         setHint(ipHint, '已获取 IPv4 与 IPv6 出口地址', 'ok');
       } else if (result.ipv4) {
-        setHint(ipHint, '仅获取到 IPv4 地址，当前网络可能没有可用的 IPv6 出口', 'ok');
+        setHint(ipHint, '仅获取到 IPv4 地址，未查询到 IPv6（可能当前网络无 IPv6 出口，或接口暂时不可用）', 'ok');
       } else {
-        setHint(ipHint, '仅获取到 IPv6 地址，当前网络可能没有可用的 IPv4 出口', 'ok');
+        setHint(ipHint, '仅获取到 IPv6 地址，未查询到 IPv4（可能当前网络无 IPv4 出口，或接口暂时不可用）', 'ok');
       }
     } catch (error) {
       if (token !== ipLookupToken) return;
@@ -1335,12 +1383,14 @@ export function createToolsPanel({
       codecInput.value = '';
       codecOutput.textContent = '';
       setHint(codecHint, '');
+      syncCodecActions();
     } else if (tool === 'hash') {
       hashInput.value = '';
       hashKey.value = '';
       hashOutput.textContent = '';
       updateHashIdentify();
       setHint(hashHint, '');
+      syncHashActions();
     } else if (tool === 'crypto') {
       cryptoInput.value = '';
       cryptoKeyText.value = '';
@@ -1349,6 +1399,7 @@ export function createToolsPanel({
       cryptoIv.value = '';
       cryptoOutput.textContent = '';
       setHint(cryptoHint, '');
+      syncCryptoActions();
     } else if (tool === 'wechat') {
       wechatRunToken += 1;
       wechatSessionKey.value = '';
@@ -1358,6 +1409,7 @@ export function createToolsPanel({
       wechatDecryptBtn.disabled = false;
       wechatEncryptBtn.disabled = false;
       setHint(wechatHint, '');
+      syncWechatActions();
     } else if (tool === 'lookup') {
       // 顶部清空按钮在反查进行中仍可点击，让旧查询失效，避免结果回填到已清空的界面
       lookupRunToken += 1;
@@ -1382,6 +1434,10 @@ export function createToolsPanel({
   syncCodecForm();
   syncHashForm();
   syncCryptoForm();
+  syncCodecActions();
+  syncHashActions();
+  syncCryptoActions();
+  syncWechatActions();
   setActiveTool(activeTool);
   void updateLookupStatus();
 
