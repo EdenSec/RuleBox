@@ -176,8 +176,9 @@ export function createCookieView({ mount }) {
     setHint('正在读取当前站点 Cookie…');
 
     try {
-      if (!chrome?.cookies?.getAll) {
-        setHint('当前浏览器不支持 Cookie 读取', 'error');
+      if (typeof chrome === 'undefined' || !chrome.cookies?.getAll) {
+        // chrome.cookies 为空通常不是浏览器不支持，而是扩展还没重新加载、cookies 权限未生效
+        setHint('Cookie 权限未生效：请打开 chrome://extensions 重新加载 RuleBox 后再试', 'error');
         return;
       }
 
