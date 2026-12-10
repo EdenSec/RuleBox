@@ -105,6 +105,36 @@ async function copyToClipboard(text, hintNode, okText) {
   setHint(hintNode, ok ? okText : '复制失败，请手动选择文本复制', ok ? 'ok' : 'error');
 }
 
+const RAW_ERROR_HINTS = [
+  {
+    test: /operation-specific reason/i,
+    text: '算法执行失败：Key、IV 或密文不匹配，或密文长度不是分组长度（16 字节）的整数倍'
+  },
+  {
+    test: /data provided to an operation does not meet requirements|DataError/i,
+    text: 'Key、IV 或密文的长度不符合该算法要求'
+  },
+  {
+    test: /URI malformed/i,
+    text: 'URL 编码格式不合法，存在不完整的 %xx 转义'
+  }
+];
+
+const CJK_PATTERN = /[\u4e00-\u9fa5]/;
+
+/**
+ * 把浏览器底层报错翻译成可读提示。
+ * WebCrypto 只给英文 OperationError/DataError，直接展示用户看不懂，也判断不出错在哪一步。
+ */
+function describeToolError(error, fallback) {
+  const raw = String(error?.message || '').trim();
+  if (!raw) return fallback;
+  const hit = RAW_ERROR_HINTS.find((item) => item.test.test(raw));
+  if (hit) return hit.text;
+  // 本项目自己抛的都是中文提示，原样展示；其余英文系统报错统一用兜底文案
+  return CJK_PATTERN.test(raw) ? raw : fallback;
+}
+
 function detectCodec(text) {
   const raw = String(text || '').trim();
   if (!raw) return null;
@@ -393,7 +423,7 @@ export function createToolsPanel({
       codecOutput.textContent = output;
     } catch (error) {
       codecOutput.textContent = '';
-      setHint(codecHint, error?.message || '处理失败', 'error');
+      setHint(codecHint, describeToolError(error, '处理失败'), 'error');
     } finally {
       syncCodecActions();
     }
@@ -578,7 +608,7 @@ export function createToolsPanel({
       setHint(hashHint, `已计算 ${results.length} 条`, 'ok');
     } catch (error) {
       hashOutput.textContent = '';
-      setHint(hashHint, error?.message || '计算失败', 'error');
+      setHint(hashHint, describeToolError(error, '计算失败'), 'error');
     } finally {
       hashRunBtn.disabled = false;
       syncHashActions();
@@ -803,7 +833,7 @@ export function createToolsPanel({
           setHint(cryptoHint, '已按 OpenSSL Salted（AES-256-CBC）解密', 'ok');
         } catch (error) {
           cryptoOutput.textContent = '';
-          setHint(cryptoHint, error?.message || '解密失败：请检查口令或密文格式', 'error');
+          setHint(cryptoHint, describeToolError(error, '解密失败：请检查口令或密文格式'), 'error');
         } finally {
           cryptoRunBtn.disabled = false;
           syncCryptoActions();
@@ -853,7 +883,7 @@ export function createToolsPanel({
       const fallback = cryptoDirection === 'decrypt'
         ? '解密失败：请检查 Key、IV、模式和输入格式'
         : '加密失败：请检查 Key、IV 和输入格式';
-      setHint(cryptoHint, error?.message || fallback, 'error');
+      setHint(cryptoHint, describeToolError(error, fallback), 'error');
     } finally {
       cryptoRunBtn.disabled = false;
       syncCryptoActions();
@@ -1083,8 +1113,12 @@ export function createToolsPanel({
     if (!text) return;
 
     const normalized = normalizeLookupHashes(text);
+    // 带盐哈希（hash:salt、$1$...）无法直接反查，单独说明，避免用户以为是格式写错
+    const salted = normalized.invalid.filter((item) => /[:$]/.test(item)).length;
     if (!normalized.hashes.length) {
-      lookupIdentify.textContent = '没有识别到合法的十六进制哈希（只接受 8-128 位 0-9a-f）';
+      lookupIdentify.textContent = salted
+        ? '带盐哈希（如 hash:salt、$1$...）无法直接反查，反查平台只接受哈希本身'
+        : '没有识别到合法的十六进制哈希（只接受 8-128 位 0-9a-f）';
       lookupIdentify.dataset.state = 'warn';
       return;
     }
@@ -1094,7 +1128,8 @@ export function createToolsPanel({
     const parts = [...counts.entries()]
       .sort((a, b) => a[0] - b[0])
       .map(([length, count]) => `${count} 条 ${length} 位${LOOKUP_LENGTH_NAMES[length] ? `（${LOOKUP_LENGTH_NAMES[length]}）` : ''}`);
-    const invalidNote = normalized.invalid.length ? `，另有 ${normalized.invalid.length} 条不是合法哈希` : '';
+    const saltedNote = salted ? `（其中 ${salted} 条是带盐哈希，反查平台不支持）` : '';
+    const invalidNote = normalized.invalid.length ? `，另有 ${normalized.invalid.length} 条不是合法哈希${saltedNote}` : '';
     lookupIdentify.textContent = `识别到 ${normalized.hashes.length} 条：${parts.join('，')}${invalidNote}`;
     lookupIdentify.dataset.state = 'ok';
 

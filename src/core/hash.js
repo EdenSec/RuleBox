@@ -1,4 +1,4 @@
-﻿/**
+/**
  * 哈希计算与识别。
  * SHA 系列与 HMAC-SHA 走 Web Crypto；MD5 与 HMAC-MD5 走纯 JS，
  * 因为浏览器 Web Crypto 不提供这两项。
@@ -77,6 +77,9 @@ export async function computeHmac(algo, text, key) {
 export async function computeHmacBytes(algo, text, keyBytes) {
   const id = normalizeAlgorithm(algo);
 
+  // 空密钥在 WebCrypto 里会抛 DataError，纯 JS 版却算得出结果，这里统一拦截
+  if (!keyBytes?.length) throw new Error('HMAC 密钥不能为空');
+
   if (id === 'md5') return bytesToHex(hmacMd5Bytes(keyBytes, utf8Encode(text)));
 
   const name = WEB_HASH_NAME[id];
@@ -101,12 +104,11 @@ export async function computeHashes(algo, lines) {
   return results;
 }
 
-/** 把多行文本拆成非空条目 */
+/** 把多行文本拆成非空条目；保留每行首尾空格（会影响哈希值），只跳过纯空白行 */
 export function splitBatch(text) {
   return String(text ?? '')
     .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean);
+    .filter((line) => line.trim().length > 0);
 }
 
 const HEX_LENGTH_HINTS = {

@@ -1,4 +1,4 @@
-﻿﻿/**
+/**
  * 编码 / 解码合集
  * 全部为纯函数，不依赖浏览器专有 API，便于在 Node 中直接测试。
  * 安全约定：这里只做文本与字节转换，不执行用户输入。
@@ -116,6 +116,11 @@ export function base32Encode(text) {
 export function base32Decode(text) {
   const cleaned = String(text ?? '').toUpperCase().replace(/\s+/g, '').replace(/=+$/, '');
   if (!cleaned) return '';
+  // RFC 4648 允许的尾部字符数为 0/2/4/5/7，其余长度无法还原成完整字节
+  const remainder = cleaned.length % 8;
+  if (remainder === 1 || remainder === 3 || remainder === 6) {
+    throw new Error('Base32 长度不合法，有效长度应为 2、4、5、7 或 8 的整数倍');
+  }
   const bytes = [];
   let buffer = 0;
   let bits = 0;
@@ -141,6 +146,8 @@ export function base58Encode(text) {
   if (!bytes.length) return '';
   let zeros = 0;
   while (zeros < bytes.length && bytes[zeros] === 0) zeros += 1;
+  // 全部是零字节时没有可转换的有效位，digits 会停留在初始的 [0]，会多输出一个字符
+  if (zeros === bytes.length) return '1'.repeat(zeros);
 
   const digits = [0];
   for (let i = zeros; i < bytes.length; i += 1) {
@@ -167,6 +174,8 @@ export function base58Decode(text) {
   if (!cleaned) return '';
   let zeros = 0;
   while (zeros < cleaned.length && cleaned[zeros] === '1') zeros += 1;
+  // 纯前导 '1' 没有有效数值位，bytes 同样停在初始的 [0]，会多解出一个零字节
+  if (zeros === cleaned.length) return utf8Decode(new Uint8Array(zeros));
 
   const bytes = [0];
   for (let i = zeros; i < cleaned.length; i += 1) {
@@ -211,7 +220,10 @@ export function htmlEntityDecode(text) {
       ? parseInt(lower.slice(2), 16)
       : lower.startsWith('#') ? parseInt(lower.slice(1), 10) : null;
     if (code !== null) {
-      if (!Number.isFinite(code) || code > 0x10ffff) throw new Error('HTML 实体码点超出 Unicode 范围');
+      // 与浏览器解析保持一致：空码点、代理区、超出 Unicode 范围的码点都还原成替换字符
+      if (!Number.isFinite(code) || code === 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) {
+        return '\uFFFD';
+      }
       return String.fromCodePoint(code);
     }
     return named[lower] ?? match;
@@ -244,7 +256,10 @@ export function unicodeUnescape(text) {
 }
 
 function shiftLetters(text, shift) {
-  const normalized = ((Number(shift) || 0) % 26 + 26) % 26;
+  const amount = Number(shift);
+  // 小数位移会被 String.fromCharCode 静默截断，先明确拒绝，避免出现看似生效的错误结果
+  if (!Number.isInteger(amount)) throw new Error('位移量必须是整数');
+  const normalized = ((amount % 26) + 26) % 26;
   return String(text ?? '').replace(/[a-z]/gi, (ch) => {
     const base = ch >= 'a' && ch <= 'z' ? 97 : 65;
     return String.fromCharCode(((ch.charCodeAt(0) - base + normalized) % 26) + base);
@@ -275,12 +290,13 @@ function formatLocal(date) {
     + `${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`;
 }
 
-/** 时间戳转日期；10 位按秒、13 位按毫秒 */
+/** 时间戳转日期；10 位及以下按秒、11 位及以上按毫秒 */
 export function timestampToDate(value) {
   const raw = String(value ?? '').trim();
   if (!/^\d{9,14}$/.test(raw)) throw new Error('请输入 9-14 位数字时间戳');
   const num = Number(raw);
-  const ms = raw.length >= 13 ? num : num * 1000;
+  // 11-12 位按秒会得到 5138 年之后的怪值，按毫秒才是合理时间，因此以 11 位为分界
+  const ms = raw.length >= 11 ? num : num * 1000;
   const date = new Date(ms);
   if (Number.isNaN(date.getTime())) throw new Error('时间戳超出可解析范围');
   return { iso: date.toISOString(), local: formatLocal(date), ms };
@@ -288,10 +304,15 @@ export function timestampToDate(value) {
 
 /** 日期转时间戳；unit 为 seconds 或 ms */
 export function dateToTimestamp(value, unit = 'seconds') {
-  const text = String(value ?? '').trim();
+  const text = String(value ?? '').trim().replace(/\s+/g, ' ');
   if (!text) throw new Error('请输入日期时间');
-  const normalized = text.includes('T') ? text : text.replace(' ', 'T');
-  const date = new Date(normalized);
+  const withTime = text.includes('T') ? text : text.replace(' ', 'T');
+  // 纯日期要补上本地零点：new Date('2024-01-01') 按 UTC 解析，
+  // 与 '2024-01-01 00:00:00'（本地）相差 8 小时，同一工具里必须统一口径
+  const normalized = /^\d{4}-\d{2}-\d{2}$/.test(withTime) ? `${withTime}T00:00:00` : withTime;
+  let date = new Date(normalized);
+  // 斜杠日期（2024/01/01 10:00:00）在部分实现里不认带 T 的写法，回退按原样解析
+  if (Number.isNaN(date.getTime()) && normalized !== text) date = new Date(text);
   if (Number.isNaN(date.getTime())) throw new Error('时间格式无法解析');
   return unit === 'ms' ? String(date.getTime()) : String(Math.floor(date.getTime() / 1000));
 }

@@ -1,4 +1,4 @@
-﻿﻿/**
+/**
  * 哈希反查平台适配器。
  * 这里只负责“怎么构造请求”和“怎么解析响应”，不发起网络请求；
  * 真正的 fetch 在 Service Worker 中完成，便于统一校验权限与超时。
@@ -102,11 +102,20 @@ export const LOOKUP_PROVIDERS = [
     parseResponse(data) {
       if (!data || data.success === false) throw new Error('md5decrypt.net 返回失败');
       const rows = Array.isArray(data.results) ? data.results : [];
-      return rows.map((row) => normalizeResultRow(row, {
-        found: row.found === true,
-        plaintext: row.plaintext,
-        algorithm: row.type
-      }));
+      return rows.map((row) => {
+        const item = normalizeResultRow(row, {
+          found: row.found === true,
+          plaintext: row.plaintext,
+          algorithm: row.type
+        });
+        // 平台单条失败会带 ok / success = false，要跟“库中未收录”区分开，否则会误报为未找到
+        if (!item.found && (row.ok === false || row.success === false)) {
+          item.error = typeof row.error === 'string' && row.error
+            ? `查询失败：${row.error}`
+            : '查询失败（可能是额度不足或 Key 无效）';
+        }
+        return item;
+      });
     }
   },
   {
