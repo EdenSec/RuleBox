@@ -1741,7 +1741,7 @@ body.is-fluid {
 
 .rb-tool-nav {
   display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   flex: 0 0 auto;
   border-bottom: 1px solid var(--rb-border);
   background: var(--rb-bg-elev);
@@ -1813,6 +1813,20 @@ body.is-fluid {
   min-width: 0;
 }
 
+/* 哈希页内的「计算 / 反查」两个面板，结构与 tool-section 一致，用 hidden 切换 */
+.rb-hash-compute,
+.rb-hash-lookup {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.rb-hash-compute[hidden],
+.rb-hash-lookup[hidden] {
+  display: none;
+}
+
 .rb-field {
   display: flex;
   flex-direction: column;
@@ -1875,6 +1889,11 @@ body.is-fluid {
   border: 1px solid var(--rb-border);
   border-radius: var(--rb-radius-sm);
   background: var(--rb-bg-input);
+}
+
+/* 只有两个选项的分段控件（如哈希：计算 / 反查） */
+.rb-seg--2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
 .rb-seg-btn {
@@ -2315,7 +2334,7 @@ body.is-fluid {
 
 @media (min-width: 680px) {
   .rb-tool-nav {
-    grid-template-columns: repeat(7, minmax(0, 1fr));
+    grid-template-columns: repeat(6, minmax(0, 1fr));
   }
 
   .rb-split {

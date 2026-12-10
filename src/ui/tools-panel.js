@@ -1,5 +1,5 @@
 /**
- * 工具主面板：编码 / 哈希 / 加解密 / 哈希反查。
+ * 工具主面板：编码 / 哈希（计算、反查）/ 对称加解密 / 小程序解密 / IP / Cookie。
  * 所有计算优先在本地完成，只有哈希反查会在用户显式点击后经 Service Worker 发出请求。
  */
 import { el, copyText } from '../core/utils.js';
@@ -42,10 +42,9 @@ import { decryptWechatData, encryptWechatData, prettifyWechatPlaintext } from '.
 
 const TOOL_META = {
   codec: { label: '编码 / 解码', hint: '选择方法后粘贴内容，点击执行或 Ctrl+Enter' },
-  hash: { label: '哈希', hint: '单条或批量计算，输入像哈希时会自动识别类型' },
+  hash: { label: '哈希', hint: '计算或反查哈希，输入像哈希时会自动识别类型' },
   crypto: { label: '对称加解密', hint: 'Key、IV 只存在当前页面，不会保存' },
   wechat: { label: '小程序解密', hint: '微信小程序 EncryptedData / SessionKey / iv 本地解密与加密，仅用于授权测试' },
-  lookup: { label: '哈希反查', hint: '输入 MD5 等哈希查询明文，免费平台无需配置' },
   ip: { label: 'IP 查询', hint: '查询公网出口 IP；内网 IP 提供各系统查看命令' },
   cookie: { label: 'Cookie', hint: '读取当前站点 Cookie，并展示最近一次接口请求的 Authorization；仅存本机内存，不上传' }
 };
@@ -136,6 +135,7 @@ function detectCodec(text) {
 export function createToolsPanel({
   root,
   activeTool = 'codec',
+  hashLookup = false,
   lookupProvider = 'gromweb',
   onChange = () => {},
   onOpenSettings = () => {}
@@ -437,11 +437,26 @@ export function createToolsPanel({
   const hashLookupBtn = button('去反查', 'rb-btn rb-btn--sm');
   hashLookupBtn.hidden = true;
 
-  const hashSection = el('section', {
-    className: 'rb-tool-section',
-    attrs: { role: 'tabpanel' },
-    dataset: { toolSection: 'hash' }
-  }, [
+  // 计算与反查是同一类需求的两个方向，合并在哈希页内切换，避免顶部标签过多
+  const HASH_MODES = [
+    { id: 'compute', label: '计算' },
+    { id: 'lookup', label: '反查' }
+  ];
+  let hashMode = hashLookup ? 'lookup' : 'compute';
+  const hashModeButtons = new Map();
+  const hashModeSeg = el('div', { className: 'rb-seg rb-seg--2', attrs: { role: 'group', 'aria-label': '选择哈希计算或反查' } });
+  for (const mode of HASH_MODES) {
+    const btn = el('button', {
+      className: 'rb-seg-btn',
+      attrs: { type: 'button', 'aria-pressed': 'false', 'data-hash-mode': mode.id },
+      text: mode.label
+    });
+    btn.addEventListener('click', () => switchHashMode(mode.id));
+    hashModeButtons.set(mode.id, btn);
+    hashModeSeg.append(btn);
+  }
+
+  const hashComputePanel = el('div', { className: 'rb-hash-compute' }, [
     el('div', { className: 'rb-tool-row' }, [field('算法', hashAlgo), field('输出格式', hashFormat)]),
     el('div', { className: 'rb-tool-inline' }, [
       el('label', { className: 'rb-tool-check' }, [hashBatch, '批量模式']),
@@ -455,6 +470,12 @@ export function createToolsPanel({
     hashOutput,
     hashHint
   ]);
+
+  const hashSection = el('section', {
+    className: 'rb-tool-section',
+    attrs: { role: 'tabpanel' },
+    dataset: { toolSection: 'hash' }
+  }, [field('操作', hashModeSeg), hashComputePanel]);
 
   function syncHashForm() {
     const algo = HASH_ALGOS.find((item) => item.id === hashAlgo.value) || HASH_ALGOS[0];
@@ -490,12 +511,13 @@ export function createToolsPanel({
     hashCopyBtn.disabled = !hasOutput;
     hashUseBtn.disabled = !hasOutput;
   }
-  // 识别到单条哈希时，提供直达反查标签页的入口；反查需要用户在设置中配置平台 Key
+  // 识别到单条哈希时，切换到哈希页内的反查模式；反查需要用户在设置中配置平台 Key
   hashLookupBtn.addEventListener('click', () => {
     const value = hashInput.value.trim().split(/\s+/)[0];
     if (!value) return;
     lookupInput.value = value;
-    setActiveTool('lookup');
+    switchHashMode('lookup');
+    updateLookupIdentify();
     setHint(lookupHint, '已带入哈希，确认平台与 Key 后点击「查询」', 'ok');
     lookupInput.focus();
     lookupInput.setSelectionRange(0, value.length);
@@ -509,7 +531,7 @@ export function createToolsPanel({
     const value = hashInput.value.trim();
     const matches = identifyHash(value);
     if (!matches.length) return;
-    hashIdentify.textContent = `识别：${matches.map((item) => `${item.name}（${item.note}）`).join('；')}。计算会对这段文本重新取哈希，想还原明文请用「去反查」`;
+    hashIdentify.textContent = `识别：${matches.map((item) => `${item.name}（${item.note}）`).join('；')}。计算会对这段文本重新取哈希，想还原明文请切到「反查」`;
     hashIdentify.dataset.state = 'warn';
     if (!/\s/.test(value)) hashLookupBtn.hidden = false;
   }
@@ -1008,7 +1030,8 @@ export function createToolsPanel({
     lookupProvider
   );
   const lookupStatus = el('div', { className: 'rb-tool-hint' });
-  const lookupInput = textarea('一行一个哈希，也支持逗号或分号分隔…', 4);
+  const lookupInput = textarea('一行一个哈希（MD5 / SHA-1 / SHA-256 / SHA-512…），也支持逗号或分号分隔…', 4);
+  const lookupIdentify = el('div', { className: 'rb-tool-hint' });
   const lookupNotice = el('div', {
     className: 'rb-tool-notice',
     text: '哈希会发送到第三方平台，请确认内容不含敏感信息。'
@@ -1020,14 +1043,15 @@ export function createToolsPanel({
   const lookupSettingsBtn = button('去设置');
   const lookupCopyAllBtn = button('复制全部结果');
 
-  const lookupSection = el('section', {
-    className: 'rb-tool-section',
-    attrs: { role: 'tabpanel' },
-    dataset: { toolSection: 'lookup' }
+  // 作为哈希页的反查面板存在，不再占用顶部独立标签
+  const lookupPanel = el('div', {
+    className: 'rb-hash-lookup',
+    dataset: { toolPanel: 'lookup' }
   }, [
     el('div', { className: 'rb-tool-row' }, [field('平台', lookupProviderSelect), lookupSettingsBtn]),
     lookupStatus,
     field('哈希', lookupInput),
+    lookupIdentify,
     lookupNotice,
     el('div', { className: 'rb-tool-actions' }, [lookupRunBtn, lookupClearBtn, lookupCopyAllBtn]),
     lookupHint,
@@ -1041,6 +1065,53 @@ export function createToolsPanel({
   let lookupStatusToken = 0;
   let lookupRunToken = 0;
 
+  // 常见长度的粗识别：32 位无法区分 MD5 / NTLM / MD4，提示时保留这个不确定性
+  const LOOKUP_LENGTH_NAMES = {
+    32: '可能是 MD5 / NTLM / MD4',
+    40: '可能是 SHA-1',
+    56: '可能是 SHA-224',
+    64: '可能是 SHA-256',
+    96: '可能是 SHA-384',
+    128: '可能是 SHA-512'
+  };
+
+  /** 实时识别输入里的哈希长度，并提示当前平台能否查询 */
+  function updateLookupIdentify() {
+    lookupIdentify.textContent = '';
+    delete lookupIdentify.dataset.state;
+    const text = lookupInput.value.trim();
+    if (!text) return;
+
+    const normalized = normalizeLookupHashes(text);
+    if (!normalized.hashes.length) {
+      lookupIdentify.textContent = '没有识别到合法的十六进制哈希（只接受 8-128 位 0-9a-f）';
+      lookupIdentify.dataset.state = 'warn';
+      return;
+    }
+
+    const counts = new Map();
+    for (const hash of normalized.hashes) counts.set(hash.length, (counts.get(hash.length) || 0) + 1);
+    const parts = [...counts.entries()]
+      .sort((a, b) => a[0] - b[0])
+      .map(([length, count]) => `${count} 条 ${length} 位${LOOKUP_LENGTH_NAMES[length] ? `（${LOOKUP_LENGTH_NAMES[length]}）` : ''}`);
+    const invalidNote = normalized.invalid.length ? `，另有 ${normalized.invalid.length} 条不是合法哈希` : '';
+    lookupIdentify.textContent = `识别到 ${normalized.hashes.length} 条：${parts.join('，')}${invalidNote}`;
+    lookupIdentify.dataset.state = 'ok';
+
+    const provider = getLookupProvider(lookupProviderSelect.value);
+    if (typeof provider.supports !== 'function') return;
+    const unsupported = normalized.hashes.filter((hash) => !provider.supports(hash));
+    if (!unsupported.length) return;
+
+    const alternatives = LOOKUP_PROVIDERS
+      .filter((item) => item.id !== provider.id && item.requiresKey !== false)
+      .map((item) => item.name)
+      .join(' / ');
+    lookupIdentify.textContent += `。当前平台 ${provider.name} 无法查询其中 ${unsupported.length} 条${provider.costNote ? `（${provider.costNote}）` : ''}`;
+    if (alternatives) lookupIdentify.textContent += `，可切换到 ${alternatives}（需在设置中填写 Key）`;
+    lookupIdentify.dataset.state = 'warn';
+  }
+
   lookupProviderSelect.addEventListener('change', () => {
     onChange({ lookupProvider: lookupProviderSelect.value });
     // 切换平台后，进行中的查询、上一条提示和结果都属于旧平台，继续保留会造成误导
@@ -1049,11 +1120,15 @@ export function createToolsPanel({
     lookupResults.textContent = '';
     setHint(lookupHint, '');
     lookupClearBtn.disabled = false;
+    updateLookupIdentify();
     updateLookupStatus();
   });
   lookupSettingsBtn.addEventListener('click', () => onOpenSettings('tools'));
+  lookupInput.addEventListener('input', updateLookupIdentify);
   lookupClearBtn.addEventListener('click', () => {
     lookupInput.value = '';
+    lookupIdentify.textContent = '';
+    delete lookupIdentify.dataset.state;
     lookupResultsData = [];
     lookupResults.textContent = '';
     setHint(lookupHint, '');
@@ -1140,16 +1215,34 @@ export function createToolsPanel({
       return;
     }
 
+    // 免费平台有长度限制，超出范围的哈希不发送，直接提示可查询数量与替代平台
+    const supports = typeof provider.supports === 'function' ? (hash) => provider.supports(hash) : () => true;
+    const queryable = normalized.hashes.filter((hash) => supports(hash));
+    const unsupportedCount = normalized.hashes.length - queryable.length;
+    if (!queryable.length) {
+      const alternatives = LOOKUP_PROVIDERS
+        .filter((item) => item.id !== provider.id && item.requiresKey !== false)
+        .map((item) => item.name)
+        .join(' / ');
+      setHint(
+        lookupHint,
+        `当前平台 ${provider.name} 无法查询这些哈希${provider.costNote ? `（${provider.costNote}）` : ''}${alternatives ? `，请切换到 ${alternatives}` : ''}`,
+        'warn'
+      );
+      return;
+    }
+
     // 非法与重复条目会被静默丢弃，必须在结果里说明，否则用户以为每行都查过
     const skipParts = [];
     if (normalized.invalid.length) skipParts.push(`跳过 ${normalized.invalid.length} 条非法输入`);
     if (normalized.duplicates) skipParts.push(`去重 ${normalized.duplicates} 条`);
+    if (unsupportedCount) skipParts.push(`${unsupportedCount} 条超出平台支持范围`);
     const skipNote = skipParts.length ? `；已${skipParts.join('，')}` : '';
 
     const limit = Math.min(LOOKUP_LIMIT, provider.batchLimit || LOOKUP_LIMIT);
-    const hashes = normalized.hashes.slice(0, limit);
-    const overflowNote = normalized.hashes.length > limit
-      ? `；输入 ${normalized.hashes.length} 条，仅查询前 ${limit} 条`
+    const hashes = queryable.slice(0, limit);
+    const overflowNote = queryable.length > limit
+      ? `；可查询 ${queryable.length} 条，仅查询前 ${limit} 条`
       : '';
     if (overflowNote) {
       setHint(lookupHint, `单次最多 ${limit} 条，已截取前 ${limit} 条${skipNote}`, 'warn');
@@ -1356,13 +1449,37 @@ export function createToolsPanel({
   sections.set('hash', hashSection);
   sections.set('crypto', cryptoSection);
   sections.set('wechat', wechatSection);
-  sections.set('lookup', lookupSection);
   sections.set('ip', ipSection);
   sections.set('cookie', cookieView.element);
+  hashSection.append(lookupPanel);
   for (const section of sections.values()) body.append(section);
 
-  function setActiveTool(id) {
-    const tool = TOOL_META[id] ? id : 'codec';
+  function syncHashMode() {
+    hashComputePanel.hidden = hashMode !== 'compute';
+    lookupPanel.hidden = hashMode !== 'lookup';
+    for (const [id, btn] of hashModeButtons) {
+      const active = id === hashMode;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    }
+  }
+
+  function switchHashMode(mode) {
+    const next = mode === 'lookup' ? 'lookup' : 'compute';
+    if (hashMode !== next) hashMode = next;
+    syncHashMode();
+    onChange({ activeTool: 'hash', hashLookup: hashMode === 'lookup' });
+  }
+
+  function setActiveTool(id, options = {}) {
+    // 兼容旧持久化值：以前「哈希反查」是独立标签，现在归入哈希页的反查模式
+    const requested = id === 'lookup' ? 'hash' : id;
+    const tool = TOOL_META[requested] ? requested : 'codec';
+    if (tool === 'hash') {
+      if (id === 'lookup') hashMode = 'lookup';
+      else if (typeof options.hashLookup === 'boolean') hashMode = options.hashLookup ? 'lookup' : 'compute';
+      syncHashMode();
+    }
     for (const [key, btn] of navButtons) {
       const active = key === tool;
       btn.classList.toggle('is-active', active);
@@ -1372,7 +1489,7 @@ export function createToolsPanel({
       section.classList.toggle('is-active', key === tool);
     }
     titleNode.textContent = TOOL_META[tool].label;
-    onChange({ activeTool: tool });
+    onChange(tool === 'hash' ? { activeTool: tool, hashLookup: hashMode === 'lookup' } : { activeTool: tool });
 
     if (tool === 'cookie') void cookieView.activate();
   }
@@ -1385,12 +1502,25 @@ export function createToolsPanel({
       setHint(codecHint, '');
       syncCodecActions();
     } else if (tool === 'hash') {
-      hashInput.value = '';
-      hashKey.value = '';
-      hashOutput.textContent = '';
-      updateHashIdentify();
-      setHint(hashHint, '');
-      syncHashActions();
+      if (hashMode === 'lookup') {
+        // 进行中的反查仍可被清空，用令牌丢弃迟到的旧响应
+        lookupRunToken += 1;
+        lookupInput.value = '';
+        lookupIdentify.textContent = '';
+        delete lookupIdentify.dataset.state;
+        lookupResultsData = [];
+        lookupResults.textContent = '';
+        lookupRunBtn.disabled = !lookupConfigured;
+        lookupClearBtn.disabled = false;
+        setHint(lookupHint, '');
+      } else {
+        hashInput.value = '';
+        hashKey.value = '';
+        hashOutput.textContent = '';
+        updateHashIdentify();
+        setHint(hashHint, '');
+        syncHashActions();
+      }
     } else if (tool === 'crypto') {
       cryptoInput.value = '';
       cryptoKeyText.value = '';
@@ -1410,15 +1540,6 @@ export function createToolsPanel({
       wechatEncryptBtn.disabled = false;
       setHint(wechatHint, '');
       syncWechatActions();
-    } else if (tool === 'lookup') {
-      // 顶部清空按钮在反查进行中仍可点击，让旧查询失效，避免结果回填到已清空的界面
-      lookupRunToken += 1;
-      lookupInput.value = '';
-      lookupResultsData = [];
-      lookupResults.textContent = '';
-      lookupRunBtn.disabled = !lookupConfigured;
-      lookupClearBtn.disabled = false;
-      setHint(lookupHint, '');
     } else if (tool === 'ip') {
       // 清空时让进行中的请求失效，避免结果回填到已清空的界面
       ipLookupToken += 1;
@@ -1438,6 +1559,7 @@ export function createToolsPanel({
   syncHashActions();
   syncCryptoActions();
   syncWechatActions();
+  syncHashMode();
   setActiveTool(activeTool);
   void updateLookupStatus();
 

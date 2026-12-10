@@ -2,7 +2,7 @@
 
 <div align="center">
 
-![Version](https://img.shields.io/badge/version-2.7.2-blue) ![Chrome](https://img.shields.io/badge/Chrome-116%2B-green) ![Edge](https://img.shields.io/badge/Edge-116%2B-green) ![Manifest](https://img.shields.io/badge/Manifest-V3-3fb950) ![License](https://img.shields.io/badge/license-MIT-3fb950) ![Build](https://img.shields.io/badge/build-none-3fb950) ![Backend](https://img.shields.io/badge/backend-none-3fb950) ![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)
+![Version](https://img.shields.io/badge/version-2.8.0-blue) ![Chrome](https://img.shields.io/badge/Chrome-116%2B-green) ![Edge](https://img.shields.io/badge/Edge-116%2B-green) ![Manifest](https://img.shields.io/badge/Manifest-V3-3fb950) ![License](https://img.shields.io/badge/license-MIT-3fb950) ![Build](https://img.shields.io/badge/build-none-3fb950) ![Backend](https://img.shields.io/badge/backend-none-3fb950) ![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)
 
 **面向网络安全工程师的浏览器速取面板** — 测绘语法、安全测试 Payload、聚合查询、AI 助手、中英翻译、加解密工具箱，六者合一，一键复制。
 
@@ -31,6 +31,12 @@
 - 📝 **笔记本**：面板顶部一键打开，随手记录知识点与研究笔记；默认阅读模式防误删，可切换编辑并撤销 / 重做，编辑内容自动草稿、弹窗关闭后也不丢；支持富文本、图片粘贴/上传/拖拽，内容存本机 IndexedDB，可搜索、阅读、删除，支持一键备份与恢复，并导出为 TXT / DOCX / PDF
 
 目前内置 **963 条语法、541 条 Payload、20 条 AI 提示词**，全部可搜索、可筛选、可收藏。
+
+### v2.8.0 调整
+
+- **哈希页合并反查**：把原来独立的「哈希反查」标签并入「哈希」页，用「计算 / 反查」分段切换，顶部工具标签由 7 个减为 6 个；旧版本保存的「哈希反查」标签会自动迁移到哈希页的反查模式，无需重新选择
+- **算法实时识别**：反查输入框会实时统计每条哈希的位数并提示可能的算法（32 位可能是 MD5 / NTLM / MD4，40 位 SHA-1，64 位 SHA-256 等），同时说明 32 位无法仅凭长度区分
+- **平台限制提前拦截**：当前平台不支持的长度会即时警告；查询时直接跳过超出范围的条目并说明跳过数量，全部不支持时不再发出请求，提示切换到 md5decrypt.net 或 hashes.com（需在设置中填写 Key），避免用户以为每条都查过
 
 ### v2.7.2 修复
 
@@ -438,9 +444,9 @@ RuleBox 以源码方式分发，没有应用商店的自动更新，拉到新代
 ### 工具（v2.3）
 
 - **编码 / 解码**：Base64、Base64URL、URL、Hex、HTML 实体、Unicode 转义、JWT、Base32、Base58、ROT13、Caesar、时间戳、任意进制互转、JSON 字符串转义；方向用「编码 / 解码 / 自动识别」分段控件显式选择，可一键交换输入输出
-- **哈希**：MD5、SHA-1 / 256 / 384 / 512 与 HMAC-MD5 / SHA1 / SHA256 / SHA512；支持批量按行计算、仅输出哈希、Base64 输出；输入形似哈希时会识别类型，并可一键带入「哈希反查」
+- **哈希**：MD5、SHA-1 / 256 / 384 / 512 与 HMAC-MD5 / SHA1 / SHA256 / SHA512；支持批量按行计算、仅输出哈希、Base64 输出；输入形似哈希时会识别类型，并可一键切到同页的「反查」模式
 - **对称加密**：AES-CBC / CTR / GCM，密钥可直接输入或由口令经 PBKDF2 派生，支持 OpenSSL `Salted__` 兼容格式；另有 RC4、XOR、ROT13、Caesar
-- **哈希反查**：默认使用 gromweb 免费库，输入 MD5 直接查明文，无需配置；可选接入 md5decrypt.net 与 hashes.com 提升命中率，单批最多 20 条并在前端做冷却限制；Key 只存本机，导出配置时剔除，未启用付费平台时不会向它们发出请求
+- **哈希反查**：哈希页内切到「反查」即可使用；默认 gromweb 免费库只支持 32 位 MD5，输入时会实时标出各哈希的位数与平台限制，超出范围的条目会被跳过并提示，全部不支持时不会联网。可选接入 md5decrypt.net 与 hashes.com 提升命中率，单批最多 20 条并在前端做冷却限制；Key 只存本机，导出配置时剔除，未启用付费平台时不会向它们发出请求
 - **IP 查询**：点「查询公网 IP」同时查询 IPv4 与 IPv6 出口地址，有 IPv6 时显示两条、没有时只显示 IPv4，两条可分别复制；请求只发往 `api.ipify.org`、`api6.ipify.org` 与 `ipwho.is` 三个固定接口，只带 `Accept` 头、显式禁用凭据，不读取也不发送 API Key、Cookie、设置或收藏。内网 IP 因浏览器不提供网卡枚举能力，改为提供 Windows `ipconfig`、macOS `ifconfig`、Linux `ip addr` 的查看说明与复制按钮
 - **Cookie 提取**：顶部 Cookie 按钮读取当前标签页 Cookie，可搜索、隐藏值，复制为请求头 / JSON / 逐行 / curl 命令；同时展示最近一次接口请求的 `Authorization`，复制请求头与 curl 会一并带上。只读取当前标签页、不读 localStorage、不落盘、不外传。Cookie 列表会自动跟随站点刷新令牌更新
 

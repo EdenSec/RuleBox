@@ -83,7 +83,7 @@ const IS_MAC = isMacPlatform();
 // 面板的六个标签页，初始化与切换共用同一份白名单
 const TAB_IDS = ['snippets', 'payloads', 'cyber', 'ai', 'translate', 'tools'];
 // 工具面板的子工具白名单，用于恢复上次选择
-const TOOL_IDS = ['codec', 'hash', 'crypto', 'wechat', 'lookup', 'ip', 'cookie'];
+const TOOL_IDS = ['codec', 'hash', 'crypto', 'wechat', 'ip', 'cookie'];
 const SHORTCUT = {
   search: IS_MAC ? '⌘K' : 'Ctrl+K',
   searchKbd: IS_MAC ? '⌘ K' : 'Ctrl K',
@@ -145,8 +145,10 @@ const state = {
     prewarmFailed: false
   },
   tools: {
-    // 工具面板当前子工具：codec / hash / crypto / wechat / lookup / cookie
+    // 工具面板当前子工具：codec / hash / crypto / wechat / ip / cookie
     activeTool: 'codec',
+    // 哈希页内的模式：计算（false）/ 反查（true）
+    hashLookup: false,
     // 哈希反查平台：gromweb（免费）/ md5decrypt / hashes
     lookupProvider: 'gromweb'
   }
@@ -250,6 +252,7 @@ async function init() {
   toolsPanel = createToolsPanel({
     root: $('#tools-root'),
     activeTool: state.tools.activeTool,
+    hashLookup: state.tools.hashLookup,
     lookupProvider: state.tools.lookupProvider,
     onChange: (patch) => {
       Object.assign(state.tools, patch);
@@ -866,7 +869,11 @@ function uiStateSnapshot() {
     favoritesOnly: state.favoritesOnly,
     limit: state.limit,
     translateEngine: state.translate.engine,
-    tools: { activeTool: state.tools.activeTool, lookupProvider: state.tools.lookupProvider },
+    tools: {
+      activeTool: state.tools.activeTool,
+      hashLookup: state.tools.hashLookup,
+      lookupProvider: state.tools.lookupProvider
+    },
     scroll: { ...tabScroll },
     aiScroll
   };
@@ -902,7 +909,14 @@ function restoreUiState(saved) {
     state.translate.engine = saved.translateEngine;
   }
   if (saved.tools && typeof saved.tools === 'object') {
-    if (TOOL_IDS.includes(saved.tools.activeTool)) state.tools.activeTool = saved.tools.activeTool;
+    // 旧版本把哈希反查作为独立标签保存，这里迁移到哈希页的反查模式
+    if (saved.tools.activeTool === 'lookup') {
+      state.tools.activeTool = 'hash';
+      state.tools.hashLookup = true;
+    } else if (TOOL_IDS.includes(saved.tools.activeTool)) {
+      state.tools.activeTool = saved.tools.activeTool;
+      if (saved.tools.activeTool === 'hash') state.tools.hashLookup = saved.tools.hashLookup === true;
+    }
     if (LOOKUP_PROVIDERS.some((provider) => provider.id === saved.tools.lookupProvider)) {
       state.tools.lookupProvider = saved.tools.lookupProvider;
     }
