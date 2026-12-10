@@ -236,11 +236,14 @@ export function mergeSettings(input) {
   if (typeof merged.ai.systemPromptAppend !== 'string') merged.ai.systemPromptAppend = '';
   if (typeof merged.ai.includeLibraryExamples !== 'boolean') merged.ai.includeLibraryExamples = true;
 
-  // profiles 需保证是数组且至少一条
-  if (!Array.isArray(merged.ai.profiles) || merged.ai.profiles.length === 0) {
+  // profiles 需保证是数组且至少一条；导入的配置里可能混入 null / 非对象元素，先剔除再归一化
+  const rawProfiles = Array.isArray(merged.ai.profiles)
+    ? merged.ai.profiles.filter((profile) => profile && typeof profile === 'object')
+    : [];
+  if (rawProfiles.length === 0) {
     merged.ai.profiles = structuredClone(DEFAULT_SETTINGS.ai.profiles);
   } else {
-    merged.ai.profiles = merged.ai.profiles.map((profile, index) => {
+    merged.ai.profiles = rawProfiles.map((profile, index) => {
       const providerId = profile.providerId || 'custom';
       const legacyModel = LEGACY_MODEL_ALIAS[providerId]?.[profile.model];
       return {

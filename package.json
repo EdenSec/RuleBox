@@ -1,0 +1,9 @@
+{
+  "name": "rulebox",
+  "private": true,
+  "type": "module",
+  "description": "RuleBox 浏览器扩展：本地离线单元测试入口（无构建、无依赖）",
+  "scripts": {
+    "test": "node --test \"tests/*.test.mjs\""
+  }
+}

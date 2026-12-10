@@ -319,13 +319,32 @@ export async function setHidden(list) {
 }
 
 /** AI 历史 */
+const AI_HISTORY_MAX_ITEMS = 200;
+const AI_HISTORY_MAX_BYTES = 1024 * 1024;
+
+/**
+ * 历史只保留最近若干条：条数与序列化体积双上限，从最早的消息开始丢弃。
+ * 单条就超过体积上限时保留该条本身，否则会连刚发送的内容一起被裁掉。
+ */
+function trimAiHistory(list) {
+  const items = list.slice(-AI_HISTORY_MAX_ITEMS);
+  let size = 0;
+  const kept = [];
+  for (let i = items.length - 1; i >= 0; i -= 1) {
+    size += JSON.stringify(items[i] ?? '').length;
+    if (size > AI_HISTORY_MAX_BYTES && kept.length) break;
+    kept.push(items[i]);
+  }
+  return kept.reverse();
+}
+
 export async function getAiHistory() {
   const data = await getItems(STORAGE_KEYS.aiHistory);
   return Array.isArray(data[STORAGE_KEYS.aiHistory]) ? data[STORAGE_KEYS.aiHistory] : [];
 }
 
 export async function setAiHistory(list) {
-  const value = Array.isArray(list) ? list : [];
+  const value = trimAiHistory(Array.isArray(list) ? list : []);
   await setItems({ [STORAGE_KEYS.aiHistory]: value });
   return value;
 }
