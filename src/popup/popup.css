@@ -2295,6 +2295,16 @@ body.is-fluid {
   word-break: break-word;
 }
 
+.rb-cookie-auth-note {
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--rb-fg-subtle);
+}
+
+.rb-cookie-auth-note[hidden] {
+  display: none;
+}
+
 .rb-cookie-flag {
   padding: 1px 5px;
   border: 1px solid var(--rb-border);

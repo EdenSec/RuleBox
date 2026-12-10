@@ -47,7 +47,7 @@ const TOOL_META = {
   wechat: { label: '小程序解密', hint: '微信小程序 EncryptedData / SessionKey / iv 本地解密与加密，仅用于授权测试' },
   lookup: { label: '哈希反查', hint: '输入 MD5 等哈希查询明文，免费平台无需配置' },
   ip: { label: 'IP 查询', hint: '查询公网出口 IP；内网 IP 提供各系统查看命令' },
-  cookie: { label: 'Cookie', hint: '只读取当前标签页站点，不写入、不联网' }
+  cookie: { label: 'Cookie', hint: '读取当前站点 Cookie，并展示最近一次接口请求的 Authorization；仅存本机内存，不上传' }
 };
 
 const LOOKUP_LIMIT = 20;

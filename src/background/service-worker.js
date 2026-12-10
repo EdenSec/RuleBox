@@ -563,6 +563,107 @@ async function handleHashLookup(message, sender) {
   }
 }
 
+/* ------------------------------------------------------------------ */
+/* 请求头捕获（仅 Authorization）                                       */
+/* ------------------------------------------------------------------ */
+
+const AUTH_CAPTURE_TTL_MS = 10 * 60 * 1000;
+const AUTH_VALUE_MAX = 8192;
+const AUTH_STORAGE_PREFIX = 'rb:auth:';
+
+function authStorageKey(tabId) {
+  return `${AUTH_STORAGE_PREFIX}${tabId}`;
+}
+
+function isHttpUrl(url) {
+  return /^https?:\/\//i.test(String(url || ''));
+}
+
+/**
+ * 只记录带 Authorization 的 XHR / fetch 请求，按标签页覆盖保存最近一条。
+ * 数据放在 storage.session（浏览器会话内存），不落盘、不联网、不上传；
+ * 页面顶层导航或标签页关闭时删除，读取时再校验有效期与域名。
+ */
+if (chrome.webRequest?.onBeforeSendHeaders) {
+  chrome.webRequest.onBeforeSendHeaders.addListener(
+    (details) => {
+      try {
+        if (!details || details.tabId < 0) return;
+        if (details.type !== 'xmlhttprequest') return;
+        if (!isHttpUrl(details.url)) return;
+        const headers = Array.isArray(details.requestHeaders) ? details.requestHeaders : [];
+        const auth = headers.find((header) => String(header?.name || '').toLowerCase() === 'authorization');
+        const value = String(auth?.value || '').trim();
+        if (!value || value.length > AUTH_VALUE_MAX) return;
+        const record = {
+          authorization: value,
+          url: details.url,
+          host: new URL(details.url).host,
+          at: Date.now()
+        };
+        // 单条请求写入失败不影响页面本身
+        void chrome.storage.session.set({ [authStorageKey(details.tabId)]: record }).catch(() => {});
+      } catch {
+        /* 单条请求解析失败直接跳过 */
+      }
+    },
+    { urls: ['http://*/*', 'https://*/*'], types: ['xmlhttprequest'] },
+    ['requestHeaders', 'extraHeaders']
+  );
+}
+
+if (chrome.tabs?.onUpdated) {
+  chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+    // 顶层导航后旧令牌已失效，立即清理，避免面板展示上一个页面的 Authorization
+    if (changeInfo?.status === 'loading') {
+      void chrome.storage.session.remove(authStorageKey(tabId)).catch(() => {});
+    }
+  });
+}
+
+if (chrome.tabs?.onRemoved) {
+  chrome.tabs.onRemoved.addListener((tabId) => {
+    void chrome.storage.session.remove(authStorageKey(tabId)).catch(() => {});
+  });
+}
+
+/** 读取指定标签页最近捕获的 Authorization，供 Cookie 工具展示与复制 */
+async function handleRequestHeaders(message, sender) {
+  try {
+    if (!sender || sender.id !== chrome.runtime.id) {
+      return { ok: false, error: '请求来源校验失败' };
+    }
+    const tabId = Number(message?.tabId);
+    if (!Number.isInteger(tabId) || tabId < 0) return { ok: false, error: '无效的标签页' };
+
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    if (!tab?.url || !isHttpUrl(tab.url)) {
+      return { ok: false, error: '当前页面不支持读取请求头' };
+    }
+
+    const key = authStorageKey(tabId);
+    const record = (await chrome.storage.session.get(key))[key];
+    if (!record) return { ok: true, found: false };
+
+    if (Date.now() - Number(record.at || 0) > AUTH_CAPTURE_TTL_MS) {
+      await chrome.storage.session.remove(key);
+      return { ok: true, found: false, expired: true };
+    }
+    // 只返回与当前页面同域的记录，避免把其他站点的令牌带到这个页面
+    if (record.host !== new URL(tab.url).host) return { ok: true, found: false };
+
+    return {
+      ok: true,
+      found: true,
+      authorization: String(record.authorization || ''),
+      url: String(record.url || ''),
+      capturedAt: Number(record.at || 0)
+    };
+  } catch {
+    return { ok: false, error: '读取请求头失败' };
+  }
+}
+
 // 设置页修改开关后发来 rb:sync，同步菜单与侧边栏；面板发起测绘查询时走 rb:cyber-search
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type === 'rb:sync') {
@@ -596,6 +697,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
   if (message?.type === 'rb:hash-lookup') {
     void handleHashLookup(message, sender).then(sendResponse);
+    return true;
+  }
+  if (message?.type === 'rb:request-headers') {
+    void handleRequestHeaders(message, sender).then(sendResponse);
     return true;
   }
 });

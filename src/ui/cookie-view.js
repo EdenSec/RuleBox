@@ -1,6 +1,8 @@
 /**
- * Cookie 工具：只读取当前标签页站点的 Cookie。
- * 不读写 localStorage / sessionStorage，不落盘，不联网。
+ * Cookie 工具：读取当前标签页站点的 Cookie，
+ * 并展示后台捕获到的最近一次接口请求 Authorization 请求头。
+ * 不读写 localStorage / sessionStorage，不落盘，不联网；
+ * Authorization 只存浏览器会话内存，切页或超时后自动清除。
  */
 import { el, copyText } from '../core/utils.js';
 import {
@@ -36,6 +38,9 @@ export function createCookieView({ mount }) {
   let loading = false;
   let lastStatus = '';
   let lastSignature = '';
+  let authorization = '';
+  let authUrl = '';
+  let authCapturedAt = 0;
 
   // 侧边栏常驻时 Cookie 会被站点在后台刷新（如登录态轮换），定时对比一次，
   // 有变化才重绘，避免用户看到过期令牌；popup 单次打开也有兜底。
@@ -51,12 +56,15 @@ export function createCookieView({ mount }) {
   });
   const hideCheck = el('input', { attrs: { type: 'checkbox' } });
   const headerPreview = el('pre', { className: 'rb-cookie-header-value' });
+  const authNote = el('div', { className: 'rb-cookie-auth-note' });
+  authNote.hidden = true;
   const headerPreviewBox = el('div', { className: 'rb-cookie-header-preview' }, [
     el('div', {
       className: 'rb-cookie-header-label',
-      text: '请求头预览（与 DevTools → Network → Cookie 行一致）'
+      text: '请求头预览（与 DevTools → Network 的 Cookie / Authorization 行一致）'
     }),
-    headerPreview
+    headerPreview,
+    authNote
   ]);
   headerPreviewBox.hidden = true;
 
@@ -103,20 +111,26 @@ export function createCookieView({ mount }) {
     void readCookies();
   });
   copyHeaderBtn.addEventListener('click', () => {
-    if (!cookies.length) return;
-    const line = buildHeaderLine();
-    void copyAndReport(
-      hideValues ? line : formatCookieHeader(cookies),
-      hideValues ? '已复制 Cookie 请求头（值已隐藏）' : '已复制 Cookie 请求头'
-    );
+    if (!cookies.length && !authorization) return;
+    const hasAuth = Boolean(authorization);
+    const hasCookies = cookies.length > 0;
+    const label = hasAuth && hasCookies
+      ? '已复制 Authorization 与 Cookie 请求头'
+      : `已复制 ${hasAuth ? 'Authorization' : 'Cookie'} 请求头`;
+    void copyAndReport(buildHeaderPreview(), hideValues ? `${label}（值已隐藏）` : label);
   });
   copyJsonBtn.addEventListener('click', () => copyWith(formatCookieJson, '已复制 Cookie JSON'));
   copyLinesBtn.addEventListener('click', () => copyWith(formatCookieLines, '已复制逐行 Cookie'));
   copyCurlBtn.addEventListener('click', () => {
-    if (!cookies.length) return;
+    if (!cookies.length && !authorization) return;
     const list = exportCookies();
+    const extraHeaders = authorization
+      ? [{ name: 'Authorization', value: hideValues ? maskCookieValue() : authorization }]
+      : [];
+    // 有捕获到的接口地址时优先用它，方便直接重放接口请求；否则退回当前页面地址
+    const targetUrl = authUrl || pageUrl;
     void copyAndReport(
-      formatCookieCurl(list, pageUrl),
+      formatCookieCurl(list, targetUrl, extraHeaders),
       hideValues ? '已复制 curl 命令（值已隐藏）' : '已复制 curl 命令'
     );
   });
@@ -157,9 +171,12 @@ export function createCookieView({ mount }) {
   /** 无数据时置灰复制按钮，避免点击后毫无反应 */
   function updateCopyState() {
     const hasCookies = cookies.length > 0;
-    for (const btn of [copyHeaderBtn, copyJsonBtn, copyLinesBtn, copyCurlBtn]) {
-      btn.disabled = !hasCookies;
-    }
+    const hasAuth = Boolean(authorization);
+    // 请求头与 curl 只要有一种数据即可复制；JSON / 逐行只针对 Cookie
+    copyHeaderBtn.disabled = !hasCookies && !hasAuth;
+    copyCurlBtn.disabled = !hasCookies && !hasAuth;
+    copyJsonBtn.disabled = !hasCookies;
+    copyLinesBtn.disabled = !hasCookies;
   }
 
   function renderList() {
@@ -169,13 +186,16 @@ export function createCookieView({ mount }) {
 
     updateCopyState();
 
-    // 请求头预览始终展示当前站点全部 Cookie，与浏览器实际发送的 Cookie 行一致；
-    // 勾选“隐藏值”时用固定掩码，避免录屏或截图泄露登录态。
-    headerPreviewBox.hidden = !hasCookies;
-    headerPreview.textContent = hasCookies ? buildHeaderLine() : '';
+    // 请求头预览展示当前站点全部 Cookie 与最近一次接口的 Authorization，
+    // 与浏览器实际发送的请求头一致；勾选“隐藏值”时统一用固定掩码。
+    renderHeaderPreview();
 
     if (!hasCookies) {
-      if (!loading) setHint(lastStatus || '当前站点没有可读取的 Cookie', lastStatus ? 'error' : '');
+      if (authorization) {
+        setHint('当前站点没有可读取的 Cookie，已捕获 Authorization 请求头', '');
+      } else if (!loading) {
+        setHint(lastStatus || '当前站点没有可读取的 Cookie', lastStatus ? 'error' : '');
+      }
       return;
     }
     if (!items.length) {
@@ -202,6 +222,39 @@ export function createCookieView({ mount }) {
     return `Cookie: ${formatCookieHeader(list)}`;
   }
 
+  /** Authorization 行：隐藏值时同样使用固定掩码 */
+  function authHeaderLine() {
+    if (!authorization) return '';
+    return `Authorization: ${hideValues ? maskCookieValue() : authorization}`;
+  }
+
+  /** 组合请求头预览：Authorization 在前，Cookie 在后，空行自动省略 */
+  function buildHeaderPreview() {
+    const lines = [];
+    const auth = authHeaderLine();
+    if (auth) lines.push(auth);
+    if (cookies.length) lines.push(buildHeaderLine());
+    return lines.join('\n');
+  }
+
+  function renderHeaderPreview() {
+    const hasAuth = Boolean(authorization);
+    const hasCookies = cookies.length > 0;
+    headerPreviewBox.hidden = !hasAuth && !hasCookies;
+    headerPreview.textContent = headerPreviewBox.hidden ? '' : buildHeaderPreview();
+    authNote.hidden = headerPreviewBox.hidden;
+    if (headerPreviewBox.hidden) return;
+
+    if (hasAuth) {
+      const time = authCapturedAt ? new Date(authCapturedAt).toLocaleTimeString() : '';
+      authNote.textContent = time
+        ? `Authorization 取自最近一次接口请求（${time}），仅存本机内存，切页或 10 分钟后自动清除。`
+        : 'Authorization 仅存本机内存，切页或 10 分钟后自动清除。';
+      return;
+    }
+    authNote.textContent = '未捕获到 Authorization：在该站点触发一次接口请求（如刷新数据）后会自动出现；仅存本机内存，切页或 10 分钟后清除。';
+  }
+
   function renderCookie(cookie) {
     const flags = cookieFlags(cookie);
     const valueText = hideValues ? maskCookieValue() : (cookie.value || '(空)');
@@ -223,6 +276,34 @@ export function createCookieView({ mount }) {
         el('span', { className: 'rb-cookie-sub', text: `过期：${expire}` })
       ])
     ]);
+  }
+
+  /**
+   * 读取后台捕获的 Authorization 请求头。
+   * 后台只返回当前标签页同域、未过期的记录，取不到时清空即可。
+   */
+  async function readAuthorization(tabId) {
+    if (!Number.isInteger(tabId) || tabId < 0 || !chrome.runtime?.sendMessage) {
+      setAuthorization('', '', 0);
+      return;
+    }
+    try {
+      const response = await chrome.runtime.sendMessage({ type: 'rb:request-headers', tabId });
+      if (response?.ok && response.found) {
+        setAuthorization(response.authorization, response.url, response.capturedAt);
+      } else {
+        setAuthorization('', '', 0);
+      }
+    } catch {
+      // 后台未唤醒、消息通道关闭等异常都不影响 Cookie 读取，直接视为未捕获
+      setAuthorization('', '', 0);
+    }
+  }
+
+  function setAuthorization(value, url, capturedAt) {
+    authorization = String(value || '');
+    authUrl = String(url || '');
+    authCapturedAt = Number(capturedAt) || 0;
   }
 
   async function readCookies({ keepFilters = true } = {}) {
@@ -258,8 +339,9 @@ export function createCookieView({ mount }) {
       const list = await chrome.cookies.getAll({ url: pageUrl });
       cookies = sortCookies(list || []);
       lastSignature = signatureOf(cookies);
+      await readAuthorization(tab?.id);
       renderList();
-      if (!cookies.length) setHint('当前站点没有可读取的 Cookie', '');
+      if (!cookies.length && !authorization) setHint('当前站点没有可读取的 Cookie', '');
     } catch (error) {
       const message = String(error?.message || '');
       if (/permission|host/i.test(message)) {
@@ -312,9 +394,15 @@ export function createCookieView({ mount }) {
         return;
       }
 
+      // Authorization 由后台按标签页缓存，变化不一定同步反映在 Cookie 上，需单独拉取
+      await readAuthorization(tab?.id);
       const list = sortCookies((await chrome.cookies.getAll({ url })) || []);
       const signature = signatureOf(list);
-      if (signature === lastSignature) return;
+      if (signature === lastSignature) {
+        updateCopyState();
+        renderHeaderPreview();
+        return;
+      }
 
       lastSignature = signature;
       cookies = list;
@@ -333,6 +421,9 @@ export function createCookieView({ mount }) {
    */
   function resetData(keepFilters = true) {
     cookies = [];
+    authorization = '';
+    authUrl = '';
+    authCapturedAt = 0;
     lastStatus = '';
     lastSignature = '';
     if (!keepFilters) {
@@ -344,6 +435,8 @@ export function createCookieView({ mount }) {
     listNode.textContent = '';
     headerPreviewBox.hidden = true;
     headerPreview.textContent = '';
+    authNote.hidden = true;
+    authNote.textContent = '';
     titleNode.textContent = '';
     originNode.textContent = '未读取当前站点';
     updateCopyState();

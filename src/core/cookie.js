@@ -62,10 +62,18 @@ export function escapeShellSingleQuote(text) {
   return String(text ?? '').replace(/'/g, `'\\''`);
 }
 
-/** curl 命令格式 */
-export function formatCookieCurl(cookies, url) {
+/** curl 命令格式；extraHeaders 为 [{ name, value }]，用于追加 Authorization 等请求头 */
+export function formatCookieCurl(cookies, url, extraHeaders = []) {
+  const parts = [`curl '${escapeShellSingleQuote(url)}'`];
   const header = formatCookieHeader(cookies);
-  return `curl '${escapeShellSingleQuote(url)}' -H 'Cookie: ${escapeShellSingleQuote(header)}'`;
+  if (header) parts.push(`-H 'Cookie: ${escapeShellSingleQuote(header)}'`);
+  for (const item of extraHeaders) {
+    const name = String(item?.name || '').trim();
+    const value = String(item?.value ?? '');
+    if (!name || !value) continue;
+    parts.push(`-H '${escapeShellSingleQuote(name)}: ${escapeShellSingleQuote(value)}'`);
+  }
+  return parts.join(' ');
 }
 
 /** 展示用标志位 */
