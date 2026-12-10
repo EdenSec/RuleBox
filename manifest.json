@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "RuleBox · 安全语法与 Payload 速取",
   "short_name": "RuleBox",
-  "version": "2.7.1",
+  "version": "2.7.2",
   "description": "网络安全语法与 Payload 速取面板：FOFA / 鹰图 / Quake 等测绘语法与 API 聚合查询、Wireshark 显示过滤、SQLi / XSS 等 Payload 一键复制，内置编码 / 哈希 / 加解密工具箱、微信小程序三要素解密、公网 IP 查询与当前站点 Cookie / Authorization 请求头提取，支持 AI 生成定制语句与中英互译。",
   "minimum_chrome_version": "116",
   "action": {
