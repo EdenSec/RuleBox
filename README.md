@@ -2,7 +2,7 @@
 
 <div align="center">
 
-![Version](https://img.shields.io/badge/version-2.7.0-blue) ![Chrome](https://img.shields.io/badge/Chrome-116%2B-green) ![Edge](https://img.shields.io/badge/Edge-116%2B-green) ![Manifest](https://img.shields.io/badge/Manifest-V3-3fb950) ![License](https://img.shields.io/badge/license-MIT-3fb950) ![Build](https://img.shields.io/badge/build-none-3fb950) ![Backend](https://img.shields.io/badge/backend-none-3fb950) ![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)
+![Version](https://img.shields.io/badge/version-2.7.1-blue) ![Chrome](https://img.shields.io/badge/Chrome-116%2B-green) ![Edge](https://img.shields.io/badge/Edge-116%2B-green) ![Manifest](https://img.shields.io/badge/Manifest-V3-3fb950) ![License](https://img.shields.io/badge/license-MIT-3fb950) ![Build](https://img.shields.io/badge/build-none-3fb950) ![Backend](https://img.shields.io/badge/backend-none-3fb950) ![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)
 
 **面向网络安全工程师的浏览器速取面板** — 测绘语法、安全测试 Payload、聚合查询、AI 助手、中英翻译、加解密工具箱，六者合一，一键复制。
 
@@ -31,6 +31,12 @@
 - 📝 **笔记本**：面板顶部一键打开，随手记录知识点与研究笔记；默认阅读模式防误删，可切换编辑并撤销 / 重做，编辑内容自动草稿、弹窗关闭后也不丢；支持富文本、图片粘贴/上传/拖拽，内容存本机 IndexedDB，可搜索、阅读、删除，支持一键备份与恢复，并导出为 TXT / DOCX / PDF
 
 目前内置 **963 条语法、541 条 Payload、20 条 AI 提示词**，全部可搜索、可筛选、可收藏。
+
+### v2.7.1 修复
+
+- **设置保存不再丢 Key**：设置页、面板、后台都会「读取-修改-写回」同一份设置，并发写入时会互相覆盖，导致刚填好的 API Key 被旧数据抹掉；现在所有设置写入统一走跨页面写锁串行执行，后台初始化也改为锁内读改写
+- **AI Key 立即落盘**：AI 档案的 API Key 除输入防抖保存外，失焦与粘贴后会立即保存，填完就关页或切窗口也不会漏存
+- **保存失败可见**：自动保存失败时会明确提示，不再静默；扩展刚更新或重新加载导致本页失效时，会常驻提示刷新页面后重新填写
 
 ### v2.7.0 新增
 

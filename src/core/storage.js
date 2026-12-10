@@ -64,8 +64,24 @@ export async function getSettings() {
   return mergeSettings(data[STORAGE_KEYS.settings]);
 }
 
-/** 保存设置（自动补全默认字段） */
-export async function saveSettings(settings) {
+/**
+ * 设置写入锁。
+ * chrome.storage 没有事务，设置页、面板、后台各自“读取-修改-写回”时，
+ * 两个上下文会互相覆盖：后写入的一方带着旧数据，会把刚填好的 API Key 抹掉。
+ * 这里用同一把 Web Locks 锁把跨页面的写入串行化；环境不支持时退化为单页队列。
+ */
+const SETTINGS_LOCK_NAME = 'rb.settings.write';
+
+function withSettingsLock(task) {
+  const locks = typeof navigator !== 'undefined' ? navigator.locks : null;
+  if (locks && typeof locks.request === 'function') {
+    return locks.request(SETTINGS_LOCK_NAME, task);
+  }
+  return task();
+}
+
+/** 真正落盘：合并默认值后整体写入 */
+async function writeSettingsObject(settings) {
   // 拒绝非对象写入：避免上游误传 undefined / 字符串时被 mergeSettings 当成
   // “全新配置”整体重置，把本机保存的 API Key 等设置清空
   if (!settings || typeof settings !== 'object') throw new Error('设置数据无效');
@@ -74,26 +90,31 @@ export async function saveSettings(settings) {
   return merged;
 }
 
+/** 保存设置（自动补全默认字段） */
+export function saveSettings(settings) {
+  return withSettingsLock(() => writeSettingsObject(settings));
+}
+
 /**
  * 局部更新设置。
- * 用串行队列避免“读取-修改-写回”竞态：连续快速切换多个开关时，
+ * 本页内用串行队列消除并发，跨页面靠 settings 写锁：连续快速切换多个开关时，
  * 若并发执行会互相覆盖，导致部分修改丢失。
  */
 let settingsWriteQueue = Promise.resolve();
 
 export function patchSettings(updater) {
-  const run = async () => {
+  const run = () => withSettingsLock(async () => {
     const current = await getSettings();
-    if (typeof updater !== 'function') return saveSettings({ ...current, ...updater });
+    if (typeof updater !== 'function') return writeSettingsObject({ ...current, ...updater });
 
     // updater 支持两种写法：直接改 draft 后不返回，或返回一份新对象。
-    // 只认返回值时，一旦忘记 return 就会把 undefined 交给 saveSettings，
+    // 只认返回值时，一旦忘记 return 就会把 undefined 交给写入逻辑，
     // mergeSettings 会当成“没有配置”整体回退默认值，把本地 API Key 全部清空，
     // 因此必须回退到被修改过的 draft。
     const draft = structuredClone(current);
     const result = updater(draft);
-    return saveSettings(result && typeof result === 'object' ? result : draft);
-  };
+    return writeSettingsObject(result && typeof result === 'object' ? result : draft);
+  });
   const result = settingsWriteQueue.then(run, run);
   // 队列不因单次失败而中断
   settingsWriteQueue = result.then(
@@ -408,7 +429,7 @@ export async function applyConfig(payload) {
     ])
   );
 
-  await setItems({
+  await withSettingsLock(() => setItems({
     [STORAGE_KEYS.settings]: settings,
     [STORAGE_KEYS.favorites]: Array.isArray(payload.favorites) ? payload.favorites : [],
     [STORAGE_KEYS.variables]: payload.variables && typeof payload.variables === 'object' ? payload.variables : {},
@@ -416,7 +437,7 @@ export async function applyConfig(payload) {
       platforms: Array.isArray(payload.custom?.platforms) ? payload.custom.platforms : [],
       items: Array.isArray(payload.custom?.items) ? payload.custom.items : []
     }
-  });
+  }));
 
   return settings;
 }

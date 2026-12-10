@@ -73,20 +73,34 @@ function numberOr(raw, fallback) {
   return Number.isFinite(num) ? num : fallback;
 }
 
-/** 顶部保存状态提示 */
-function setStatus(text, type = '') {
+/** 顶部保存状态提示；sticky 为 true 时错误常驻，不自动消失 */
+function setStatus(text, type = '', { sticky = false } = {}) {
   const node = $('#save-status');
   if (!node) return;
   if (statusTimer) clearTimeout(statusTimer);
+  statusTimer = null;
   node.textContent = text;
   node.classList.toggle('is-saved', type === 'saved');
   node.classList.toggle('is-error', type === 'error');
-  if (type) {
+  if (type && !sticky) {
     statusTimer = setTimeout(() => {
       statusTimer = null;
       node.textContent = '修改会自动保存';
       node.classList.remove('is-saved', 'is-error');
     }, 1800);
+  }
+}
+
+/**
+ * 扩展被更新 / 重新加载后，旧页面里的 chrome API 会失效（chrome.runtime.id 变空），
+ * 此时任何写入都会抛错。需要单独提示用户刷新页面，而不是笼统的“保存失败”。
+ */
+function isExtensionContextAlive() {
+  if (!hasChrome) return true;
+  try {
+    return Boolean(chrome.runtime && chrome.runtime.id);
+  } catch {
+    return false;
   }
 }
 
@@ -102,7 +116,15 @@ async function updateSettings(mutator, { silent = false } = {}) {
     return saved;
   } catch (err) {
     console.error('[RuleBox] 保存设置失败', err);
-    if (!silent) setStatus('保存失败，请重试', 'error');
+    // 自动保存（silent）失败同样必须让用户看见，否则会以为已经存好
+    const offline = !isExtensionContextAlive();
+    setStatus(
+      offline
+        ? '扩展已更新或重新加载，本页已失效：请刷新页面（F5）后重新填写'
+        : '保存失败，请重试',
+      'error',
+      { sticky: offline }
+    );
     return null;
   }
 }
@@ -367,6 +389,11 @@ function scheduleProfileSave() {
 }
 
 async function saveProfileNow() {
+  // 立即保存时取消待执行的防抖任务，避免稍后重复写一次
+  if (profileTimer) {
+    clearTimeout(profileTimer);
+    profileTimer = null;
+  }
   const profile = collectProfileForm(currentProfile());
   const error = validateProfile(profile, { requireKey: false });
   if (error) {
@@ -1786,6 +1813,14 @@ function bindAi() {
     $(selector).addEventListener('input', scheduleProfileSave);
   }
   $('#opt-ai-thinking').addEventListener('change', scheduleProfileSave);
+
+  // API Key 只靠 700ms 防抖保存时，用户填完立刻关页 / 切窗口容易丢：
+  // 失焦（change）与粘贴后立即落盘，两条路径都走同一套校验与写入
+  const aiKeyInput = $('#opt-ai-key');
+  aiKeyInput.addEventListener('change', () => { void saveProfileNow(); });
+  aiKeyInput.addEventListener('paste', () => {
+    setTimeout(() => { void saveProfileNow(); }, 0);
+  });
 
   $('#btn-ai-key-toggle').addEventListener('click', () => {
     changeKeyVisibility($('#opt-ai-key').type !== 'text');

@@ -12,7 +12,7 @@
  */
 
 import { STORAGE_KEYS } from '../core/defaults.js';
-import { getSettings, saveSettings, getItems, setItems } from '../core/storage.js';
+import { getSettings, patchSettings, getItems, setItems } from '../core/storage.js';
 import {
   UPDATE_ALARM_NAME,
   UPDATE_CHECK_INTERVAL_MINUTES,
@@ -229,7 +229,8 @@ async function openPanel(tabId) {
 // 安装 / 更新：把深合并后的设置落盘，保证旧版本配置补全新字段
 chrome.runtime.onInstalled.addListener(async () => {
   try {
-    await saveSettings(await getSettings());
+    // 在写锁内读取并写回，避免覆盖用户刚填好的 API Key
+    await patchSettings(() => {});
   } catch (error) {
     console.error('[RuleBox] 初始化设置失败', error);
   }
