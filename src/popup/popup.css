@@ -2295,13 +2295,15 @@ body.is-fluid {
   word-break: break-word;
 }
 
-.rb-cookie-auth-note {
+.rb-cookie-auth-note,
+.rb-cookie-format-note {
   font-size: 10.5px;
   line-height: 1.4;
   color: var(--rb-fg-subtle);
 }
 
-.rb-cookie-auth-note[hidden] {
+.rb-cookie-auth-note[hidden],
+.rb-cookie-format-note[hidden] {
   display: none;
 }
 

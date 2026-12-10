@@ -61,22 +61,28 @@ export function createCookieView({ mount }) {
   const headerPreviewBox = el('div', { className: 'rb-cookie-header-preview' }, [
     el('div', {
       className: 'rb-cookie-header-label',
-      text: '请求头预览（与 DevTools → Network 的 Cookie / Authorization 行一致）'
+      text: '请求头预览（和浏览器实际发送的一致）'
     }),
     headerPreview,
     authNote
   ]);
   headerPreviewBox.hidden = true;
 
-  const copyHeaderBtn = actionButton('复制请求头');
-  const copyJsonBtn = actionButton('复制 JSON');
-  const copyLinesBtn = actionButton('复制逐行');
-  const copyCurlBtn = actionButton('复制 curl');
-  const refreshBtn = actionButton('刷新');
+  const copyHeaderBtn = actionButton('复制为请求头', '复制 Cookie 与 Authorization 两行，可直接粘贴到接口调试工具');
+  const copyJsonBtn = actionButton('复制为 JSON', '复制完整 Cookie 字段（名称、值、域名、过期时间等），适合导入脚本');
+  const copyLinesBtn = actionButton('复制为逐行', '每行一个 name=value，适合导入文本或表格');
+  const copyCurlBtn = actionButton('复制为 curl', '生成终端可执行的 curl 命令，直接重放请求');
+  const refreshBtn = actionButton('刷新', '重新读取当前标签页的 Cookie 与 Authorization');
 
-  function actionButton(text) {
-    return el('button', { className: 'rb-btn rb-btn--sm', attrs: { type: 'button' }, text });
+  function actionButton(text, title) {
+    return el('button', { className: 'rb-btn rb-btn--sm', attrs: { type: 'button', title }, text });
   }
+
+  // 给不熟悉抓包工具的用户一句人话说明，避免只看到 JSON / curl 这类术语
+  const formatNote = el('div', {
+    className: 'rb-cookie-format-note',
+    text: '请求头可直接粘贴到接口调试工具；curl 可在终端重放请求；JSON 和逐行用于导入其他工具。勾选隐藏值后，截图分享不会泄露登录态。'
+  });
 
   const wrap = el('div', { className: 'rb-tool-section', dataset: { toolSection: 'cookie' } }, [
     el('div', { className: 'rb-cookie-meta' }, [originNode, titleNode]),
@@ -90,8 +96,12 @@ export function createCookieView({ mount }) {
       copyLinesBtn,
       copyCurlBtn,
       el('span', { className: 'rb-spacer' }),
-      el('label', { className: 'rb-tool-check' }, [hideCheck, '隐藏值'])
+      el('label', {
+        className: 'rb-tool-check',
+        attrs: { title: '把 Cookie 与 Authorization 的值换成圆点，方便截图或演示' }
+      }, [hideCheck, '隐藏值'])
     ]),
+    formatNote,
     hintNode,
     headerPreviewBox,
     listNode
