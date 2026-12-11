@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>打印笔记</title>
+  <style>
+    /* 仅用于屏幕预览；打印样式由 print.js 注入 */
+    html, body { margin: 0; padding: 0; background: #fff; }
+    @media screen {
+      #doc { max-width: 820px; margin: 0 auto; padding: 28px 24px 64px; }
+    }
+    #hint { margin: 0 auto 24px; max-width: 820px; padding: 10px 14px; border: 1px solid #d1d9e0; border-radius: 6px; color: #57606a; font: 13px/1.6 -apple-system, "Microsoft YaHei", Arial, sans-serif; }
+    #hint[hidden] { display: none; }
+    .empty { max-width: 820px; margin: 64px auto; color: #57606a; font: 14px/1.7 -apple-system, "Microsoft YaHei", Arial, sans-serif; text-align: center; }
+    @media print { #hint { display: none !important; } }
+  </style>
+</head>
+<body>
+  <p id="hint" hidden>打印窗口已关闭。需要再打印一次按 Ctrl+P（macOS 为 Command+P）；用完直接关掉本页即可。</p>
+  <div id="doc"></div>
+  <script type="module" src="./print.js"></script>
+</body>
+</html>

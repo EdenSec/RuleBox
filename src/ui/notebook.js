@@ -1708,7 +1708,7 @@ export function createNotebook() {
     if (kind === 'pdf') {
       const ok = await confirmDialog({
         title: '导出为 PDF',
-        message: '扩展不能直接生成 PDF 文件，需要借助浏览器打印：在弹出的打印窗口里把「目标」选为「另存为 PDF」，再点「保存」。',
+        message: '会在新标签页里打开这份笔记并直接调起打印窗口，把「目标」选为「另存为 PDF」，再点「保存」即可。扩展弹窗会因为切换标签页而关闭，这是正常的。',
         confirmText: '打开打印窗口'
       });
       if (!ok) return;
@@ -1725,7 +1725,7 @@ export function createNotebook() {
       } else if (result?.status === 'saved-download') {
         toast('已开始下载，可在浏览器下载目录查看', 'success');
       } else if (result?.status === 'print') {
-        toast('已打开打印窗口，选择“另存为 PDF”即可保存', 'info', 3200);
+        toast('已在新标签页打开，打印窗口里把「目标」选为“另存为 PDF”即可保存', 'info', 3200);
       }
     } catch {
       toast('导出失败，请稍后重试', 'warn', 3000);

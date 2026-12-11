@@ -372,22 +372,33 @@ async function prepareImages(container) {
 const EMU_PER_INCH = 914400;
 const MAX_IMAGE_EMU = 6 * EMU_PER_INCH;
 /**
- * A4 高 11.69in，上下页边距各 1in，正文高度约 9.69in。
- * 手机截图多为 9:20 的长图，只限宽度会算出 13in 以上的高度，
- * 超过一页后 Word 会把图片截断，因此高度也要压到一页以内（留 0.3in 余量）。
+ * A4 正文区高约 9.69in（297mm 减上下各 1in 页边距）。
+ * 手机截图多是 9:20 的长图，只限宽度会算出 13in 以上的高度：既超出正文区被 Word
+ * 裁掉，又会一张占满一页，七张截图的笔记轻松膨胀到十几页。
+ * 高度上限取正文区的一半（4.6in），一页能放两张截图，正文也能跟着图片排。
  */
-const MAX_IMAGE_HEIGHT_EMU = 9.4 * EMU_PER_INCH;
+const MAX_IMAGE_HEIGHT_EMU = 4.6 * EMU_PER_INCH;
 
-function imageParagraph(info, id) {
-  const ratio = info.height / info.width;
-  let cx = Math.min((info.width / 96) * EMU_PER_INCH, MAX_IMAGE_EMU);
+/**
+ * 按 96 DPI 把像素换算成 EMU，并压进宽高上限（保持原始比例）。
+ * 单独导出便于单测覆盖长截图、横图、超大图等边界。
+ */
+export function fitImageSize(width, height) {
+  const w = Number(width) || 0;
+  const h = Number(height) || 0;
+  if (w <= 0 || h <= 0) return { cx: 0, cy: 0 };
+  const ratio = h / w;
+  let cx = Math.min((w / 96) * EMU_PER_INCH, MAX_IMAGE_EMU);
   let cy = cx * ratio;
   if (cy > MAX_IMAGE_HEIGHT_EMU) {
     cy = MAX_IMAGE_HEIGHT_EMU;
     cx = cy / ratio;
   }
-  const width = Math.round(cx);
-  const height = Math.round(cy);
+  return { cx: Math.round(cx), cy: Math.round(cy) };
+}
+
+function imageParagraph(info, id) {
+  const { cx: width, cy: height } = fitImageSize(info.width, info.height);
   return `<w:p><w:pPr><w:spacing w:after="120"/></w:pPr><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${width}" cy="${height}"/><wp:docPr id="${id}" name="Picture ${id}"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="${id}" name="${escapeXml(info.fileName)}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="${info.relId}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${width}" cy="${height}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>`;
 }
 
@@ -621,40 +632,52 @@ export async function exportNoteAsDocx(note) {
 /* PDF（走系统打印，另存为 PDF 时可自选路径）                          */
 /* ------------------------------------------------------------------ */
 
-function buildPrintHtml(note) {
-  const title = escapeXml(String(note?.title || '').trim() || '未命名笔记');
+const PRINT_CSS =
+  `@page{size:A4;margin:18mm}` +
+  `*{box-sizing:border-box}` +
+  `body{margin:0;color:#1f2328;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei","PingFang SC",Arial,sans-serif;font-size:14px;line-height:1.75;word-break:break-word}` +
+  `.doc-title{margin:0 0 18px;font-size:24px;line-height:1.4;padding-bottom:10px;border-bottom:1px solid #d1d9e0}` +
+  `h1,h2,h3,h4{line-height:1.4;margin:20px 0 10px}` +
+  `p{margin:0 0 10px}` +
+  `ul,ol{margin:0 0 10px;padding-left:24px}` +
+  `li{margin:2px 0}` +
+  `blockquote{margin:12px 0;padding:8px 14px;border-left:3px solid #d1d9e0;color:#57606a}` +
+  `pre{margin:12px 0;padding:10px 12px;border:1px solid #d1d9e0;border-radius:6px;background:#f6f8fa;font-family:Consolas,"Courier New",monospace;font-size:12px;white-space:pre-wrap}` +
+  `code{font-family:Consolas,"Courier New",monospace;font-size:12px;background:#f6f8fa;padding:1px 4px;border-radius:4px}` +
+  `pre code{padding:0;background:none}` +
+  `table{border-collapse:collapse;width:100%;margin:12px 0}` +
+  `td,th{border:1px solid #d1d9e0;padding:6px 8px;text-align:left;vertical-align:top}` +
+  // 与 Word 保持同一套尺寸：长截图最高 120mm，一页放得下两张，不会跨页被切
+  `img{max-width:100%;max-height:120mm;height:auto}` +
+  `a{color:#0969da;text-decoration:none}` +
+  `@media print{body{font-size:12pt}.doc-title{font-size:20pt}img{break-inside:avoid;page-break-inside:avoid}}`;
+
+/** 打印文档的标题、样式与正文；标签页打印与隐藏 iframe 打印共用同一份结构 */
+export function buildPrintDocument(note) {
+  const title = String(note?.title || '').trim() || '未命名笔记';
   const body = sanitizeNoteHtml(note?.html || '');
-  return `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">` +
-    `<title>${title}</title><style>` +
-    `@page{size:A4;margin:18mm}` +
-    `*{box-sizing:border-box}` +
-    `body{margin:0;color:#1f2328;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei","PingFang SC",Arial,sans-serif;font-size:14px;line-height:1.75;word-break:break-word}` +
-    `.doc-title{margin:0 0 18px;font-size:24px;line-height:1.4;padding-bottom:10px;border-bottom:1px solid #d1d9e0}` +
-    `h1,h2,h3,h4{line-height:1.4;margin:20px 0 10px}` +
-    `p{margin:0 0 10px}` +
-    `ul,ol{margin:0 0 10px;padding-left:24px}` +
-    `li{margin:2px 0}` +
-    `blockquote{margin:12px 0;padding:8px 14px;border-left:3px solid #d1d9e0;color:#57606a}` +
-    `pre{margin:12px 0;padding:10px 12px;border:1px solid #d1d9e0;border-radius:6px;background:#f6f8fa;font-family:Consolas,"Courier New",monospace;font-size:12px;white-space:pre-wrap}` +
-    `code{font-family:Consolas,"Courier New",monospace;font-size:12px;background:#f6f8fa;padding:1px 4px;border-radius:4px}` +
-    `pre code{padding:0;background:none}` +
-    `table{border-collapse:collapse;width:100%;margin:12px 0}` +
-    `td,th{border:1px solid #d1d9e0;padding:6px 8px;text-align:left;vertical-align:top}` +
-    `img{max-width:100%;max-height:235mm;height:auto}` +
-    `a{color:#0969da;text-decoration:none}` +
-    `@media print{body{font-size:12pt}.doc-title{font-size:20pt}}` +
-    `</style></head><body>` +
-    (note?.title ? `<h1 class="doc-title">${title}</h1>` : '') +
-    `<article>${body}</article></body></html>`;
+  return {
+    title,
+    css: PRINT_CSS,
+    bodyHtml: (note?.title ? `<h1 class="doc-title">${escapeXml(title)}</h1>` : '') + `<article>${body}</article>`
+  };
 }
 
-/**
- * 通过隐藏 iframe 调起系统打印。
- * 用户在打印窗口里选择“另存为 PDF”即可保存到任意路径；
- * 相比新开窗口，iframe 不会因 popup 失焦关闭而中断。
- */
-export function exportNoteAsPdf(note) {
+function buildPrintHtml(note) {
+  const { title, css, bodyHtml } = buildPrintDocument(note);
+  return `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">` +
+    `<title>${escapeXml(title)}</title><style>${css}</style></head><body>${bodyHtml}</body></html>`;
+}
 
+/** 打印内容的临时存储键：笔记本写入，打印页读取后清空 */
+export const PRINT_PAYLOAD_KEY = 'notebook:print-payload';
+
+/**
+ * 在隐藏 iframe 里打印。
+ * 仅在拿不到 chrome.tabs（例如非扩展环境）时兜底：扩展弹窗一旦失去焦点就会被
+ * 浏览器销毁，打印预览还没出来页面就没了，所以正式路径走独立标签页。
+ */
+function printInHiddenFrame(note) {
   return new Promise((resolve, reject) => {
     const iframe = document.createElement('iframe');
     iframe.setAttribute('aria-hidden', 'true');
@@ -682,6 +705,21 @@ export function exportNoteAsPdf(note) {
 
     document.body.appendChild(iframe);
   });
+}
+
+/**
+ * 导出 PDF：把笔记交给独立标签页渲染后打印，用户选「另存为 PDF」即可。
+ * 不在弹窗里直接打印，原因见 printInHiddenFrame 的说明。
+ */
+export async function exportNoteAsPdf(note) {
+  const snapshot = { title: String(note?.title || ''), html: String(note?.html || '') };
+  const canOpenTab = typeof chrome !== 'undefined' &&
+    chrome?.tabs?.create && chrome?.storage?.session && chrome?.runtime?.getURL;
+  if (!canOpenTab) return printInHiddenFrame(snapshot);
+
+  await chrome.storage.session.set({ [PRINT_PAYLOAD_KEY]: snapshot });
+  await chrome.tabs.create({ url: chrome.runtime.getURL('src/popup/print.html') });
+  return { status: 'print' };
 }
 
 /* ------------------------------------------------------------------ */

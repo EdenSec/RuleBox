@@ -24,6 +24,7 @@ import { computeHash, computeHmacBytes, splitBatch } from '../src/core/hash.js';
 import { mergeSettings, DEFAULT_SETTINGS } from '../src/core/defaults.js';
 import { extractVars, applyVars, missingVars } from '../src/core/template.js';
 import { parseHttpRequest, buildCsrfHtml } from '../src/core/csrf.js';
+import { fitImageSize } from '../src/core/notebook-export.js';
 
 /* ------------------------------------------------------------------ */
 /* 版本比较                                                            */
@@ -239,6 +240,34 @@ test('空输入回落到默认设置', () => {
   assert.equal(mergeSettings(null).theme, DEFAULT_SETTINGS.theme);
   assert.equal(typeof mergeSettings({}).ai, 'object');
   assert.equal(typeof mergeSettings({}).ui, 'object');
+});
+
+/* ------------------------------------------------------------------ */
+/* 笔记本导出图片尺寸                                                  */
+/* ------------------------------------------------------------------ */
+
+const EMU_PER_INCH = 914400;
+
+test('长截图压到半页以内，比例保持不变', () => {
+  const phone = fitImageSize(914, 2000);
+  assert.ok(phone.cy <= 4.6 * EMU_PER_INCH + 1, '高度不得超过 4.6in');
+  assert.ok(Math.abs(phone.cy / phone.cx - 2000 / 914) < 0.01, '缩放后比例应与原图一致');
+  // 一页正文 9.69in，两张图加段间距仍放得下，不至于一张图占满一页
+  assert.ok((phone.cy * 2) / EMU_PER_INCH < 9.69);
+});
+
+test('宽图只受宽度上限约束，小图不放大', () => {
+  const wide = fitImageSize(1600, 900);
+  assert.ok(wide.cx <= 6 * EMU_PER_INCH + 1);
+  assert.ok(wide.cy < wide.cx);
+
+  const small = fitImageSize(300, 200);
+  assert.equal(Math.round(small.cx / EMU_PER_INCH * 100) / 100, 3.13);
+});
+
+test('非法尺寸返回零，不抛异常', () => {
+  assert.deepEqual(fitImageSize(0, 0), { cx: 0, cy: 0 });
+  assert.deepEqual(fitImageSize(-10, 20), { cx: 0, cy: 0 });
 });
 
 /* ------------------------------------------------------------------ */
