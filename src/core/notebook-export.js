@@ -110,7 +110,9 @@ export function htmlToPlainText(html) {
         continue;
       }
       if (tag === 'IMG') {
-        out += child.getAttribute('alt') ? `[图片：${child.getAttribute('alt')}]` : '[图片]';
+        const alt = child.getAttribute('alt');
+        // 截图单独占一行：笔记里的截图多夹在步骤文字中间，挤在同一行会让 TXT 导出难以阅读
+        out += `\n${alt ? `[图片：${alt}]` : '[图片]'}\n`;
         continue;
       }
       if (tag === 'LI') out += '• ';
@@ -369,13 +371,20 @@ async function prepareImages(container) {
 
 const EMU_PER_INCH = 914400;
 const MAX_IMAGE_EMU = 6 * EMU_PER_INCH;
+/**
+ * A4 高 11.69in，上下页边距各 1in，正文高度约 9.69in。
+ * 手机截图多为 9:20 的长图，只限宽度会算出 13in 以上的高度，
+ * 超过一页后 Word 会把图片截断，因此高度也要压到一页以内（留 0.3in 余量）。
+ */
+const MAX_IMAGE_HEIGHT_EMU = 9.4 * EMU_PER_INCH;
 
 function imageParagraph(info, id) {
-  let cx = (info.width / 96) * EMU_PER_INCH;
-  let cy = cx * (info.height / info.width);
-  if (cx > MAX_IMAGE_EMU) {
-    cx = MAX_IMAGE_EMU;
-    cy = cx * (info.height / info.width);
+  const ratio = info.height / info.width;
+  let cx = Math.min((info.width / 96) * EMU_PER_INCH, MAX_IMAGE_EMU);
+  let cy = cx * ratio;
+  if (cy > MAX_IMAGE_HEIGHT_EMU) {
+    cy = MAX_IMAGE_HEIGHT_EMU;
+    cx = cy / ratio;
   }
   const width = Math.round(cx);
   const height = Math.round(cy);
@@ -386,21 +395,27 @@ function hasBlockChild(node) {
   return Array.from(node.children).some((child) => BLOCK_TAGS.has(child.tagName));
 }
 
-function collectInline(node, fmt, runs, images, context, options = {}) {
+/**
+ * 按文档顺序收集行内内容。
+ * 不能只把图片塞进单独的数组最后统一输出：笔记里的截图常常夹在步骤文字中间，
+ * 那样会让所有截图堆到段落末尾，正文和图片的先后关系全乱。
+ * 这里用 parts 记录文字与图片的原始顺序，交给上层按顺序拆分段落。
+ */
+function collectInline(node, fmt, parts, options = {}) {
   for (const child of Array.from(node.childNodes)) {
     if (child.nodeType === Node.TEXT_NODE) {
       const text = child.nodeValue.replace(/\s+/g, ' ');
-      if (text) runs.push(run(text, fmt));
+      if (text) parts.push({ run: run(text, fmt) });
       continue;
     }
     if (child.nodeType !== Node.ELEMENT_NODE) continue;
     const tag = child.tagName;
     if (tag === 'BR') {
-      runs.push('<w:r><w:br/></w:r>');
+      parts.push({ run: '<w:r><w:br/></w:r>' });
       continue;
     }
     if (tag === 'IMG') {
-      images.push(child);
+      parts.push({ image: child });
       continue;
     }
     if (options.skipLists && (tag === 'UL' || tag === 'OL')) continue;
@@ -410,7 +425,7 @@ function collectInline(node, fmt, runs, images, context, options = {}) {
     else if (tag === 'U') next.underline = true;
     else if (tag === 'CODE' || tag === 'KBD' || tag === 'SAMP') next.code = true;
     else if (tag === 'A') next.underline = true;
-    collectInline(child, next, runs, images, context, options);
+    collectInline(child, next, parts, options);
   }
 }
 
@@ -422,13 +437,27 @@ function pushImageNode(image, output, context) {
 }
 
 function pushInlineParagraph(node, output, context, options = {}) {
-  const runs = [];
-  const images = [];
+  const parts = [];
   // 透传 options，让 skipLists 等控制项继续下沉到子节点
-  collectInline(node, options.format || {}, runs, images, context, options);
-  if (options.prefix) runs.unshift(run(options.prefix, options.format || {}));
-  if (runs.length) output.push(paragraph(runs, { indent: options.indent, spacingAfter: options.spacingAfter }));
-  images.forEach((image) => pushImageNode(image, output, context));
+  collectInline(node, options.format || {}, parts, options);
+  if (options.prefix) parts.unshift({ run: run(options.prefix, options.format || {}) });
+
+  // 文字攒成一段，遇到图片就先落段再插图，保证导出顺序与笔记一致
+  let pending = [];
+  const flushText = () => {
+    if (!pending.length) return;
+    output.push(paragraph(pending, { indent: options.indent, spacingAfter: options.spacingAfter }));
+    pending = [];
+  };
+  for (const part of parts) {
+    if (part.image) {
+      flushText();
+      pushImageNode(part.image, output, context);
+    } else if (part.run) {
+      pending.push(part.run);
+    }
+  }
+  flushText();
 }
 
 function pushHeading(node, tag, output, context) {
@@ -611,7 +640,7 @@ function buildPrintHtml(note) {
     `pre code{padding:0;background:none}` +
     `table{border-collapse:collapse;width:100%;margin:12px 0}` +
     `td,th{border:1px solid #d1d9e0;padding:6px 8px;text-align:left;vertical-align:top}` +
-    `img{max-width:100%;height:auto}` +
+    `img{max-width:100%;max-height:235mm;height:auto}` +
     `a{color:#0969da;text-decoration:none}` +
     `@media print{body{font-size:12pt}.doc-title{font-size:20pt}}` +
     `</style></head><body>` +

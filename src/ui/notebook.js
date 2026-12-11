@@ -1704,6 +1704,16 @@ export function createNotebook() {
       text
     };
 
+    // 导出 PDF 实际走浏览器打印，先说明清楚步骤，避免用户以为没反应直接关掉窗口
+    if (kind === 'pdf') {
+      const ok = await confirmDialog({
+        title: '导出为 PDF',
+        message: '扩展不能直接生成 PDF 文件，需要借助浏览器打印：在弹出的打印窗口里把「目标」选为「另存为 PDF」，再点「保存」。',
+        confirmText: '打开打印窗口'
+      });
+      if (!ok) return;
+    }
+
     try {
       let result;
       if (kind === 'docx') result = await exportNoteAsDocx(note);
