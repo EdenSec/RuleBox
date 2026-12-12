@@ -2219,10 +2219,157 @@ body.is-fluid {
   color: var(--rb-fg);
 }
 
+/* 筛选行：搜索框占满剩余宽度，隐藏值与刷新固定在右侧 */
+.rb-cookie-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.rb-cookie-toolbar > .rb-field {
+  flex: 1 1 150px;
+  min-width: 0;
+}
+
+.rb-cookie-toolbar > .rb-tool-check,
+.rb-cookie-toolbar > .rb-btn {
+  flex: 0 0 auto;
+}
+
+/* 空提示不占行，避免读取前后整页高度跳动 */
+.rb-cookie-hint:empty {
+  display: none;
+}
+
+/* 凭据卡片：Authorization 与 Cookie 各自独立，右上角单独复制 */
+.rb-cookie-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.rb-cookie-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--rb-border);
+  border-radius: var(--rb-radius-sm);
+  background: var(--rb-bg-elev);
+  min-width: 0;
+}
+
+.rb-cookie-card-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.rb-cookie-card-title {
+  font-family: var(--rb-mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--rb-fg);
+  white-space: nowrap;
+}
+
+.rb-cookie-card-tag {
+  padding: 0 6px;
+  border: 1px solid var(--rb-border);
+  border-radius: 999px;
+  font-size: 10px;
+  line-height: 1.6;
+  color: var(--rb-fg-subtle);
+  white-space: nowrap;
+}
+
+/* 复制按钮固定在卡片右上角，不随内容长度移动 */
+.rb-cookie-card-head .rb-btn {
+  flex: 0 0 auto;
+  margin-left: auto;
+}
+
+/* 长令牌与多条 Cookie 容易把整页撑高，这里限高内部滚动，明细列表仍在视野内 */
+.rb-cookie-cred-value {
+  margin: 0;
+  max-height: 148px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  font-family: var(--rb-mono);
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--rb-fg);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.rb-cookie-card-note {
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--rb-fg-subtle);
+  overflow-wrap: anywhere;
+}
+
+.rb-cookie-card-note--block {
+  padding: 0 2px;
+}
+
+/* 其他导出格式：改成次级操作行，顶部不再堆一排按钮 */
+.rb-cookie-export {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.rb-cookie-export-label {
+  font-size: 10.5px;
+  color: var(--rb-fg-subtle);
+  white-space: nowrap;
+}
+
+/* 明细区标题：与上方导出操作分隔，显示总数与筛选命中数 */
+.rb-cookie-detail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  margin-top: 2px;
+  padding-top: 8px;
+  border-top: 1px solid var(--rb-border);
+}
+
+.rb-cookie-detail-title {
+  font-size: 11px;
+  color: var(--rb-fg-muted);
+}
+
+.rb-cookie-detail-count {
+  font-size: 10.5px;
+  color: var(--rb-fg-subtle);
+  white-space: nowrap;
+}
+
+/* 这些节点自带 display 声明，[hidden] 会被覆盖，必须显式处理 */
+.rb-cookie-card[hidden],
+.rb-cookie-card-tag[hidden],
+.rb-cookie-card-note[hidden],
+.rb-cookie-export-box[hidden],
+.rb-cookie-detail-head[hidden] {
+  display: none;
+}
+
 .rb-cookie-table-head,
 .rb-cookie-row {
   display: grid;
-  grid-template-columns: minmax(104px, 38%) minmax(0, 1fr);
+  grid-template-columns: minmax(92px, 34%) minmax(0, 1fr) auto;
   gap: 8px;
   min-width: 0;
 }
@@ -2281,49 +2428,6 @@ body.is-fluid {
   gap: 4px;
   font-size: 10.5px;
   color: var(--rb-fg-subtle);
-}
-
-.rb-cookie-header-preview {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 8px 10px;
-  border: 1px solid var(--rb-border);
-  border-radius: var(--rb-radius-sm);
-  background: var(--rb-bg-elev);
-  min-width: 0;
-}
-
-.rb-cookie-header-preview[hidden] {
-  display: none;
-}
-
-.rb-cookie-header-label {
-  font-size: 10.5px;
-  color: var(--rb-fg-subtle);
-}
-
-.rb-cookie-header-value {
-  margin: 0;
-  font-family: var(--rb-mono);
-  font-size: 11.5px;
-  line-height: 1.5;
-  color: var(--rb-fg-muted);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  word-break: break-word;
-}
-
-.rb-cookie-auth-note,
-.rb-cookie-format-note {
-  font-size: 10.5px;
-  line-height: 1.4;
-  color: var(--rb-fg-subtle);
-}
-
-.rb-cookie-auth-note[hidden],
-.rb-cookie-format-note[hidden] {
-  display: none;
 }
 
 .rb-cookie-flag {

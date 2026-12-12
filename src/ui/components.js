@@ -152,11 +152,17 @@ export function renderCode(code) {
   return wrap;
 }
 
-/** 复制按钮（带成功反馈） */
-export function copyButton(onClick, { label = '复制', showLabel = true, small = true, title = '' } = {}) {
+/**
+ * 复制按钮（带成功反馈）
+ * variant 为 'default' 时使用普通次要按钮样式，用于卡片右上角这类需要弱化的复制入口。
+ */
+export function copyButton(onClick, { label = '复制', showLabel = true, small = true, title = '', variant = 'primary' } = {}) {
+  const className = ['rb-btn', small ? 'rb-btn--sm' : '', variant === 'primary' ? 'rb-btn--primary' : '']
+    .filter(Boolean)
+    .join(' ');
   const button = el('button', {
-    className: `rb-btn rb-btn--primary${small ? ' rb-btn--sm' : ''}`,
-    attrs: { type: 'button', title: title || label }
+    className,
+    attrs: { type: 'button', title: title || label, 'aria-label': title || label }
   }, [icon('copy'), showLabel ? el('span', { text: label }) : null]);
 
   let timer = null;
