@@ -2,7 +2,7 @@
 
 <div align="center">
 
-![Version](https://img.shields.io/badge/version-2.8.12-blue) ![Chrome](https://img.shields.io/badge/Chrome-116%2B-green) ![Edge](https://img.shields.io/badge/Edge-116%2B-green) ![Manifest](https://img.shields.io/badge/Manifest-V3-3fb950) ![License](https://img.shields.io/badge/license-MIT-3fb950) ![Build](https://img.shields.io/badge/build-none-3fb950) ![Backend](https://img.shields.io/badge/backend-none-3fb950) ![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)
+![Version](https://img.shields.io/badge/version-2.8.13-blue) ![Chrome](https://img.shields.io/badge/Chrome-116%2B-green) ![Edge](https://img.shields.io/badge/Edge-116%2B-green) ![Manifest](https://img.shields.io/badge/Manifest-V3-3fb950) ![License](https://img.shields.io/badge/license-MIT-3fb950) ![Build](https://img.shields.io/badge/build-none-3fb950) ![Backend](https://img.shields.io/badge/backend-none-3fb950) ![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)
 
 **面向网络安全工程师的浏览器速取面板** — 测绘语法、安全测试 Payload、聚合查询、AI 助手、中英翻译、加解密工具箱、笔记本与 GitHub 图片预览，收进一个面板，一键复制。
 
@@ -32,6 +32,11 @@
 - 🖼️ **GitHub 图片预览**：在 GitHub 的 README、Issue、PR、Wiki 与 Gist 里点图片就地放大，不再跳到图片地址或 blob 页；支持滚轮 / 双指缩放、拖拽、旋转、同页多图切换与缩略图条、下载、复制地址和键盘快捷键，界面跟 GitHub 暗色阅读节奏一致
 
 目前内置 **963 条语法、540 条 Payload、20 条 AI 提示词**，全部可搜索、可筛选、可收藏。
+
+### v2.8.13 修复
+
+- **提升 GitHub 图片预览的注入兼容性**：点击监听从 `document` 捕获提前到 `window` 捕获，避免页面更早注册的处理器调用 `stopImmediatePropagation` 把我们的监听吃掉；真实 README 的 `.markdown-body` 结构与图片外链判定已核对通过
+- **新增自检标记**：内容脚本启用时会在 `<html>` 上写入 `data-rb-gip`，值为当前扩展版本，例如 `2.8.13`；刷新 GitHub 页面后在控制台查看这个属性，就能区分是脚本没注入还是页面判定没命中
 
 ### v2.8.12 新增
 

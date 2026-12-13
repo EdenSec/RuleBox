@@ -38,6 +38,14 @@
   let enabled = false;
   let host = null;
   let refs = null;
+  // 写进 html 的标记，便于在页面控制台确认内容脚本到底有没有注入
+  const VERSION_TAG = (() => {
+    try {
+      return chrome.runtime.getManifest().version || 'on';
+    } catch {
+      return 'on';
+    }
+  })();
 
   let gallery = [];
   let index = 0;
@@ -84,8 +92,9 @@
       /* 没有 storage 权限时忽略，功能按默认值运行 */
     }
 
-    // capture 阶段先于 GitHub 自己的 React 处理，点图片不会触发页面跳转
-    document.addEventListener('click', onClick, true);
+    // capture 阶段先于 GitHub 自己的处理；挂在 window 上，避免页面在 document
+    // 捕获阶段先注册的处理器调用 stopImmediatePropagation 把我们的监听吃掉
+    window.addEventListener('click', onClick, true);
     document.addEventListener('pointerover', onPointerOver, true);
     window.addEventListener('keydown', onKeyDown, true);
     window.addEventListener('resize', onResize);
@@ -109,7 +118,10 @@
   function syncEnabled(next = enabled) {
     enabled = next;
     document.documentElement.classList.toggle('rb-gip-on', enabled);
-    if (!enabled) {
+    if (enabled) {
+      document.documentElement.setAttribute('data-rb-gip', VERSION_TAG);
+    } else {
+      document.documentElement.removeAttribute('data-rb-gip');
       document.querySelectorAll('img.rb-gip-zoomable').forEach((img) => {
         img.classList.remove('rb-gip-zoomable');
       });
