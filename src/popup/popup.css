@@ -1477,6 +1477,34 @@ body.is-fluid {
   color: var(--rb-danger);
 }
 
+/* PDF 对照阅读入口：只在当前标签是 PDF 时出现，用强调底色提示这是直达入口 */
+.rb-translate-pdf {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--rb-border);
+  background: var(--rb-accent-weak);
+  flex: 0 0 auto;
+}
+
+.rb-translate-pdf[hidden] {
+  display: none;
+}
+
+.rb-translate-pdf-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--rb-fg-muted);
+  overflow-wrap: anywhere;
+}
+
+.rb-translate-pdf .rb-btn {
+  flex: 0 0 auto;
+}
+
 .rb-translate-notice {
   display: flex;
   align-items: center;

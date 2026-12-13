@@ -277,6 +277,13 @@
           <button id="translate-clear" class="rb-btn rb-btn--ghost rb-btn--sm" type="button">清空</button>
         </div>
 
+        <!-- 当前标签是 PDF 时才出现：整篇论文不必复制粘贴，直接进对照阅读页 -->
+        <div id="translate-pdf" class="rb-translate-pdf" hidden>
+          <span class="rb-translate-pdf-text">当前标签是一篇 PDF，可以整篇对照阅读</span>
+          <button id="translate-pdf-open" class="rb-btn rb-btn--primary rb-btn--sm" type="button"
+            title="左侧原页、右侧译文，逐页阅读整篇文档">对照阅读</button>
+        </div>
+
         <div id="translate-notice" class="rb-translate-notice" hidden>
           <span id="translate-notice-text" class="rb-translate-notice-text"></span>
           <button id="translate-notice-action" class="rb-btn rb-btn--ghost rb-btn--sm" type="button"

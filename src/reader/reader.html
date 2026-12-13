@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>PDF 对照阅读 · RuleBox</title>
+  <link rel="stylesheet" href="../shared/tokens.css">
+  <link rel="stylesheet" href="../shared/base.css">
+  <link rel="stylesheet" href="reader.css">
+</head>
+<body data-view="dst">
+  <header class="rb-reader-head">
+    <button id="btn-back" class="rb-btn rb-btn--ghost rb-btn--icon" type="button" title="关闭阅读页"
+      aria-label="关闭阅读页">
+      <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5"
+        stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M9.5 3.5 5 8l4.5 4.5"></path>
+      </svg>
+    </button>
+    <div class="rb-reader-title">
+      <span id="doc-title" class="rb-reader-doc-title">PDF 对照阅读</span>
+      <span id="doc-meta" class="rb-reader-doc-meta">正在载入文档…</span>
+    </div>
+    <div class="rb-reader-actions">
+      <label class="rb-reader-field">
+        <span class="rb-reader-field-label">引擎</span>
+        <select id="reader-engine" class="rb-select rb-reader-select" aria-label="翻译引擎">
+          <option value="local">内置翻译</option>
+          <option value="ai">AI 精翻</option>
+        </select>
+      </label>
+      <button id="btn-bilingual" class="rb-btn rb-btn--sm" type="button" aria-pressed="false">显示原文</button>
+      <button id="btn-retry" class="rb-btn rb-btn--sm" type="button">重新翻译</button>
+      <button id="btn-stop" class="rb-btn rb-btn--sm rb-btn--danger" type="button" hidden>停止</button>
+    </div>
+  </header>
+
+  <div class="rb-reader-bar">
+    <div class="rb-reader-nav">
+      <button id="btn-prev" class="rb-btn rb-btn--sm" type="button">上一页</button>
+      <span id="page-indicator" class="rb-reader-indicator">- / -</span>
+      <button id="btn-next" class="rb-btn rb-btn--sm" type="button">下一页</button>
+    </div>
+    <div class="rb-reader-view" role="group" aria-label="显示内容">
+      <button id="view-src" class="rb-reader-view-btn" type="button" data-view="src">原文</button>
+      <button id="view-dst" class="rb-reader-view-btn is-active" type="button" data-view="dst">译文</button>
+    </div>
+    <span id="reader-status" class="rb-reader-status" role="status" aria-live="polite"></span>
+  </div>
+
+  <main class="rb-reader-body">
+    <section class="rb-reader-pane rb-reader-pane--src" aria-label="PDF 原页">
+      <div id="canvas-host" class="rb-reader-canvas-host"></div>
+    </section>
+    <section class="rb-reader-pane rb-reader-pane--dst" aria-label="本页译文">
+      <div id="paragraphs" class="rb-reader-paragraphs"></div>
+      <div id="reader-hint" class="rb-reader-hint">
+        正在准备阅读器…如果一直停在这里，请把浏览器升级到最新版后重试。
+      </div>
+    </section>
+  </main>
+
+  <div id="reader-notice" class="rb-reader-notice" hidden>
+    <span id="reader-notice-text"></span>
+    <button id="reader-notice-action" class="rb-btn rb-btn--sm" type="button" hidden></button>
+  </div>
+
+  <script type="module" src="reader.js"></script>
+</body>
+</html>

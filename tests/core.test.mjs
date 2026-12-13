@@ -27,6 +27,9 @@ import { searchItems } from '../src/core/search.js';
 import { parseHttpRequest, buildCsrfHtml } from '../src/core/csrf.js';
 import { fitImageSize } from '../src/core/notebook-export.js';
 import { localDateKey } from '../src/core/utils.js';
+import {
+  toLines, detectColumnStart, splitReadingOrder, mergeParagraphs, isTranslatable, groupPageText
+} from '../src/core/pdf-text.js';
 
 /* ------------------------------------------------------------------ */
 /* 版本比较                                                            */
@@ -388,3 +391,146 @@ test('今日用量按本地日期计，不受 UTC 偏差影响', () => {
   assert.equal(localDateKey(local), '2026-01-01');
   assert.equal(localDateKey(new Date(2026, 11, 9, 23, 59, 59)), '2026-12-09');
 });
+
+/* ------------------------------------------------------------------ */
+/* PDF 段落重建                                                        */
+/* ------------------------------------------------------------------ */
+
+/** 造一条 PDF.js 文字条目：transform 为 [a, b, c, d, x, y]，width 按字符数估算 */
+function pdfChunk(str, x, y, size = 10) {
+  return {
+    str,
+    transform: [size, 0, 0, size, x, y],
+    width: str.length * size * 0.5,
+    height: size
+  };
+}
+
+/** 造一条竖排文字（旋转 90 度，如页面侧边的印章） */
+function pdfRotatedChunk(str, x, y, size = 10) {
+  return { str, transform: [0, size, -size, 0, x, y], width: size, height: size };
+}
+
+test('PDF 分行：同基线相邻文字合并，含语法空隙时补空格', () => {
+  const lines = toLines([pdfChunk('Deep', 50, 700), pdfChunk('networks', 75, 700)]);
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0].text, 'Deep networks');
+});
+
+test('PDF 分行：同一基线上跨栏留白的两块文字必须切成两行', () => {
+  const lines = toLines([pdfChunk('left column text', 50, 700), pdfChunk('right column text', 320, 700)]);
+  assert.equal(lines.length, 2);
+  assert.deepEqual(lines.map((line) => line.text).sort(), ['left column text', 'right column text']);
+});
+
+test('PDF 分行：后一条文字落在当前行左侧时不能并进同一行', () => {
+  // 图注比正文低 2pt 且位于右侧，先被排序取到；它不能把左侧正文吞进去
+  const lines = toLines([pdfChunk('Figure 1. caption text', 320, 702), pdfChunk('body text here', 50, 700)]);
+  assert.equal(lines.length, 2);
+});
+
+test('PDF 分行：与正文朝向不同的竖排印章不计入正文', () => {
+  const items = [pdfChunk('body line one', 50, 700), pdfRotatedChunk('arXiv:0000.00000', 30, 700)];
+  const lines = toLines(items);
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0].text, 'body line one');
+});
+
+test('PDF 分栏：双栏版式能算出栏间切分点，单栏返回 null', () => {
+  const twoColumn = [];
+  for (let index = 0; index < 10; index += 1) {
+    const y = 700 - index * 20;
+    twoColumn.push({ text: 'left', x0: 50, x1: 286, y, size: 10 });
+    twoColumn.push({ text: 'right', x0: 310, x1: 545, y, size: 10 });
+  }
+  const split = detectColumnStart(twoColumn, 612);
+  assert.ok(split > 286 && split < 320, `分栏点应落在栏间留白内，实际 ${split}`);
+
+  const singleColumn = [];
+  for (let index = 0; index < 10; index += 1) {
+    singleColumn.push({ text: 'line', x0: 72, x1: 540, y: 700 - index * 20, size: 10 });
+  }
+  assert.equal(detectColumnStart(singleColumn, 612), null);
+});
+
+test('PDF 阅读顺序：通栏内容在前，然后左栏、右栏', () => {
+  const lines = [
+    { text: 'left-1', x0: 50, x1: 286, y: 600, size: 10 },
+    { text: 'title', x0: 100, x1: 500, y: 700, size: 16 },
+    { text: 'right-1', x0: 310, x1: 545, y: 600, size: 10 }
+  ];
+  const streams = splitReadingOrder(lines, 300);
+  assert.equal(streams.length, 3);
+  assert.deepEqual(streams[0].map((line) => line.text), ['title']);
+  assert.deepEqual(streams[1].map((line) => line.text), ['left-1']);
+  assert.deepEqual(streams[2].map((line) => line.text), ['right-1']);
+});
+
+test('PDF 段落：正常行距合并成一段，末行偏短处收段', () => {
+  const lines = [
+    { text: 'first line of the paragraph reaches the right edge', x0: 50, x1: 545, y: 700, size: 10 },
+    { text: 'second line also reaches the right edge of the column', x0: 50, x1: 545, y: 688, size: 10 },
+    { text: 'short tail', x0: 50, x1: 200, y: 676, size: 10 },
+    { text: 'next paragraph starts at the margin and is long enough', x0: 50, x1: 545, y: 664, size: 10 }
+  ];
+  const paragraphs = mergeParagraphs(lines);
+  assert.equal(paragraphs.length, 2);
+  assert.match(paragraphs[0].text, /short tail$/);
+  assert.match(paragraphs[1].text, /^next paragraph/);
+});
+
+test('PDF 段落：行中公式之后的短续写不算段落结尾', () => {
+  const lines = [
+    { text: 'the encoder maps the input sequence to a', x0: 50, x1: 545, y: 700, size: 10 },
+    { text: 'and the input for position t. This inherently', x0: 300, x1: 545, y: 688, size: 10 },
+    { text: 'sequential nature precludes parallelization', x0: 50, x1: 300, y: 676, size: 10 }
+  ];
+  const paragraphs = mergeParagraphs(lines);
+  assert.equal(paragraphs.length, 1);
+});
+
+test('PDF 段落：行末连字符换行拼回原词', () => {
+  const lines = [
+    { text: 'we explicitly reformulate the layers as learn-', x0: 50, x1: 545, y: 700, size: 10 },
+    { text: 'ing residual functions instead of unreferenced ones', x0: 50, x1: 545, y: 688, size: 10 }
+  ];
+  const paragraphs = mergeParagraphs(lines);
+  assert.equal(paragraphs.length, 1);
+  assert.match(paragraphs[0].text, /as learning residual/);
+});
+
+test('PDF 段落：页码与纯符号行被丢弃', () => {
+  const paragraphs = mergeParagraphs([
+    { text: '12', x0: 300, x1: 310, y: 40, size: 10 },
+    { text: '----', x0: 50, x1: 80, y: 60, size: 10 }
+  ]);
+  assert.equal(paragraphs.length, 0);
+});
+
+test('PDF 段落：公式与表格碎片不参与翻译', () => {
+  assert.equal(isTranslatable('3×3, 64'), false);
+  assert.equal(isTranslatable('1×1, 1024'), false);
+  assert.equal(isTranslatable('12'), false);
+  assert.equal(isTranslatable('+ = < >'), false);
+  assert.equal(isTranslatable('Deep residual learning framework'), true);
+});
+
+test('PDF 整页：条目按双栏阅读顺序还原成段落', () => {
+  const items = [pdfChunk('A Two Column Paper', 150, 740, 16)];
+  for (let index = 0; index < 6; index += 1) {
+    const y = 700 - index * 12;
+    items.push(pdfChunk(`left column body line ${index}`, 50, y));
+    items.push(pdfChunk(`right column body line ${index}`, 310, y));
+  }
+  const paragraphs = groupPageText(items, { width: 612, height: 792 });
+  const texts = paragraphs.map((paragraph) => paragraph.text);
+  assert.equal(texts[0], 'A Two Column Paper');
+  const leftIndex = texts.findIndex((text) => text.startsWith('left column body line'));
+  const rightIndex = texts.findIndex((text) => text.startsWith('right column body line'));
+  assert.ok(leftIndex > -1 && rightIndex > -1);
+  // 左栏必须整体排在右栏之前，不能交错
+  assert.ok(leftIndex < rightIndex);
+  assert.match(texts[leftIndex], /left column body line 5$/);
+  assert.match(texts[rightIndex], /right column body line 5$/);
+});
+

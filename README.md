@@ -2,7 +2,7 @@
 
 <div align="center">
 
-![Version](https://img.shields.io/badge/version-2.8.1-blue) ![Chrome](https://img.shields.io/badge/Chrome-116%2B-green) ![Edge](https://img.shields.io/badge/Edge-116%2B-green) ![Manifest](https://img.shields.io/badge/Manifest-V3-3fb950) ![License](https://img.shields.io/badge/license-MIT-3fb950) ![Build](https://img.shields.io/badge/build-none-3fb950) ![Backend](https://img.shields.io/badge/backend-none-3fb950) ![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)
+![Version](https://img.shields.io/badge/version-2.8.3-blue) ![Chrome](https://img.shields.io/badge/Chrome-116%2B-green) ![Edge](https://img.shields.io/badge/Edge-116%2B-green) ![Manifest](https://img.shields.io/badge/Manifest-V3-3fb950) ![License](https://img.shields.io/badge/license-MIT-3fb950) ![Build](https://img.shields.io/badge/build-none-3fb950) ![Backend](https://img.shields.io/badge/backend-none-3fb950) ![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)
 
 **面向网络安全工程师的浏览器速取面板** — 测绘语法、安全测试 Payload、聚合查询、AI 助手、中英翻译、加解密工具箱，六者合一，一键复制。
 
@@ -26,11 +26,17 @@
 - 💣 **20 类安全测试 Payload / 540 条**：SQLi / XSS / SSRF / CSRF / RCE / LFI / XXE / SSTI / Deserialization / JWT / NoSQL / LDAP / CRLF / Redirect / Upload / JNDI / Shell / Webshell / Sensitive / WAF
 - 🔎 **测绘聚合查询**：填入 FOFA / Hunter 鹰图 / Quake / ZoomEye / Shodan / DayDayMap / 0.zone 的 API Key 后，在面板内用同一语法并行检索多个平台，结果可跳转、可复制、可翻页、可导出
 - 🤖 **AI 助手**（可选）：6 家预设 + 任意 OpenAI 兼容端点，自然语言生成定制语法与 Payload
-- 🌐 **翻译**：粘贴请求包 / 响应包 / 代码 / 文档里的英文，即时给出中文；Chrome 138+ 使用内置本地模型，离线、不上传原文，也可切换 AI 精翻
+- 🌐 **翻译**：粘贴请求包 / 响应包 / 代码 / 文档里的英文，即时给出中文；Chrome 138+ 使用内置本地模型，离线、不上传原文，也可切换 AI 精翻；打开的是 PDF 时还能进入对照阅读页，左原页右译文逐页读完整篇论文
 - 🧰 **加解密工具箱**：Base64 / URL / Hex / Base32 / Base58 / JWT / ROT13 等编码解码，MD5 / SHA / HMAC 哈希，AES / RC4 / XOR 加解密，支持哈希格式识别与可选的反查平台对接；另有公网 IP 查询（附内网 IP 查看指引）与当前站点 Cookie / Authorization 请求头提取
 - 📝 **笔记本**：面板顶部一键打开，随手记录知识点与研究笔记；默认阅读模式防误删，可切换编辑并撤销 / 重做，编辑内容自动草稿、弹窗关闭后也不丢；支持富文本、图片粘贴/上传/拖拽，内容存本机 IndexedDB，可搜索、阅读、删除，支持一键备份与恢复，并导出为 TXT / DOCX / PDF
 
 目前内置 **963 条语法、540 条 Payload、20 条 AI 提示词**，全部可搜索、可筛选、可收藏。
+
+### v2.8.3 新增
+
+- **PDF 对照阅读**：当前标签打开的是 PDF 时，翻译面板顶部会出现「对照阅读」入口；点开后在扩展自己的阅读页里左侧看原页、右侧看这一页的中文译文，不必再把论文一段段复制粘贴进文本框。逐页自动翻译、可显示原文对照、可切换内置翻译与 AI 精翻、可随时停止
+- **版面还原**：按 PDF 的文字坐标重建阅读顺序，双栏论文先左栏后右栏，跨栏的标题与图注单独放在最前；公式、表格碎片、页码这类不适合机翻的内容只保留原文并标注为等宽样式，不混进译文
+- **本机解析**：PDF 用随扩展分发的 PDF.js 在本机解析，文档不上传服务器、不写入存储，关掉阅读页即释放；扫描版 PDF 没有文字层时会明确提示对照原页阅读
 
 ### v2.8.2 修复
 
@@ -453,6 +459,7 @@ RuleBox 以源码方式分发，没有应用商店的自动更新，拉到新代
 - **双引擎**：自动模式优先使用 Chrome 138+ 内置的本地翻译模型，离线、免 Key、原文不上传；不满足条件时自动降级到 AI 精翻，AI 精翻流式输出、质量更高
 - **术语保真**：HTTP 报文、代码、字段名、URL、IP、哈希、正则、占位符保持原样；安全术语按行业习惯翻译
 - **便捷操作**：Ctrl+Enter 立即翻译、Esc 取消、一键复制译文、清空重来；长文本按行分块，单次最多 20000 字符
+- **PDF 对照阅读（v2.8.3）**：当前标签是 PDF 时，翻译面板会出现「对照阅读」入口。点开后在扩展自己的页面里左侧看原页图像、右侧看这一页的译文，逐页自动翻译，「显示原文」可逐段核对术语，← / → 或 PageUp / PageDown 翻页。论文是双栏排版时按「通栏 → 左栏 → 右栏」的顺序重建，公式与表格碎片只保留原文。PDF 由随扩展分发的 PDF.js 在本机解析，文档不上传、不落盘；扫描版没有文字层会提示对照原页阅读
 
 ### 工具（v2.3）
 
@@ -597,8 +604,10 @@ RuleBox/
 │  ├─ data/                   # 内置 JSON 数据（平台 / 语法 / Payload / 提示词）
 │  ├─ options/                # 设置页（HTML/CSS）
 │  ├─ popup/                  # 弹窗与侧边栏（HTML/CSS）
+│  ├─ reader/                 # PDF 对照阅读页（原页图像 + 逐段译文）
 │  ├─ shared/                 # 设计令牌与基础样式
 │  └─ ui/                     # 界面逻辑（面板 / 设置页 / 组件库）
+├─ vendor/pdfjs/              # PDF 解析（PDF.js，随扩展分发，见下方许可说明）
 └─ docs/DEVELOPMENT.md        # 开发与维护文档
 ```
 
@@ -607,6 +616,8 @@ RuleBox/
 ## 📜 License
 
 本项目基于 [MIT License](LICENSE) 开源。
+
+PDF 对照阅读功能使用 [PDF.js](https://github.com/mozilla/pdf.js)（Mozilla 基金会，Apache License 2.0）解析 PDF，文件位于 `vendor/pdfjs/`，随扩展一同分发，许可证见 `vendor/pdfjs/LICENSE`。PDF 在当前标签页的本机内存中解析，不经过任何服务器。
 
 ---
 
