@@ -4,10 +4,12 @@
  * 由面板「翻译整页」按钮按需注入，不在 manifest 里常驻，未使用时不影响任何页面。
  * 原文保留、译文以对照行插在每块下方，随时可隐藏或整页还原。
  *
- * 两个约束决定了这里的写法：
+ * 三个约束决定了这里的写法：
  * 1. 内容脚本不能用 ES Module，也不引入扩展里的模块，翻译逻辑就地实现；
  * 2. 页面可能有严格的 CSP，内联样式会被拦，所以样式统一走 page-translate.css，
- *    由面板通过 chrome.scripting.insertCSS 注入。
+ *    由面板通过 chrome.scripting.insertCSS 注入；
+ * 3. 只在「能安全承载一个块」的位置插译文：站点大量用 flex / grid 排版，
+ *    往这类容器里塞 div 会把按钮、列表、表格挤成竖排碎片，宁可跳过也不破坏页面。
  *
  * 内置模型在 Web Worker 中不可用，但内容脚本是文档上下文，可以直接使用；
  * 首次下载模型需要用户点击，因此下载按钮必须放在页面内（点击才具备用户激活）。
@@ -48,9 +50,17 @@
     `.${'rb-pt-translation'}`, `[${MARK}]`
   ].join(',');
 
-  const BLOCK_SELECTOR = [
-    'p', 'li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'td', 'th', 'dd', 'dt',
-    'blockquote', 'figcaption', 'caption', 'summary', 'legend', 'label'
+  // 只认语义化的文字块：其余标签一律不插译文
+  const BLOCK_SELECTOR = 'p, li, h1, h2, h3, h4, h5, h6, dd, dt, blockquote, figcaption, caption, summary, td, th';
+  // 这些块的译文放在块内部（放进父级会破坏列表 / 表格结构）
+  const NESTED_BLOCKS = new Set(['LI', 'TD', 'TH', 'DD', 'DT', 'BLOCKQUOTE']);
+  // 正文容器候选：找到内容区就只在内容区翻，导航、按钮、页脚保持原样
+  const ROOT_SELECTOR = 'article, main, [role="main"], .markdown-body, .article-content, .post-content, .entry-content, .content-body';
+  // 这些区域里就算有 p / li 也不翻：菜单、按钮、表单都属于界面而不是内容
+  const NO_INSERT_SELECTOR = [
+    'a', 'button', 'label', 'select', 'option', 'nav', 'header', 'footer', 'aside', 'form',
+    '[role="button"]', '[role="tab"]', '[role="menu"]', '[role="navigation"]', '[role="banner"]',
+    '[role="contentinfo"]', '[role="search"]', '[role="toolbar"]', '[translate="no"]'
   ].join(',');
 
   /* ------------------------------ 界面 ------------------------------ */
@@ -62,16 +72,19 @@
     host.id = HOST_ID;
     host.setAttribute(MARK, '1');
     host.innerHTML = `
-      <div class="rb-pt-bar">
-        <span class="rb-pt-title">RuleBox · 整页翻译</span>
+      <div class="rb-pt-bar" data-role="bar">
+        <span class="rb-pt-grip" data-role="grip" title="按住拖动工具条" aria-hidden="true">⠿</span>
+        <span class="rb-pt-title">整页翻译</span>
         <span class="rb-pt-status" data-role="status">准备中…</span>
-        <button class="rb-pt-btn" data-role="stop" type="button">停止</button>
+        <button class="rb-pt-btn" data-role="stop" type="button" hidden>停止</button>
         <button class="rb-pt-btn" data-role="toggle" type="button" hidden>隐藏译文</button>
-        <button class="rb-pt-btn rb-pt-btn--ghost" data-role="restore" type="button" hidden>还原原文</button>
-        <button class="rb-pt-btn rb-pt-btn--ghost" data-role="close" type="button" title="关闭工具条" aria-label="关闭">×</button>
+        <button class="rb-pt-btn" data-role="restore" type="button" hidden>还原原文</button>
+        <button class="rb-pt-btn" data-role="retry" type="button" hidden>重新翻译</button>
+        <button class="rb-pt-btn rb-pt-btn--ghost" data-role="fold" type="button" title="收起 / 展开">⌄</button>
+        <button class="rb-pt-btn rb-pt-btn--ghost" data-role="close" type="button" title="关闭工具条并还原原文" aria-label="关闭">×</button>
       </div>
       <div class="rb-pt-notice" data-role="notice" hidden>
-        <span data-role="notice-text"></span>
+        <span class="rb-pt-notice-text" data-role="notice-text"></span>
         <button class="rb-pt-btn" data-role="notice-action" type="button" hidden></button>
       </div>`;
     document.documentElement.append(host);
@@ -79,10 +92,13 @@
     const $ = (role) => host.querySelector(`[data-role="${role}"]`);
     ui = {
       host,
+      bar: $('bar'),
       status: $('status'),
       stop: $('stop'),
       toggle: $('toggle'),
       restore: $('restore'),
+      retry: $('retry'),
+      fold: $('fold'),
       close: $('close'),
       notice: $('notice'),
       noticeText: $('notice-text'),
@@ -93,6 +109,7 @@
       state.stopped = true;
       setStatus('已停止');
       ui.stop.hidden = true;
+      showRetry(true);
     });
     ui.toggle.addEventListener('click', () => {
       state.hidden = !state.hidden;
@@ -108,16 +125,94 @@
       ui.toggle.hidden = true;
       ui.restore.hidden = true;
       ui.stop.hidden = true;
+      showRetry(true);
+    });
+    ui.retry.addEventListener('click', () => {
+      // 重跑先清掉上一轮译文，否则同一段会被追加第二份
+      removeTranslations();
+      state.stopped = false;
+      state.failed = 0;
+      state.units = collectUnits();
+      showRetry(false);
+      void runTranslation();
+    });
+    ui.fold.addEventListener('click', () => {
+      host.classList.toggle('is-folded');
+      ui.fold.textContent = host.classList.contains('is-folded') ? '⌃' : '⌄';
     });
     ui.close.addEventListener('click', () => {
       removeTranslations();
       host.remove();
       ui = null;
+      // 允许再次点击「翻译整页」重新注入，否则关掉之后就再也打不开
+      delete window.__rbPageTranslate;
     });
+
+    enableDrag(host, ui.bar);
+  }
+
+  /** 工具条可拖动：页面底部常被内容或悬浮按钮占住，允许用户挪开 */
+  function enableDrag(host, bar) {
+    let dragging = false;
+    let startX = 0;
+    let startY = 0;
+    let originLeft = 0;
+    let originTop = 0;
+
+    const end = (event) => {
+      if (!dragging) return;
+      dragging = false;
+      bar.classList.remove('is-dragging');
+      try {
+        if (event?.pointerId != null) bar.releasePointerCapture(event.pointerId);
+      } catch {
+        /* 指针已经释放，忽略 */
+      }
+    };
+
+    bar.addEventListener('pointerdown', (event) => {
+      if (event.button !== 0) return;
+      if (event.target.closest('button')) return;
+      const rect = host.getBoundingClientRect();
+      dragging = true;
+      startX = event.clientX;
+      startY = event.clientY;
+      originLeft = rect.left;
+      originTop = rect.top;
+      host.style.left = `${rect.left}px`;
+      host.style.top = `${rect.top}px`;
+      host.style.right = 'auto';
+      host.style.bottom = 'auto';
+      bar.classList.add('is-dragging');
+      try {
+        bar.setPointerCapture(event.pointerId);
+      } catch {
+        /* 某些页面会拦截指针捕获，退化为普通拖动 */
+      }
+      event.preventDefault();
+    });
+
+    bar.addEventListener('pointermove', (event) => {
+      if (!dragging) return;
+      const rect = host.getBoundingClientRect();
+      const maxLeft = Math.max(8, window.innerWidth - rect.width - 8);
+      const maxTop = Math.max(8, window.innerHeight - rect.height - 8);
+      const nextLeft = Math.min(Math.max(8, originLeft + event.clientX - startX), maxLeft);
+      const nextTop = Math.min(Math.max(8, originTop + event.clientY - startY), maxTop);
+      host.style.left = `${nextLeft}px`;
+      host.style.top = `${nextTop}px`;
+    });
+
+    bar.addEventListener('pointerup', end);
+    bar.addEventListener('pointercancel', end);
   }
 
   function setStatus(text) {
     if (ui) ui.status.textContent = text;
+  }
+
+  function showRetry(visible) {
+    if (ui) ui.retry.hidden = !visible;
   }
 
   function showNotice(text, action) {
@@ -144,17 +239,68 @@
     return element.getClientRects().length > 0;
   }
 
-  function closestBlock(element) {
+  /**
+   * 找正文容器：多个候选时取文字最多的那个，且至少要有 400 字，
+   * 否则退回整页（整页模式下仍受下面的安全规则约束）。
+   */
+  function resolveRoot() {
+    let best = null;
+    let bestLength = 0;
+    document.querySelectorAll(ROOT_SELECTOR).forEach((node) => {
+      if (!isVisible(node)) return;
+      const length = (node.innerText || '').length;
+      if (length > bestLength) {
+        best = node;
+        bestLength = length;
+      }
+    });
+    return best && bestLength >= 400 ? best : document.body;
+  }
+
+  /**
+   * 这个块能不能安全承载一条译文：
+   * 自身不是 flex / grid、父级不是 flex / grid、不落在链接 / 按钮 / 导航 / 表单里。
+   * 站点把按钮做成 flex 容器时，往里插 div 会把按钮文字挤成竖排，这里直接跳过。
+   */
+  function isSafeBlock(block, cache) {
+    if (!block || !block.isConnected) return false;
+    const cached = cache.get(block);
+    if (cached !== undefined) return cached;
+
+    let safe = true;
+    if (block.closest(NO_INSERT_SELECTOR) || block.closest(SKIP_SELECTOR)) {
+      safe = false;
+    } else {
+      const style = getComputedStyle(block);
+      if (/flex|grid/.test(style.display) || style.display === 'inline' || style.display === 'contents') {
+        safe = false;
+      } else {
+        const parentStyle = block.parentElement ? getComputedStyle(block.parentElement) : null;
+        if (parentStyle && /flex|grid/.test(parentStyle.display)) safe = false;
+      }
+    }
+    cache.set(block, safe);
+    return safe;
+  }
+
+  /** 文本节点归属的文字块：优先语义块，其次「只有行内内容的 div」 */
+  function resolveBlock(element, cache) {
+    if (!element) return null;
     const block = element.closest(BLOCK_SELECTOR);
-    if (block) return block;
-    // 没有语义块时退回父元素，但只取「不含其它文字子元素」的叶子节点，避免整块重复翻译
-    const parent = element.parentElement;
-    if (!parent || parent === document.body || parent === document.documentElement) return null;
-    return parent;
+    if (block) return isSafeBlock(block, cache) ? block : null;
+
+    const div = element.closest('div');
+    if (!div || div.querySelector(BLOCK_SELECTOR)) return null;
+    const text = (div.textContent || '').trim();
+    if (text.length < 24) return null;
+    return isSafeBlock(div, cache) ? div : null;
   }
 
   function collectUnits() {
-    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+    const root = resolveRoot();
+    const safeCache = new Map();
+
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
       acceptNode(node) {
         const text = node.nodeValue;
         if (!text || text.trim().length < 2) return NodeFilter.FILTER_REJECT;
@@ -169,7 +315,7 @@
     const grouped = new Map();
     let node = walker.nextNode();
     while (node) {
-      const block = closestBlock(node.parentElement);
+      const block = resolveBlock(node.parentElement, safeCache);
       if (block) {
         const entry = grouped.get(block) || { block, nodes: [], text: '' };
         const value = node.nodeValue.replace(/\s+/g, ' ').trim();
@@ -201,7 +347,8 @@
         const key = unit.text.toLowerCase();
         if (seen.has(key)) return false;
         seen.add(key);
-        return true;
+        // 已经是中文的块不再翻，避免把中文注释再改一遍
+        return !looksChinese(unit.text);
       })
       .slice(0, MAX_UNITS);
   }
@@ -293,17 +440,17 @@
   /* ------------------------------ 应用 ------------------------------ */
 
   function insertTranslation(unit, translated) {
+    const block = unit.block;
+    if (!block || !block.parentElement) return null;
     const node = document.createElement('div');
     node.className = 'rb-pt-translation';
     node.setAttribute(MARK, '1');
     node.textContent = translated;
-    const block = unit.block;
-    if (!block || !block.parentElement) return null;
-    // 表格单元格里直接追加，插到单元格外面会破坏表格结构
-    if (block.tagName === 'TD' || block.tagName === 'TH') {
+    // 列表项与表格单元格把译文放进块内，插到外面会多出一层、破坏结构
+    if (NESTED_BLOCKS.has(block.tagName)) {
       block.append(node);
     } else {
-      block.parentElement.insertBefore(node, block.nextSibling);
+      block.insertAdjacentElement('afterend', node);
     }
     state.inserted.push(node);
     return node;
@@ -312,6 +459,12 @@
   function removeTranslations() {
     state.inserted.forEach((node) => node.remove());
     state.inserted = [];
+    state.hidden = false;
+    if (ui) {
+      ui.toggle.textContent = '隐藏译文';
+      ui.toggle.hidden = true;
+      ui.restore.hidden = true;
+    }
   }
 
   async function runTranslation() {
@@ -324,7 +477,10 @@
 
     state.running = true;
     state.stopped = false;
-    if (ui) ui.stop.hidden = false;
+    if (ui) {
+      ui.stop.hidden = false;
+      ui.retry.hidden = true;
+    }
     const total = state.units.length;
 
     try {
@@ -388,6 +544,7 @@
         ui.stop.hidden = true;
         ui.toggle.hidden = state.inserted.length === 0;
         ui.restore.hidden = state.inserted.length === 0;
+        ui.retry.hidden = !state.stopped;
         setStatus(state.stopped
           ? `已停止，已翻译 ${state.inserted.length} 处`
           : `完成，共翻译 ${state.inserted.length} 处${state.failed ? `，${state.failed} 处失败` : ''}`);
@@ -411,6 +568,10 @@
 
     const collected = collectUnits();
     const samples = collected.slice(0, 12).map((unit) => unit.text).join(' ');
+    if (!collected.length) {
+      setStatus('没有找到可翻译的正文');
+      return;
+    }
     if (looksChinese(samples)) {
       setStatus('这个页面看起来已经是中文');
       return;
@@ -440,9 +601,11 @@
 
   window.__rbPageTranslate = {
     show() {
-      if (ui) setStatus(state.running ? '正在翻译…' : ui.status.textContent);
+      if (!ui) return;
+      if (!state.running) setStatus(ui.status.textContent);
+      ui.host.classList.remove('is-folded');
     }
   };
 
-  start();
+  void start();
 })();

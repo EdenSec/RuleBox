@@ -9,9 +9,9 @@
   bottom: 16px;
   z-index: 2147483647;
   display: block;
-  max-width: min(520px, calc(100vw - 32px));
+  max-width: min(560px, calc(100vw - 24px));
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
-  font-size: 12px;
+  font-size: 12.5px;
   line-height: 1.5;
   color: #e6edf3;
   text-align: left;
@@ -21,7 +21,7 @@
 #rb-pt-root .rb-pt-notice {
   display: flex !important;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   padding: 8px 10px;
   background: #0d1117;
   border: 1px solid #30363d;
@@ -30,11 +30,38 @@
   flex-wrap: wrap;
 }
 
+#rb-pt-root .rb-pt-bar {
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+}
+
+#rb-pt-root .rb-pt-bar.is-dragging {
+  cursor: grabbing;
+}
+
+#rb-pt-root .rb-pt-grip {
+  color: #484f58;
+  font-size: 13px;
+  letter-spacing: -1px;
+  cursor: grab;
+}
+
 #rb-pt-root .rb-pt-notice {
   margin-top: 6px;
   background: #161b22;
-  font-size: 11.5px;
+  font-size: 12px;
   color: #8b949e;
+  gap: 8px;
+}
+
+#rb-pt-root .rb-pt-notice[hidden] {
+  display: none !important;
+}
+
+#rb-pt-root .rb-pt-notice-text {
+  flex: 1 1 180px;
+  overflow-wrap: anywhere;
 }
 
 #rb-pt-root .rb-pt-title {
@@ -45,9 +72,12 @@
 
 #rb-pt-root .rb-pt-status {
   flex: 1 1 auto;
-  min-width: 90px;
+  min-width: 84px;
+  max-width: 260px;
   color: #8b949e;
-  overflow-wrap: anywhere;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 #rb-pt-root .rb-pt-btn {
@@ -55,16 +85,21 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  padding: 4px 9px;
+  min-height: 24px;
+  padding: 3px 9px;
   border: 1px solid #30363d;
   border-radius: 6px;
   background: #1c2128;
   color: #e6edf3;
   font-family: inherit;
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.4;
   cursor: pointer;
   white-space: nowrap;
+}
+
+#rb-pt-root .rb-pt-btn[hidden] {
+  display: none !important;
 }
 
 #rb-pt-root .rb-pt-btn:hover {
@@ -72,10 +107,16 @@
   border-color: #3d444d;
 }
 
+#rb-pt-root .rb-pt-btn:focus-visible {
+  outline: 2px solid #3fb950;
+  outline-offset: 1px;
+}
+
 #rb-pt-root .rb-pt-btn--ghost {
   background: transparent;
   border-color: transparent;
   color: #8b949e;
+  padding: 3px 6px;
 }
 
 #rb-pt-root .rb-pt-btn--ghost:hover {
@@ -83,11 +124,22 @@
   color: #e6edf3;
 }
 
+/* 收起后只剩拖动点、标题与两个图标，避免长期挡住页面右下角 */
+#rb-pt-root.is-folded .rb-pt-bar {
+  padding: 5px 8px;
+  gap: 4px;
+}
+
+#rb-pt-root.is-folded .rb-pt-status,
+#rb-pt-root.is-folded .rb-pt-btn:not(.rb-pt-btn--ghost) {
+  display: none !important;
+}
+
 /* 译文对照行：跟着页面正文排版走，只加一条左侧标记和浅底色 */
 .rb-pt-translation {
   display: block !important;
   margin: 4px 0 10px !important;
-  padding: 6px 10px !important;
+  padding: 5px 10px !important;
   border-left: 3px solid #3fb950 !important;
   border-radius: 4px !important;
   background: rgba(63, 185, 80, 0.08) !important;
@@ -96,6 +148,20 @@
   line-height: 1.7 !important;
   white-space: pre-wrap !important;
   text-align: inherit !important;
+  overflow-wrap: anywhere !important;
+}
+
+/* 列表项、表格单元格里的译文：不额外撑出缩进 */
+li > .rb-pt-translation,
+dd > .rb-pt-translation,
+td > .rb-pt-translation,
+th > .rb-pt-translation {
+  margin: 4px 0 0 !important;
+  padding: 4px 8px !important;
+}
+
+th > .rb-pt-translation {
+  font-weight: inherit !important;
 }
 
 @media (max-width: 520px) {
@@ -103,6 +169,10 @@
     right: 8px;
     bottom: 8px;
     left: 8px;
+    max-width: none;
+  }
+
+  #rb-pt-root .rb-pt-status {
     max-width: none;
   }
 }
