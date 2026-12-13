@@ -59,8 +59,6 @@
   let rotation = 0;
 
   let loadToken = 0;
-  let pendingFlip = false;
-  let flipRect = null;
   let animationTimer = 0;
   let resizeTimer = 0;
   let toastTimer = 0;
@@ -209,8 +207,6 @@
     const at = items.findIndex((item) => item.element === img);
     gallery = items;
     index = at < 0 ? 0 : at;
-    flipRect = img.getBoundingClientRect();
-    pendingFlip = true;
     buildUi();
     showPreview();
   }
@@ -427,7 +423,6 @@
       const at = Number(thumb.dataset.index);
       if (!Number.isInteger(at) || at === index) return;
       index = Math.min(gallery.length - 1, Math.max(0, at));
-      pendingFlip = false;
       renderItem();
     });
 
@@ -482,6 +477,8 @@
     refs.img.hidden = false;
     refs.img.classList.remove('is-animating');
     refs.img.style.transform = '';
+    // 新图解码完成前先不显示，避免旧图或半张图以 100% 比例闪一下
+    refs.img.style.opacity = '0';
     refs.img.alt = item.alt || item.name;
     // 加载完成前先保持居中，避免缓存的图片按左上角对齐闪一下
     refs.img.style.transform = 'translate(-50%, -50%) scale(1)';
@@ -509,20 +506,17 @@
     refs.spinner.hidden = true;
     refs.error.hidden = true;
     refs.img.hidden = false;
+    refs.img.style.opacity = '1';
 
+    // 加载完成直接落到适应比例，不做过渡：
+    // 之前这里带过渡，切图时会从 100% 缩到适应比例，看起来像每张都有入场特效
     computeFit();
-    if (pendingFlip) {
-      pendingFlip = false;
-      flipFromSource();
-    } else {
-      applyTransform(true);
-    }
+    applyTransform(false);
     updateInfo();
   }
 
   function onImageError() {
     if (!open) return;
-    pendingFlip = false;
     refs.spinner.hidden = true;
     refs.img.hidden = true;
     refs.error.hidden = false;
@@ -685,55 +679,11 @@
     resetView(true);
   }
 
-  /**
-   * 从缩略图原位放大：先把图片摆到源图的位置与大小，再过渡到适应窗口。
-   * 源图可能已经滚出屏幕或尺寸异常，取不到就退回普通淡入。
-   */
-  function flipFromSource() {
-    const rect = flipRect;
-    flipRect = null;
-    if (!rect || rect.width < 8 || rect.height < 8) {
-      applyTransform(true);
-      return;
-    }
-    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
-      applyTransform(false);
-      return;
-    }
-    const stageRect = refs.stage.getBoundingClientRect();
-    const centerX = stageRect.left + stageRect.width / 2;
-    const centerY = stageRect.top + stageRect.height / 2;
-    const sourceWidth = rotation % 180 === 0 ? naturalWidth : naturalHeight;
-    const startScale = rect.width / sourceWidth;
-    if (!Number.isFinite(startScale) || startScale <= 0) {
-      applyTransform(true);
-      return;
-    }
-
-    const startTx = rect.left + rect.width / 2 - centerX;
-    const startTy = rect.top + rect.height / 2 - centerY;
-    const img = refs.img;
-    img.classList.remove('is-animating');
-    img.style.transform = `translate(-50%, -50%) translate(${round(startTx)}px, ${round(startTy)}px) scale(${round(startScale, 4)})`;
-    void img.offsetWidth;
-
-    window.requestAnimationFrame(() => {
-      if (!open) return;
-      img.classList.add('is-animating');
-      img.style.transform = `translate(-50%, -50%) translate(0px, 0px) scale(${round(fit, 4)})`;
-      window.setTimeout(() => {
-        if (!open) return;
-        applyTransform(false);
-      }, ANIMATION_MS);
-    });
-  }
-
   function step(delta) {
     if (!open || gallery.length <= 1) return;
     const next = core.nextIndex(index, gallery.length, delta);
     if (next === index) return;
     index = next;
-    pendingFlip = false;
     renderItem();
   }
 
@@ -1039,7 +989,6 @@
         event.preventDefault();
         if (gallery.length) {
           index = 0;
-          pendingFlip = false;
           renderItem();
         }
         break;
@@ -1047,7 +996,6 @@
         event.preventDefault();
         if (gallery.length) {
           index = gallery.length - 1;
-          pendingFlip = false;
           renderItem();
         }
         break;
@@ -1106,8 +1054,6 @@
     if (!open || !host) return;
     open = false;
     loadToken += 1;
-    pendingFlip = false;
-    flipRect = null;
     pointers = new Map();
     drag = null;
     pinch = null;
@@ -1124,6 +1070,7 @@
       host.classList.remove('is-closing');
       refs.img.removeAttribute('src');
       refs.img.style.transform = '';
+      refs.img.style.opacity = '';
       refs.thumbs.replaceChildren();
       refs.toast.hidden = true;
       refs.toast.classList.remove('is-visible');

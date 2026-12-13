@@ -2,7 +2,7 @@
 
 <div align="center">
 
-![Version](https://img.shields.io/badge/version-2.8.13-blue) ![Chrome](https://img.shields.io/badge/Chrome-116%2B-green) ![Edge](https://img.shields.io/badge/Edge-116%2B-green) ![Manifest](https://img.shields.io/badge/Manifest-V3-3fb950) ![License](https://img.shields.io/badge/license-MIT-3fb950) ![Build](https://img.shields.io/badge/build-none-3fb950) ![Backend](https://img.shields.io/badge/backend-none-3fb950) ![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)
+![Version](https://img.shields.io/badge/version-2.8.14-blue) ![Chrome](https://img.shields.io/badge/Chrome-116%2B-green) ![Edge](https://img.shields.io/badge/Edge-116%2B-green) ![Manifest](https://img.shields.io/badge/Manifest-V3-3fb950) ![License](https://img.shields.io/badge/license-MIT-3fb950) ![Build](https://img.shields.io/badge/build-none-3fb950) ![Backend](https://img.shields.io/badge/backend-none-3fb950) ![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)
 
 **面向网络安全工程师的浏览器速取面板** — 测绘语法、安全测试 Payload、聚合查询、AI 助手、中英翻译、加解密工具箱、笔记本与 GitHub 图片预览，收进一个面板，一键复制。
 
@@ -33,6 +33,11 @@
 
 目前内置 **963 条语法、540 条 Payload、20 条 AI 提示词**，全部可搜索、可筛选、可收藏。
 
+### v2.8.14 修复
+
+- **去掉图片切换时的自动缩放**：此前每张新图会先按 100% 居中，再过渡到适应窗口的比例，切图时会看到一下放大效果；现在解码完成直接以适应比例出现，不再有入场动画
+- **首次打开也改为整层淡入**：不再从缩略图位置放大；用户主动点缩放、双击、旋转时仍保留短过渡，不影响手感
+
 ### v2.8.13 修复
 
 - **提升 GitHub 图片预览的注入兼容性**：点击监听从 `document` 捕获提前到 `window` 捕获，避免页面更早注册的处理器调用 `stopImmediatePropagation` 把我们的监听吃掉；真实 README 的 `.markdown-body` 结构与图片外链判定已核对通过
@@ -40,7 +45,7 @@
 
 ### v2.8.12 新增
 
-- **GitHub 图片就地预览**：README、Issue、PR、Wiki、Gist 里的图片被 `<a>` 包着，点一下原本会整页跳到图片地址或 blob 页，加载慢还得后退。现在点击直接在当前页打开灯箱，原图从缩略图位置放大，关闭后回到原处；设置页「功能开关」里可随时关掉
+- **GitHub 图片就地预览**：README、Issue、PR、Wiki、Gist 里的图片被 `<a>` 包着，点一下原本会整页跳到图片地址或 blob 页，加载慢还得后退。现在点击直接在当前页打开灯箱，关闭后回到原处；设置页「功能开关」里可随时关掉
 - **只接管该接管的点击**：图片直链、GitHub 附件、blob 与 raw 页会被接管；指向站点首页、文档、盾牌徽章的外链保持原生跳转，不破坏 README 里正常的导航链接。Ctrl / Cmd / Shift 点击仍按浏览器原生方式开新标签
 - **丝滑阅读交互**：滚轮以光标为锚缩放（放大时光标下的内容不漂移）、双指捏合、双击在适应窗口与 100% 之间切换、拖拽平移带边界限制、旋转 90°、适应窗口与原始大小一键切换；放大到边缘不会把图片拖出屏幕
 - **同页多图串联**：按最近的 Markdown 容器自动成组，左右按钮、方向键、Home / End 与移动端左右滑动都能换图，底部缩略图条跟随高亮；相邻图片预加载，切换不闪白
