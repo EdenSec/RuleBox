@@ -1,0 +1,160 @@
+/**
+ * GitHub 图片预览纯函数测试。
+ * 内容脚本用全局变量共享实现，这里用 vm 加载同一份文件，
+ * 保证测的就是线上跑的那套判定，不是另抄一份。
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
+
+import { mergeSettings } from '../src/core/defaults.js';
+
+const source = readFileSync(new URL('../src/content/image-preview-core.js', import.meta.url), 'utf8');
+// vm 的新上下文只有 ECMAScript 内建对象，URL 要显式传入
+const sandbox = { module: { exports: {} }, URL };
+vm.runInNewContext(source, sandbox, { filename: 'image-preview-core.js' });
+const core = sandbox.module.exports;
+
+const PAGE = 'https://github.com/owner/repo';
+
+test('图片地址判定只看路径后缀', () => {
+  assert.equal(core.isImageUrl('https://x.test/a/b/demo.PNG?raw=true'), true);
+  assert.equal(core.isImageUrl('https://x.test/a/b/demo.webp#top'), true);
+  assert.equal(core.isImageUrl('/docs/demo.svg'), true);
+  assert.equal(core.isImageUrl('https://x.test/a.png/extra'), false);
+  assert.equal(core.isImageUrl('https://x.test/a.pdf'), false);
+  assert.equal(core.isImageUrl(''), false);
+});
+
+test('只接管“点开还是在看这张图”的链接', () => {
+  assert.equal(core.shouldInterceptAnchor('', PAGE), true);
+  assert.equal(core.shouldInterceptAnchor('#preview', PAGE), true);
+  assert.equal(core.shouldInterceptAnchor('/owner/repo/raw/main/demo.png', PAGE), true);
+  assert.equal(core.shouldInterceptAnchor('https://github.com/owner/repo/blob/main/docs/demo.png', PAGE), true);
+  assert.equal(core.shouldInterceptAnchor('https://github.com/user-attachments/assets/8cf1', PAGE), true);
+  assert.equal(core.shouldInterceptAnchor('https://raw.githubusercontent.com/owner/repo/main/demo.png', PAGE), true);
+  // 徽章、Logo 指向的站点与文档保持原生跳转
+  assert.equal(core.shouldInterceptAnchor('https://img.shields.io/badge/build-passing', PAGE), false);
+  assert.equal(core.shouldInterceptAnchor('https://example.com/docs', PAGE), false);
+  assert.equal(core.shouldInterceptAnchor('mailto:test@example.com', PAGE), false);
+});
+
+test('原图优先用图片型外链，其次用实际加载地址', () => {
+  assert.equal(
+    core.chooseOriginalUrl({
+      anchorHref: 'https://cdn.test/full/demo.png',
+      currentSrc: 'https://github.com/owner/repo/raw/main/demo.png',
+      pageUrl: PAGE
+    }),
+    'https://cdn.test/full/demo.png'
+  );
+  assert.equal(
+    core.chooseOriginalUrl({
+      anchorHref: '/owner/repo/blob/main/demo.png',
+      currentSrc: 'https://github.com/owner/repo/raw/main/demo.png',
+      pageUrl: PAGE
+    }),
+    'https://github.com/owner/repo/raw/main/demo.png'
+  );
+  assert.equal(
+    core.chooseOriginalUrl({ anchorHref: '', currentSrc: '', src: '/raw/main/demo.png', pageUrl: PAGE }),
+    '/raw/main/demo.png'
+  );
+});
+
+test('下载文件名去路径、解码并清理非法字符', () => {
+  assert.equal(
+    core.fileNameFromUrl('https://github.com/o/r/raw/main/docs/%E6%BC%94%E7%A4%BA%E5%9B%BE.png?raw=true'),
+    '演示图.png'
+  );
+  assert.equal(core.fileNameFromUrl('https://x.test/a/a%3Ab.png'), 'a-b.png');
+  assert.equal(core.fileNameFromUrl('https://x.test/', '截图 1'), '截图 1');
+  assert.equal(core.fileNameFromUrl('', ''), 'image');
+  assert.equal(core.fileNameFromUrl('https://x.test/...hidden.png'), 'hidden.png');
+});
+
+test('适应窗口按旋转后的尺寸计算，小图最多放大两倍', () => {
+  const base = { viewportWidth: 1200, viewportHeight: 700 };
+  assert.equal(core.fitScale({ ...base, imageWidth: 1600, imageHeight: 900, rotation: 0 }), 0.75);
+  assert.equal(core.fitScale({ ...base, imageWidth: 400, imageHeight: 800, rotation: 0 }), 0.875);
+  assert.equal(core.fitScale({ ...base, imageWidth: 1600, imageHeight: 900, rotation: 90 }), 700 / 1600);
+  assert.equal(core.fitScale({ viewportWidth: 1000, viewportHeight: 1000, imageWidth: 20, imageHeight: 20 }), 2);
+  assert.equal(core.fitScale({ imageWidth: 0, imageHeight: 0, viewportWidth: 100, viewportHeight: 100 }), 1);
+});
+
+test('以光标为锚缩放时，缩放点下的内容不漂移', () => {
+  const plain = core.zoomAtPoint({
+    scale: 1, tx: 0, ty: 0, nextScale: 2, pointX: 100, pointY: -50, rotation: 0
+  });
+  assert.equal(plain.scale, 2);
+  assert.ok(Math.abs(plain.tx - -100) < 1e-9);
+  assert.ok(Math.abs(plain.ty - 50) < 1e-9);
+
+  const rotation = 90;
+  const start = { scale: 1.3, tx: 24, ty: -18, rotation };
+  const nextScale = 2.7;
+  const pointX = 183;
+  const pointY = -64;
+
+  // 把锚点换算成图像本地坐标，再正向投影，缩放前后应落在同一屏幕位置
+  const rad = (rotation * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const dx = pointX - start.tx;
+  const dy = pointY - start.ty;
+  const localX = (dx * cos + dy * sin) / start.scale;
+  const localY = (-dx * sin + dy * cos) / start.scale;
+
+  const result = core.zoomAtPoint({ ...start, nextScale, pointX, pointY });
+  const screenX = localX * nextScale * cos - localY * nextScale * sin + result.tx;
+  const screenY = localX * nextScale * sin + localY * nextScale * cos + result.ty;
+  assert.ok(Math.abs(screenX - pointX) < 1e-9);
+  assert.ok(Math.abs(screenY - pointY) < 1e-9);
+});
+
+test('平移边界：小图居中，大图最多贴到边缘', () => {
+  // vm 里创建的对象原型与当前上下文不同，逐字段比较
+  const small = core.clampTranslate({
+    scale: 1, tx: 999, ty: -999, imageWidth: 100, imageHeight: 100, viewportWidth: 1000, viewportHeight: 800
+  });
+  assert.equal(small.tx, 0);
+  assert.equal(small.ty, 0);
+
+  const large = core.clampTranslate({
+    scale: 1, tx: 999, ty: -999, imageWidth: 2000, imageHeight: 1000, viewportWidth: 1000, viewportHeight: 800
+  });
+  assert.equal(large.tx, 500);
+  assert.equal(large.ty, -100);
+
+  const rotated = core.clampTranslate({
+    scale: 1, tx: 30, ty: 900, imageWidth: 2000, imageHeight: 1000, viewportWidth: 1000, viewportHeight: 800, rotation: 90
+  });
+  assert.equal(rotated.tx, 0);
+  assert.equal(rotated.ty, 600);
+});
+
+test('索引、步进与比例文案', () => {
+  assert.equal(core.nextIndex(0, 3, -1), 0);
+  assert.equal(core.nextIndex(2, 3, 1), 2);
+  assert.equal(core.nextIndex(1, 3, 1), 2);
+  assert.equal(core.nextIndex(1, 0, 1), 0);
+  assert.equal(core.nextIndex(1, 3, 9), 2);
+
+  assert.equal(core.stepScale(1, 1), 1.25);
+  assert.equal(core.stepScale(1, -1), 0.8);
+
+  assert.equal(core.normalizeRotation(-90), 270);
+  assert.equal(core.normalizeRotation(450), 90);
+  assert.equal(core.normalizeRotation(0), 0);
+
+  assert.equal(core.formatPercent(0.754), '75%');
+  assert.equal(core.formatPercent(1), '100%');
+  assert.equal(core.formatPercent(0), '100%');
+});
+
+test('设置里默认开启，只有显式关闭才生效', () => {
+  assert.equal(mergeSettings({}).features.githubImagePreview, true);
+  assert.equal(mergeSettings({ features: {} }).features.githubImagePreview, true);
+  assert.equal(mergeSettings({ features: { githubImagePreview: false } }).features.githubImagePreview, false);
+});

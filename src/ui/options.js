@@ -1369,6 +1369,7 @@ function fillAll() {
   $('#opt-show-risk').checked = Boolean(settings.ui.showRiskBadges);
   $('#opt-side-panel').checked = Boolean(settings.features.sidePanel);
   $('#opt-context-menu').checked = Boolean(settings.features.contextMenu);
+  $('#opt-github-image-preview').checked = settings.features.githubImagePreview !== false;
   $('#opt-ai-feature').checked = Boolean(settings.features.ai);
   $('#opt-update-check').checked = settings.features.updateCheck !== false;
 
@@ -1470,6 +1471,8 @@ function bindGeneral() {
   bindCheckbox('#opt-show-risk', (draft, checked) => { draft.ui.showRiskBadges = checked; });
   bindCheckbox('#opt-side-panel', (draft, checked) => { draft.features.sidePanel = checked; }, () => notifyBackground());
   bindCheckbox('#opt-context-menu', (draft, checked) => { draft.features.contextMenu = checked; }, () => notifyBackground());
+  // 内容脚本监听 storage 变化，切换后已打开的 GitHub 标签页立即生效
+  bindCheckbox('#opt-github-image-preview', (draft, checked) => { draft.features.githubImagePreview = checked; });
   // 双开关：features.ai 控制界面展示，ai.enabled 控制是否发起请求，两者保持同步
   bindCheckbox('#opt-ai-feature', (draft, checked) => {
     draft.features.ai = checked;

@@ -54,7 +54,9 @@ export const DEFAULT_SETTINGS = {
     // 与 ai.enabled 是同一个逻辑开关（通用页 / AI 页两处入口），读取配置时统一以 ai.enabled 为准
     ai: false,
     // 后台定时读取发布仓库的 manifest.json 并提示新版本
-    updateCheck: true
+    updateCheck: true,
+    // GitHub 的 README / Issue / PR / Wiki / Gist 里点图片就地放大，不跳转新页面
+    githubImagePreview: true
   },
   search: {
     // 聚合查询总开关（关闭后面板仍保留入口提示，但不会发起任何测绘 API 请求）
@@ -197,6 +199,8 @@ export function mergeSettings(input) {
 
   // 更新提醒开关：只有明确写入 false 才关闭，旧配置缺字段时保持默认开启
   merged.features.updateCheck = merged.features.updateCheck !== false;
+  // GitHub 图片预览同理：默认开启，旧配置没有该字段时不受影响
+  merged.features.githubImagePreview = merged.features.githubImagePreview !== false;
 
   // ai.enabled 与 features.ai 分别对应“AI 助手”分区与“通用”分区的同一个开关；
   // 历史配置可能只改过其中一个，这里统一归一化，避免两处显示相反、面板提示与实际请求行为不一致

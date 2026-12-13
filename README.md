@@ -2,9 +2,9 @@
 
 <div align="center">
 
-![Version](https://img.shields.io/badge/version-2.8.4-blue) ![Chrome](https://img.shields.io/badge/Chrome-116%2B-green) ![Edge](https://img.shields.io/badge/Edge-116%2B-green) ![Manifest](https://img.shields.io/badge/Manifest-V3-3fb950) ![License](https://img.shields.io/badge/license-MIT-3fb950) ![Build](https://img.shields.io/badge/build-none-3fb950) ![Backend](https://img.shields.io/badge/backend-none-3fb950) ![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)
+![Version](https://img.shields.io/badge/version-2.8.12-blue) ![Chrome](https://img.shields.io/badge/Chrome-116%2B-green) ![Edge](https://img.shields.io/badge/Edge-116%2B-green) ![Manifest](https://img.shields.io/badge/Manifest-V3-3fb950) ![License](https://img.shields.io/badge/license-MIT-3fb950) ![Build](https://img.shields.io/badge/build-none-3fb950) ![Backend](https://img.shields.io/badge/backend-none-3fb950) ![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)
 
-**面向网络安全工程师的浏览器速取面板** — 测绘语法、安全测试 Payload、聚合查询、AI 助手、中英翻译、加解密工具箱，六者合一，一键复制。
+**面向网络安全工程师的浏览器速取面板** — 测绘语法、安全测试 Payload、聚合查询、AI 助手、中英翻译、加解密工具箱、笔记本与 GitHub 图片预览，收进一个面板，一键复制。
 
 <sub>RuleBox — a local-first browser panel for security recon syntax, payloads, and AI-assisted query generation.</sub>
 
@@ -29,8 +29,19 @@
 - 🌐 **翻译**：粘贴请求包 / 响应包 / 代码 / 文档里的英文，即时给出中文；Chrome 138+ 使用内置本地模型，离线、不上传原文，也可切换 AI 精翻；打开的是 PDF 时进入对照阅读页，左原页右译文逐页读完整篇论文；普通网页可以一键整页翻译，原文与译文逐段对照
 - 🧰 **加解密工具箱**：Base64 / URL / Hex / Base32 / Base58 / JWT / ROT13 等编码解码，MD5 / SHA / HMAC 哈希，AES / RC4 / XOR 加解密，支持哈希格式识别与可选的反查平台对接；另有公网 IP 查询（附内网 IP 查看指引）与当前站点 Cookie / Authorization 请求头提取
 - 📝 **笔记本**：面板顶部一键打开，随手记录知识点与研究笔记；默认阅读模式防误删，可切换编辑并撤销 / 重做，编辑内容自动草稿、弹窗关闭后也不丢；支持富文本、图片粘贴/上传/拖拽，内容存本机 IndexedDB，可搜索、阅读、删除，支持一键备份与恢复，并导出为 TXT / DOCX / PDF
+- 🖼️ **GitHub 图片预览**：在 GitHub 的 README、Issue、PR、Wiki 与 Gist 里点图片就地放大，不再跳到图片地址或 blob 页；支持滚轮 / 双指缩放、拖拽、旋转、同页多图切换与缩略图条、下载、复制地址和键盘快捷键，界面跟 GitHub 暗色阅读节奏一致
 
 目前内置 **963 条语法、540 条 Payload、20 条 AI 提示词**，全部可搜索、可筛选、可收藏。
+
+### v2.8.12 新增
+
+- **GitHub 图片就地预览**：README、Issue、PR、Wiki、Gist 里的图片被 `<a>` 包着，点一下原本会整页跳到图片地址或 blob 页，加载慢还得后退。现在点击直接在当前页打开灯箱，原图从缩略图位置放大，关闭后回到原处；设置页「功能开关」里可随时关掉
+- **只接管该接管的点击**：图片直链、GitHub 附件、blob 与 raw 页会被接管；指向站点首页、文档、盾牌徽章的外链保持原生跳转，不破坏 README 里正常的导航链接。Ctrl / Cmd / Shift 点击仍按浏览器原生方式开新标签
+- **丝滑阅读交互**：滚轮以光标为锚缩放（放大时光标下的内容不漂移）、双指捏合、双击在适应窗口与 100% 之间切换、拖拽平移带边界限制、旋转 90°、适应窗口与原始大小一键切换；放大到边缘不会把图片拖出屏幕
+- **同页多图串联**：按最近的 Markdown 容器自动成组，左右按钮、方向键、Home / End 与移动端左右滑动都能换图，底部缩略图条跟随高亮；相邻图片预加载，切换不闪白
+- **常用动作集中在顶部**：下载原图、复制原图地址、在新标签打开原图；下载走同源 fetch，跨域被拦时自动复制地址并提示，不额外申请下载权限
+- **深色中性界面与三端适配**：桌面、平板、手机分别是单行 / 双行工具栏，缩略图条与提示自动收放；界面用 DOM API 构建，规避 GitHub 严格 CSP 与 Trusted Types；支持 `prefers-reduced-motion`
+- **新增单元测试**：地址接管判定、原图与文件名解析、旋转后的适应比例、光标锚点缩放、平移边界加入回归测试（共 75 项）
 
 ### v2.8.11 优化
 

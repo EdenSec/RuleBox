@@ -1,0 +1,588 @@
+/**
+ * GitHub 图片预览样式
+ *
+ * 只作用于扩展自己插入的 #rb-gip-root，以及鼠标悬停时的 cursor 提示，
+ * 不改动 GitHub 页面原有排版。配色沿 GitHub 暗色的中性灰，不使用彩色渐变。
+ */
+
+#rb-gip-root {
+  --rb-gip-text: #e6edf3;
+  --rb-gip-muted: #9aa7b4;
+  --rb-gip-faint: #6e7b89;
+  --rb-gip-line: rgba(255, 255, 255, 0.13);
+  --rb-gip-panel: rgba(22, 26, 30, 0.9);
+  --rb-gip-hover: rgba(255, 255, 255, 0.08);
+  --rb-gip-accent: #58a6ff;
+  --rb-gip-danger: #ffb3ae;
+}
+
+html.rb-gip-on .markdown-body img.rb-gip-zoomable {
+  cursor: zoom-in !important;
+}
+
+#rb-gip-root:not([hidden]) {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483000;
+  display: block;
+  overflow: hidden;
+  overscroll-behavior: none;
+  opacity: 0;
+  color-scheme: dark;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  transition: opacity 0.16s ease;
+}
+
+#rb-gip-root.is-open {
+  opacity: 1;
+}
+
+#rb-gip-root[hidden] {
+  display: none !important;
+}
+
+#rb-gip-root *,
+#rb-gip-root *::before,
+#rb-gip-root *::after {
+  box-sizing: border-box;
+}
+
+#rb-gip-root .rb-gip-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(9, 11, 13, 0.93);
+  -webkit-backdrop-filter: blur(3px);
+  backdrop-filter: blur(3px);
+}
+
+/* ------------------------------ 顶部工具栏 ------------------------------ */
+
+#rb-gip-root .rb-gip-topbar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  transition: transform 0.18s ease, opacity 0.18s ease;
+}
+
+#rb-gip-root:not(.is-open) .rb-gip-topbar {
+  opacity: 0;
+  transform: translateY(-8px);
+}
+
+#rb-gip-root .rb-gip-meta {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+#rb-gip-root .rb-gip-title {
+  min-width: 0;
+  max-width: 46vw;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--rb-gip-text);
+}
+
+#rb-gip-root .rb-gip-count {
+  flex: none;
+  font-size: 12px;
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
+  color: var(--rb-gip-muted);
+}
+
+#rb-gip-root .rb-gip-tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+#rb-gip-root .rb-gip-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: #c9d4df;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+#rb-gip-root .rb-gip-btn svg {
+  width: 18px;
+  height: 18px;
+  display: block;
+}
+
+#rb-gip-root .rb-gip-btn:hover {
+  background: var(--rb-gip-hover);
+  color: #ffffff;
+}
+
+#rb-gip-root .rb-gip-btn:focus-visible,
+#rb-gip-root .rb-gip-nav:focus-visible,
+#rb-gip-root .rb-gip-thumb:focus-visible,
+#rb-gip-root .rb-gip-action:focus-visible {
+  outline: 2px solid var(--rb-gip-accent);
+  outline-offset: 2px;
+}
+
+#rb-gip-root .rb-gip-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+  background: transparent;
+  color: #c9d4df;
+}
+
+#rb-gip-root .rb-gip-zoom {
+  width: 56px;
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.2px;
+}
+
+#rb-gip-root .rb-gip-close {
+  flex: none;
+  width: 38px;
+  height: 38px;
+  margin-left: 4px;
+  border-color: var(--rb-gip-line);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+#rb-gip-root .rb-gip-close:hover {
+  background: rgba(248, 81, 73, 0.18);
+  border-color: rgba(248, 81, 73, 0.4);
+  color: var(--rb-gip-danger);
+}
+
+/* ------------------------------ 图片区域 ------------------------------ */
+
+#rb-gip-root .rb-gip-stage {
+  position: absolute;
+  inset: 64px 0 112px;
+  z-index: 1;
+  overflow: hidden;
+  touch-action: none;
+}
+
+#rb-gip-root .rb-gip-img {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  display: block;
+  max-width: none !important;
+  max-height: none !important;
+  background: transparent;
+  cursor: grab;
+  user-select: none;
+  -webkit-user-drag: none;
+  will-change: transform;
+  transform: translate(-50%, -50%);
+}
+
+#rb-gip-root .rb-gip-img.is-animating {
+  transition: transform 0.22s cubic-bezier(0.2, 0.7, 0.3, 1);
+}
+
+#rb-gip-root .rb-gip-stage.is-grabbing .rb-gip-img {
+  cursor: grabbing;
+}
+
+#rb-gip-root .rb-gip-spinner {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 30px;
+  height: 30px;
+  margin: -15px 0 0 -15px;
+  border: 2px solid rgba(255, 255, 255, 0.22);
+  border-top-color: rgba(255, 255, 255, 0.9);
+  border-radius: 50%;
+  animation: rb-gip-spin 0.8s linear infinite;
+}
+
+#rb-gip-root .rb-gip-spinner[hidden] {
+  display: none;
+}
+
+@keyframes rb-gip-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+#rb-gip-root .rb-gip-img[hidden] {
+  display: none;
+}
+
+#rb-gip-root .rb-gip-error {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  width: min(360px, calc(100vw - 48px));
+  padding: 22px 20px;
+  border: 1px solid var(--rb-gip-line);
+  border-radius: 12px;
+  background: var(--rb-gip-panel);
+  text-align: center;
+}
+
+#rb-gip-root .rb-gip-error[hidden] {
+  display: none;
+}
+
+#rb-gip-root .rb-gip-error-text {
+  margin: 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--rb-gip-muted);
+}
+
+#rb-gip-root .rb-gip-action {
+  height: 30px;
+  padding: 0 14px;
+  border: 1px solid var(--rb-gip-line);
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--rb-gip-text);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+#rb-gip-root .rb-gip-action:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+/* ------------------------------ 左右翻页 ------------------------------ */
+
+#rb-gip-root .rb-gip-nav {
+  position: absolute;
+  top: 50%;
+  z-index: 4;
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  padding: 0 0 2px;
+  border: 1px solid var(--rb-gip-line);
+  border-radius: 50%;
+  background: rgba(22, 26, 30, 0.72);
+  color: var(--rb-gip-text);
+  font-size: 26px;
+  line-height: 1;
+  cursor: pointer;
+  transform: translateY(-50%);
+  transition: background 0.15s ease, opacity 0.15s ease;
+}
+
+#rb-gip-root .rb-gip-nav:hover {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+#rb-gip-root .rb-gip-nav:disabled {
+  opacity: 0.25;
+  cursor: default;
+}
+
+#rb-gip-root .rb-gip-nav[hidden] {
+  display: none;
+}
+
+#rb-gip-root .rb-gip-prev {
+  left: 14px;
+}
+
+#rb-gip-root .rb-gip-next {
+  right: 14px;
+}
+
+/* ------------------------------ 底部信息与缩略图 ------------------------------ */
+
+#rb-gip-root .rb-gip-footer {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 12px 12px;
+  transition: transform 0.18s ease, opacity 0.18s ease;
+}
+
+#rb-gip-root:not(.is-open) .rb-gip-footer {
+  opacity: 0;
+  transform: translateY(8px);
+}
+
+#rb-gip-root .rb-gip-footer-main {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 18px;
+}
+
+#rb-gip-root .rb-gip-info {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--rb-gip-muted);
+}
+
+#rb-gip-root .rb-gip-hint {
+  margin-left: auto;
+  flex: none;
+  font-size: 11px;
+  line-height: 18px;
+  color: var(--rb-gip-faint);
+  white-space: nowrap;
+}
+
+#rb-gip-root .rb-gip-thumbs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 56px;
+  padding: 2px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+#rb-gip-root .rb-gip-thumbs[hidden] {
+  display: none;
+}
+
+#rb-gip-root .rb-gip-thumbs::-webkit-scrollbar {
+  display: none;
+}
+
+#rb-gip-root .rb-gip-thumb {
+  flex: 0 0 auto;
+  width: 72px;
+  height: 48px;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--rb-gip-line);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.04);
+  opacity: 0.62;
+  cursor: pointer;
+  transition: opacity 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
+}
+
+#rb-gip-root .rb-gip-thumb:hover {
+  opacity: 1;
+  transform: translateY(-1px);
+}
+
+#rb-gip-root .rb-gip-thumb.is-active {
+  opacity: 1;
+  border-color: var(--rb-gip-accent);
+  box-shadow: 0 0 0 1px var(--rb-gip-accent);
+}
+
+#rb-gip-root .rb-gip-thumb-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  pointer-events: none;
+}
+
+/* ------------------------------ 提示 ------------------------------ */
+
+#rb-gip-root .rb-gip-toast {
+  position: absolute;
+  left: 50%;
+  bottom: 132px;
+  z-index: 6;
+  max-width: 80vw;
+  padding: 8px 14px;
+  border: 1px solid var(--rb-gip-line);
+  border-radius: 999px;
+  background: rgba(28, 33, 38, 0.96);
+  color: var(--rb-gip-text);
+  font-size: 12px;
+  line-height: 18px;
+  text-align: center;
+  pointer-events: none;
+  opacity: 0;
+  transform: translate(-50%, 8px);
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+
+#rb-gip-root .rb-gip-toast.is-visible {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
+#rb-gip-root .rb-gip-toast[hidden] {
+  display: none;
+}
+
+#rb-gip-root .rb-gip-hidden-input {
+  position: fixed;
+  top: -1000px;
+  left: -1000px;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* ------------------------------ 响应式 ------------------------------ */
+
+@media (max-width: 640px) {
+  #rb-gip-root .rb-gip-topbar {
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 8px 8px 6px;
+  }
+
+  #rb-gip-root .rb-gip-meta {
+    order: 1;
+    max-width: calc(100% - 52px);
+  }
+
+  #rb-gip-root .rb-gip-title {
+    max-width: 40vw;
+    font-size: 12px;
+  }
+
+  #rb-gip-root .rb-gip-close {
+    order: 2;
+    margin-left: auto;
+    width: 34px;
+    height: 34px;
+  }
+
+  #rb-gip-root .rb-gip-tools {
+    order: 3;
+    width: 100%;
+    justify-content: space-between;
+    gap: 0;
+    padding-top: 4px;
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
+  }
+
+  #rb-gip-root .rb-gip-btn {
+    width: 32px;
+    height: 32px;
+  }
+
+  #rb-gip-root .rb-gip-btn svg {
+    width: 17px;
+    height: 17px;
+  }
+
+  #rb-gip-root .rb-gip-zoom {
+    width: 48px;
+  }
+
+  #rb-gip-root .rb-gip-stage {
+    inset: 104px 0 150px;
+  }
+
+  #rb-gip-root .rb-gip-nav {
+    width: 38px;
+    height: 38px;
+    font-size: 24px;
+  }
+
+  #rb-gip-root .rb-gip-prev {
+    left: 8px;
+  }
+
+  #rb-gip-root .rb-gip-next {
+    right: 8px;
+  }
+
+  #rb-gip-root .rb-gip-footer {
+    padding: 6px 8px 8px;
+    gap: 6px;
+  }
+
+  #rb-gip-root .rb-gip-hint {
+    display: none;
+  }
+
+  #rb-gip-root .rb-gip-thumbs {
+    height: 48px;
+  }
+
+  #rb-gip-root .rb-gip-thumb {
+    width: 62px;
+    height: 40px;
+  }
+
+  #rb-gip-root .rb-gip-toast {
+    bottom: 158px;
+  }
+}
+
+@media (max-height: 520px) {
+  #rb-gip-root .rb-gip-stage {
+    inset: 56px 0 88px;
+  }
+
+  #rb-gip-root .rb-gip-thumbs {
+    height: 40px;
+  }
+
+  #rb-gip-root .rb-gip-thumb {
+    width: 54px;
+    height: 34px;
+  }
+
+  #rb-gip-root .rb-gip-hint {
+    display: none;
+  }
+
+  #rb-gip-root .rb-gip-toast {
+    bottom: 96px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #rb-gip-root,
+  #rb-gip-root *,
+  #rb-gip-root *::before,
+  #rb-gip-root *::after {
+    transition: none !important;
+    animation: none !important;
+  }
+
+  #rb-gip-root .rb-gip-spinner {
+    animation: rb-gip-spin 0.8s linear infinite !important;
+  }
+}
