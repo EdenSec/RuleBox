@@ -15,8 +15,21 @@ import { requestAI } from './ai-client.js';
 /** 单次翻译上限：过长的响应包容易让本地模型长时间阻塞，超出部分明确提示 */
 export const MAX_INPUT_CHARS = 20000;
 
-/** 本地翻译单块字符数：取段落/行边界切分，保留原文换行结构 */
+/**
+ * 本地翻译单块字符数：取段落/行边界切分，保留原文换行结构。
+ * 内置模型单次输入还有 inputQuota 限制，超限会抛 QuotaExceededError，
+ * 由 translateChunkSafe 兜底二分，这里只是常规分块。
+ */
 const MAX_CHUNK_CHARS = 2400;
+
+/**
+ * AI 精翻批处理的字符预算：一次请求翻多段，避免几十页论文把每日请求数打满。
+ * 3000 字符英文大致对应 1500~2000 个中文 token，仍低于默认 4096 的输出上限。
+ */
+export const AI_BATCH_CHARS = 3000;
+
+/** 批处理时分段用的标记：单独一行，模型容易原样保留 */
+export const BATCH_SEPARATOR = '<<<SEG>>>';
 
 /** 语言模型实例缓存：按语言方向复用，避免每次粘贴都重新创建 */
 const translatorCache = new Map();
@@ -133,6 +146,52 @@ export function splitText(text, max = MAX_CHUNK_CHARS) {
 }
 
 /**
+ * 把过长文本从中间切开，优先切在空格上，切点保留在原位（后半段带着分隔空格），
+ * 这样两段译文直接拼接就能还原原文的空白。
+ */
+function splitInHalf(text) {
+  const middle = Math.floor(text.length / 2);
+  let index = text.lastIndexOf(' ', middle);
+  if (index < middle / 2) index = text.indexOf(' ', middle);
+  if (index <= 0 || index >= text.length - 1) index = middle;
+  return [text.slice(0, index), text.slice(index)];
+}
+
+/**
+ * 单块翻译，必要时按输入配额二分。
+ * Chrome 内置模型对单次输入有上限（超出抛 QuotaExceededError），
+ * 长段落在桌面端通常没问题，但表格碎片、整页正文拼成的段落会触发，不能直接失败。
+ */
+async function translateChunkSafe(translator, chunk, depth = 0) {
+  if (depth === 0 && typeof translator.measureInputUsage === 'function') {
+    try {
+      const quota = Number(translator.inputQuota);
+      const usage = await translator.measureInputUsage(chunk);
+      if (Number.isFinite(quota) && quota > 0 && usage > quota) {
+        const [head, tail] = splitInHalf(chunk);
+        const left = await translateChunkSafe(translator, head, depth + 1);
+        const right = await translateChunkSafe(translator, tail, depth + 1);
+        return `${left}${right}`;
+      }
+    } catch {
+      // 配额查询不可用（老版本或实现差异）时直接进入正常翻译流程
+    }
+  }
+
+  try {
+    return await translator.translate(chunk);
+  } catch (error) {
+    if (error?.name === 'QuotaExceededError' && depth < 5 && chunk.length > 2) {
+      const [head, tail] = splitInHalf(chunk);
+      const left = await translateChunkSafe(translator, head, depth + 1);
+      const right = await translateChunkSafe(translator, tail, depth + 1);
+      return `${left}${right}`;
+    }
+    throw error;
+  }
+}
+
+/**
  * 本地翻译。
  * onChunk 会在每块完成后回调，便于边翻译边渲染（长文本不必等全部结束）。
  * 本地 translate() 不支持 AbortSignal，因此在每块开始前检查一次取消状态。
@@ -145,7 +204,7 @@ export async function translateLocal(text, { signal, onProgress, onChunk } = {})
 
   for (let index = 0; index < chunks.length; index += 1) {
     if (signal?.aborted) throw abortError();
-    const translated = await translator.translate(chunks[index]);
+    const translated = await translateChunkSafe(translator, chunks[index]);
     parts.push(translated);
     if (onChunk) onChunk(parts.join('\n'), index + 1, chunks.length);
   }
@@ -161,9 +220,18 @@ export function abortError() {
 }
 
 /**
- * AI 精翻的系统提示词。
+ * 翻译通用要求：单段与批量共用同一份措辞，避免两条链路的术语约定漂移。
  * 术语约定只写行业通用译法，不绑定任何具体产品或组织。
  */
+const TRANSLATE_RULES = [
+  '1. 只输出译文本身，不要解释、不要总结、不要加代码块围栏或引号。',
+  '2. 保留原文的换行与段落结构；HTTP 报文、代码、日志里的字段名、函数名、变量名、命令行参数、URL、域名、IP、端口、哈希、十六进制串、正则表达式、占位符一律保持原样，不翻译、不改写。',
+  '3. 技术术语按安全行业习惯翻译，例如 exploit 译为“漏洞利用”、brute force 译为“暴力破解”、bypass 译为“绕过”、payload 译为“载荷”；协议名、产品名、工具名、CVE 编号、标准名保持原文。',
+  '4. 原文中已经是目标语言的部分保持不动；语义含糊时忠实原文，不臆造内容。',
+  '5. 若文本包含明显的敏感凭据（密码、Token、密钥），译文中保持原样，不要复述或扩散。'
+];
+
+/** 单段翻译的系统提示词 */
 export function buildTranslateSystemPrompt(direction) {
   const target = direction.target === 'en' ? '英文' : '简体中文';
   const source = direction.source === 'en' ? '英文' : '中文';
@@ -171,12 +239,49 @@ export function buildTranslateSystemPrompt(direction) {
     `你是网络安全领域的专业翻译，服务对象是进行授权测试的安全工程师。把用户提供的${source}文本翻译成${target}。`,
     '',
     '要求：',
-    '1. 只输出译文本身，不要解释、不要总结、不要加代码块围栏或引号。',
-    '2. 保留原文的换行与段落结构；HTTP 报文、代码、日志里的字段名、函数名、变量名、命令行参数、URL、域名、IP、端口、哈希、十六进制串、正则表达式、占位符一律保持原样，不翻译、不改写。',
-    '3. 技术术语按安全行业习惯翻译，例如 exploit 译为“漏洞利用”、brute force 译为“暴力破解”、bypass 译为“绕过”、payload 译为“载荷”；协议名、产品名、工具名、CVE 编号、标准名保持原文。',
-    '4. 原文中已经是目标语言的部分保持不动；语义含糊时忠实原文，不臆造内容。',
-    '5. 若文本包含明显的敏感凭据（密码、Token、密钥），译文中保持原样，不要复述或扩散。'
+    ...TRANSLATE_RULES
   ].join('\n');
+}
+
+/**
+ * 批量翻译的系统提示词。
+ * 论文一篇几十页时，逐段请求会很快打满每日请求上限，因此把多段合并成一次请求，
+ * 用固定标记分隔，要求模型原样保留段落数与顺序。
+ */
+export function buildBatchTranslateSystemPrompt(direction, count) {
+  const target = direction.target === 'en' ? '英文' : '简体中文';
+  const source = direction.source === 'en' ? '英文' : '中文';
+  return [
+    `你是网络安全领域的专业翻译，服务对象是进行授权测试的安全工程师。用户会给出 ${count} 段${source}文本，请分别翻译成${target}。`,
+    '',
+    `输入格式：每两段之间有一行单独的 ${BATCH_SEPARATOR} 作为分隔标记。`,
+    '输出要求：',
+    `0. 逐段翻译，段与段之间也用单独一行的 ${BATCH_SEPARATOR} 分隔，分段数量与顺序必须与原文完全一致，不要合并、不要拆分、不要遗漏，不要给每段加编号。`,
+    ...TRANSLATE_RULES
+  ].join('\n');
+}
+
+/**
+ * 把待译文本按字符预算分组。
+ * 返回的是输入数组的下标，调用方能据此把译文写回对应位置。
+ */
+export function planTextBatches(texts, max = AI_BATCH_CHARS) {
+  const batches = [];
+  let current = [];
+  let size = 0;
+  (texts || []).forEach((text, index) => {
+    const length = String(text || '').length;
+    // 单段就超预算时也要单独成批，不能跳过，否则这一段永远不翻
+    if (current.length && size + length > max) {
+      batches.push(current);
+      current = [];
+      size = 0;
+    }
+    current.push(index);
+    size += length;
+  });
+  if (current.length) batches.push(current);
+  return batches;
 }
 
 /**
@@ -194,4 +299,35 @@ export async function translateAI({ settings, text, direction, signal, onDelta }
     signal,
     onDelta
   });
+}
+
+/**
+ * AI 批量翻译：一次请求翻多段，段数必须与输入一致。
+ * 段数对不上说明模型合并或漏掉了段落，抛 BatchFormatError 交给调用方逐段兜底，
+ * 宁可多花几次请求，也不能把错位的译文贴到别的段落上。
+ */
+export async function translateAIBatch({ settings, texts, direction, signal }) {
+  const list = (texts || []).map((text) => String(text || ''));
+  if (!list.length) return [];
+  const dir = direction || detectDirection(list.join('\n'));
+  const answer = await requestAI({
+    settings,
+    systemPrompt: buildBatchTranslateSystemPrompt(dir, list.length),
+    question: list.join(`\n${BATCH_SEPARATOR}\n`),
+    history: [],
+    signal
+  });
+
+  const parts = String(answer || '')
+    .replace(/^\s*```[a-zA-Z0-9_+-]*\s*/, '')
+    .replace(/```\s*$/, '')
+    .split(BATCH_SEPARATOR)
+    .map((part) => part.trim());
+
+  if (parts.length !== list.length) {
+    const error = new Error(`模型返回 ${parts.length} 段，与原文 ${list.length} 段不一致`);
+    error.name = 'BatchFormatError';
+    throw error;
+  }
+  return parts;
 }

@@ -38,8 +38,17 @@
   <div class="rb-reader-bar">
     <div class="rb-reader-nav">
       <button id="btn-prev" class="rb-btn rb-btn--sm" type="button">上一页</button>
-      <span id="page-indicator" class="rb-reader-indicator">- / -</span>
+      <span class="rb-reader-pager">
+        <input id="page-input" class="rb-input rb-reader-page-input" type="number" min="1" value="1"
+          aria-label="跳转到指定页码">
+        <span id="page-total" class="rb-reader-total">/ -</span>
+      </span>
       <button id="btn-next" class="rb-btn rb-btn--sm" type="button">下一页</button>
+    </div>
+    <div class="rb-reader-zoom" role="group" aria-label="原页缩放">
+      <button id="zoom-out" class="rb-reader-zoom-btn" type="button" title="缩小（-）" aria-label="缩小">−</button>
+      <button id="zoom-fit" class="rb-reader-zoom-btn" type="button" title="恢复按栏宽显示">100%</button>
+      <button id="zoom-in" class="rb-reader-zoom-btn" type="button" title="放大（+）" aria-label="放大">+</button>
     </div>
     <div class="rb-reader-view" role="group" aria-label="显示内容">
       <button id="view-src" class="rb-reader-view-btn" type="button" data-view="src">原文</button>

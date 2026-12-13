@@ -30,6 +30,7 @@ import { localDateKey } from '../src/core/utils.js';
 import {
   toLines, detectColumnStart, splitReadingOrder, mergeParagraphs, isTranslatable, groupPageText
 } from '../src/core/pdf-text.js';
+import { planTextBatches, AI_BATCH_CHARS, BATCH_SEPARATOR, buildBatchTranslateSystemPrompt } from '../src/core/translate.js';
 
 /* ------------------------------------------------------------------ */
 /* 版本比较                                                            */
@@ -532,5 +533,56 @@ test('PDF 整页：条目按双栏阅读顺序还原成段落', () => {
   assert.ok(leftIndex < rightIndex);
   assert.match(texts[leftIndex], /left column body line 5$/);
   assert.match(texts[rightIndex], /right column body line 5$/);
+});
+
+test('PDF 分栏：单栏页里居中的公式不能被判成右栏', () => {
+  // 复刻真实单栏论文：正文通栏，公式与短续写散落在页面中部
+  const lines = [];
+  for (let index = 0; index < 20; index += 1) {
+    lines.push({ text: 'body line that spans the full column width', x0: 71, x1: 524, y: 700 - index * 14, size: 11 });
+  }
+  for (let index = 0; index < 8; index += 1) {
+    lines.push({ text: 'formula fragment', x0: 268, x1: 320, y: 660 - index * 70, size: 11 });
+  }
+  assert.equal(detectColumnStart(lines, 595), null);
+});
+
+test('PDF 分栏：两栏纵向不并排时（图注堆在右下角）不算双栏', () => {
+  const lines = [];
+  for (let index = 0; index < 12; index += 1) {
+    lines.push({ text: 'left column full width line', x0: 50, x1: 286, y: 700 - index * 14, size: 10 });
+  }
+  for (let index = 0; index < 10; index += 1) {
+    lines.push({ text: 'right caption line', x0: 310, x1: 545, y: 200 - index * 12, size: 10 });
+  }
+  assert.equal(detectColumnStart(lines, 612), null);
+});
+
+test('PDF 目录：连续点号被收掉，目录行可以翻译', () => {
+  const lines = toLines([pdfChunk('1. Introduction.......... 4', 70, 700)]);
+  assert.equal(lines[0].text, '1. Introduction 4');
+  assert.equal(isTranslatable('1. Introduction.......... 4'), true);
+  // 编号与小数点不受影响
+  assert.equal(isTranslatable('Section 1.2.1 explains the idea'), true);
+  assert.equal(isTranslatable('...........'), false);
+});
+
+test('批量翻译：按字符预算分组，序号对应原文', () => {
+  const texts = ['a'.repeat(1000), 'b'.repeat(1000), 'c'.repeat(1000), 'd'.repeat(100)];
+  const batches = planTextBatches(texts, 2200);
+  assert.deepEqual(batches, [[0, 1], [2, 3]]);
+
+  // 单段超预算时也要单独成批，不能被跳过
+  const big = planTextBatches(['x'.repeat(AI_BATCH_CHARS + 10), 'short'], AI_BATCH_CHARS);
+  assert.deepEqual(big, [[0], [1]]);
+
+  assert.deepEqual(planTextBatches([]), []);
+});
+
+test('批量翻译：提示词要求原样保留分段标记与段数', () => {
+  const prompt = buildBatchTranslateSystemPrompt({ source: 'en', target: 'zh' }, 3);
+  assert.match(prompt, /3 段/);
+  assert.ok(prompt.includes(BATCH_SEPARATOR));
+  assert.match(prompt, /数量与顺序必须与原文完全一致/);
 });
 

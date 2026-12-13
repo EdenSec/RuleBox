@@ -2,7 +2,7 @@
 
 <div align="center">
 
-![Version](https://img.shields.io/badge/version-2.8.3-blue) ![Chrome](https://img.shields.io/badge/Chrome-116%2B-green) ![Edge](https://img.shields.io/badge/Edge-116%2B-green) ![Manifest](https://img.shields.io/badge/Manifest-V3-3fb950) ![License](https://img.shields.io/badge/license-MIT-3fb950) ![Build](https://img.shields.io/badge/build-none-3fb950) ![Backend](https://img.shields.io/badge/backend-none-3fb950) ![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)
+![Version](https://img.shields.io/badge/version-2.8.4-blue) ![Chrome](https://img.shields.io/badge/Chrome-116%2B-green) ![Edge](https://img.shields.io/badge/Edge-116%2B-green) ![Manifest](https://img.shields.io/badge/Manifest-V3-3fb950) ![License](https://img.shields.io/badge/license-MIT-3fb950) ![Build](https://img.shields.io/badge/build-none-3fb950) ![Backend](https://img.shields.io/badge/backend-none-3fb950) ![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)
 
 **面向网络安全工程师的浏览器速取面板** — 测绘语法、安全测试 Payload、聚合查询、AI 助手、中英翻译、加解密工具箱，六者合一，一键复制。
 
@@ -31,6 +31,17 @@
 - 📝 **笔记本**：面板顶部一键打开，随手记录知识点与研究笔记；默认阅读模式防误删，可切换编辑并撤销 / 重做，编辑内容自动草稿、弹窗关闭后也不丢；支持富文本、图片粘贴/上传/拖拽，内容存本机 IndexedDB，可搜索、阅读、删除，支持一键备份与恢复，并导出为 TXT / DOCX / PDF
 
 目前内置 **963 条语法、540 条 Payload、20 条 AI 提示词**，全部可搜索、可筛选、可收藏。
+
+### v2.8.4 修复
+
+- **阅读顺序**：单栏论文曾被大量误判成双栏（实测一篇 92 页论文有 44 页被拆成「通栏 → 左栏 → 右栏」三段，正文顺序错乱）。分栏判定改为同时要求「通栏内容只占少数、两栏都有足量整行、两栏纵向并排」，同一篇论文误判降到 1 页（该页确实是双列表格），双栏论文仍能正常识别
+- **目录页**：`1. Introduction.......... 4` 这类连续点号会让字母占比骤降，整页被当成公式不翻译。现在行文本会先把连续点号收成一个空格，目录页可正常翻译
+- **AI 请求量**：AI 精翻原来逐段请求，一篇论文要上千次调用，默认每日上限 200 次，翻到十几页就会中断。现在按 3000 字符分批请求，同一篇 92 页论文从 1068 次降到 140 次；段数与原文不一致时自动退回逐段翻译，避免译文错位
+- **额度中断可恢复**：AI 因额度、限流、鉴权或网络中断时，提示条会直接给「改用内置翻译」，一键换离线模型继续读，不必手动改配置
+- **内置模型首次使用**：浏览器要求模型下载必须由用户点击触发，原来悄悄失败只显示「正在翻译…」。现在会停在「下载并开始」按钮上，点击后显示下载进度，下载完成自动续译
+- **单段超长**：内置模型单次输入有配额上限，超出会抛 QuotaExceededError。现在先按 `inputQuota` 预判、必要时二分重试，长段落不会再整段失败
+- **单段失败不再拖垮整页**：某一段翻译出错时只标记该段，其余段落继续翻完，状态栏给出失败段数
+- **长文档操作**：新增页码输入框（92 页的论文不必点 90 次下一页）与原页缩放（60%~300%，公式密集时放大看），快捷键支持 ← → / PageUp / PageDown 翻页、+ / - 缩放
 
 ### v2.8.3 新增
 

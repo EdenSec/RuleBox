@@ -9,16 +9,32 @@
  * - PDF 只在本机解析，解析结果不写入存储，关闭页面即销毁；
  * - 版面还原交给 core/pdf-text.js（纯函数，有单元测试），本文件只负责渲染与调度；
  * - 翻译复用面板里的两条链路：内置本地模型（离线）与 AI 精翻（用户自己的 Key）。
+ * - 内置模型首次使用需要下载，且浏览器要求下载必须由用户点击触发，
+ *   因此遇到 downloadable 时停下来给一个「下载并开始」按钮，而不是静默失败。
  */
 
 import * as pdfjsLib from '../../vendor/pdfjs/pdf.min.mjs';
 import { getSettings } from '../core/storage.js';
 import { applyTheme } from '../ui/theme.js';
 import { groupPageText } from '../core/pdf-text.js';
-import { translateLocal, translateAI, detectDirection, localAvailability, hasLocalTranslator } from '../core/translate.js';
+import {
+  translateLocal,
+  translateAI,
+  translateAIBatch,
+  planTextBatches,
+  detectDirection,
+  localAvailability,
+  hasLocalTranslator,
+  prewarmLocalTranslator
+} from '../core/translate.js';
 import { getActiveProfile } from '../core/ai-client.js';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = chrome.runtime.getURL('vendor/pdfjs/pdf.worker.min.mjs');
+
+/** 缩放范围：原文页默认按栏宽适配，公式密集时可以放大到 3 倍 */
+const ZOOM_MIN = 0.6;
+const ZOOM_MAX = 3;
+const ZOOM_STEP = 0.2;
 
 const state = {
   src: '',
@@ -35,7 +51,12 @@ const state = {
   controller: null,
   renderToken: 0,
   canvasWidth: 0,
-  resizeTimer: 0
+  resizeTimer: 0,
+  zoom: 1,
+  /** 内置模型正在下载，避免重复点击创建多个下载任务 */
+  downloading: false,
+  /** 本次会话里已经成功拿到内置翻译器：availability 查询可能滞后，用它避免重复提示下载 */
+  localReady: false
 };
 
 const el = {
@@ -44,7 +65,8 @@ const el = {
   back: document.getElementById('btn-back'),
   prev: document.getElementById('btn-prev'),
   next: document.getElementById('btn-next'),
-  indicator: document.getElementById('page-indicator'),
+  pageInput: document.getElementById('page-input'),
+  pageTotal: document.getElementById('page-total'),
   status: document.getElementById('reader-status'),
   engine: document.getElementById('reader-engine'),
   bilingual: document.getElementById('btn-bilingual'),
@@ -57,7 +79,12 @@ const el = {
   noticeText: document.getElementById('reader-notice-text'),
   noticeAction: document.getElementById('reader-notice-action'),
   viewSrc: document.getElementById('view-src'),
-  viewDst: document.getElementById('view-dst')
+  viewDst: document.getElementById('view-dst'),
+  zoomIn: document.getElementById('zoom-in'),
+  zoomOut: document.getElementById('zoom-out'),
+  zoomFit: document.getElementById('zoom-fit'),
+  paneSrc: document.querySelector('.rb-reader-pane--src'),
+  paneDst: document.querySelector('.rb-reader-pane--dst')
 };
 
 function setStatus(text, kind = '') {
@@ -93,7 +120,7 @@ function openOptions() {
 function readQuery() {
   const params = new URL(location.href).searchParams;
   const src = params.get('src') || '';
-  const stamp = params.get('title') || '';
+  const rawTitle = params.get('title') || '';
   let valid = false;
   try {
     const parsed = new URL(src);
@@ -102,7 +129,7 @@ function readQuery() {
     valid = false;
   }
   if (!valid) return null;
-  return { src, title: stamp.slice(0, 200) };
+  return { src, title: rawTitle.slice(0, 200) };
 }
 
 /** 从地址里猜一个可读的文档名，只用于标题展示 */
@@ -121,6 +148,8 @@ function describeError(error) {
   const name = String(error?.name || '');
   if (name === 'PasswordException') return '这篇 PDF 有打开密码，暂不支持。';
   if (name === 'InvalidPDFException') return '文件不是有效的 PDF，或已损坏。';
+  if (name === 'NotAllowedError') return '浏览器要求下载离线模型时必须由点击触发，请点「下载并开始」。';
+  if (name === 'QuotaExceededError') return '单段文字超出内置模型的输入上限，已尝试拆分，仍失败可改用 AI 精翻。';
   const status = Number(error?.status) || 0;
   if (status === 401 || status === 403) return '这篇 PDF 需要登录或没有访问权限，请先在原标签页确认能正常打开。';
   if (status === 404) return '这篇 PDF 已经不存在（404）。';
@@ -141,11 +170,12 @@ async function loadDocument() {
   state.doc = await pdfjsLib.getDocument({ data: new Uint8Array(buffer), isEvalSupported: false }).promise;
   state.numPages = state.doc.numPages;
   el.meta.textContent = `${state.numPages} 页 · 解析与翻译都在本机完成`;
-  el.indicator.textContent = `1 / ${state.numPages}`;
+  el.pageTotal.textContent = `/ ${state.numPages}`;
+  el.pageInput.max = String(state.numPages);
   setStatus('');
 }
 
-/** 按容器宽度渲染当前页；缩放上限 2 倍，避免超长页面把内存吃满 */
+/** 按栏宽与缩放比例渲染当前页；devicePixelRatio 上限 2，避免超长页面把内存吃满 */
 async function renderCanvas(pageNo) {
   const token = ++state.renderToken;
   const page = await state.doc.getPage(pageNo);
@@ -155,8 +185,9 @@ async function renderCanvas(pageNo) {
   const hostWidth = el.canvasHost.clientWidth || 720;
   state.canvasWidth = hostWidth;
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  const fit = Math.min(2, Math.max(0.3, hostWidth / base.width));
-  const viewport = page.getViewport({ scale: fit * dpr });
+  const fitScale = Math.min(2, Math.max(0.3, hostWidth / base.width));
+  const scale = fitScale * state.zoom;
+  const viewport = page.getViewport({ scale: scale * dpr });
 
   const canvas = document.createElement('canvas');
   canvas.width = Math.floor(viewport.width);
@@ -167,6 +198,23 @@ async function renderCanvas(pageNo) {
   await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
   if (token !== state.renderToken) return;
   el.canvasHost.replaceChildren(canvas);
+  applyZoomButtons();
+}
+
+function applyZoomButtons() {
+  if (!el.zoomIn) return;
+  el.zoomOut.disabled = state.zoom <= ZOOM_MIN + 0.001;
+  el.zoomIn.disabled = state.zoom >= ZOOM_MAX - 0.001;
+  el.zoomFit.disabled = Math.abs(state.zoom - 1) < 0.001;
+  el.zoomFit.textContent = `${Math.round(state.zoom * 100)}%`;
+}
+
+function setZoom(next) {
+  const value = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Math.round(next * 10) / 10));
+  if (Math.abs(value - state.zoom) < 0.001) return;
+  state.zoom = value;
+  applyZoomButtons();
+  if (state.doc) void renderCanvas(state.pageNo).catch(() => {});
 }
 
 /** 提取一页的段落；结果按页缓存，来回翻页不重复解析 */
@@ -197,10 +245,9 @@ function paintParagraph(entry, index) {
     node.dst.textContent = paragraph.text;
     return;
   }
-  if (translated) {
-    node.article.className = 'rb-para';
-    node.dst.textContent = translated;
-  }
+  if (translated === undefined || translated === null || translated === '') return;
+  node.article.className = 'rb-para';
+  node.dst.textContent = translated;
 }
 
 function renderParagraphs(entry) {
@@ -234,12 +281,109 @@ function renderParagraphs(entry) {
   el.paragraphs.append(fragment);
 }
 
-/** 按段落顺序逐个翻译：内置模型串行调用很快，AI 也避免瞬时打满频率限制 */
-async function runTranslation(entry, job) {
+/** 引擎不可用或等待下载时，把还没翻的段落标成「未翻译」，别让它们一直停在「正在翻译…」 */
+function markUntranslated(entry, label) {
+  entry.paragraphs.forEach((paragraph, index) => {
+    if (!paragraph.translatable) return;
+    if (entry.translations[index] !== undefined && entry.translations[index] !== null) return;
+    const node = entry.nodes[index];
+    if (!node) return;
+    node.article.className = 'rb-para rb-para--pending';
+    node.dst.textContent = label;
+  });
+}
+
+/** 本页还没翻译的可译段落下标 */
+function pendingIndexes(entry) {
   const pending = [];
   entry.paragraphs.forEach((paragraph, index) => {
-    if (paragraph.translatable && !entry.translations[index]) pending.push(index);
+    if (paragraph.translatable && (entry.translations[index] === undefined || entry.translations[index] === null)) {
+      pending.push(index);
+    }
   });
+  return pending;
+}
+
+/** 内置模型逐段翻译：离线、单次极快，逐段出结果对阅读更友好 */
+async function runLocal(entry, pending, job, signal) {
+  let failed = 0;
+  for (let cursor = 0; cursor < pending.length; cursor += 1) {
+    if (job !== state.job || signal.aborted) return { failed };
+    const index = pending[cursor];
+    setStatus(`正在翻译 ${cursor + 1}/${pending.length} 段`, 'loading');
+
+    try {
+      const result = await translateLocal(entry.paragraphs[index].text, { signal });
+      state.localReady = true;
+      if (job !== state.job) return { failed };
+      entry.translations[index] = String(result.text || '').trim();
+      paintParagraph(entry, index);
+    } catch (error) {
+      // 没下载模型、取消、翻页这类问题要整体停下；单段失败则标记后继续，
+      // 否则一个公式碎片就能让整页剩下几十段都翻不出来
+      if (error?.name === 'NotAllowedError' || error?.name === 'QuotaExceededError' || signal.aborted || job !== state.job) {
+        throw error;
+      }
+      failed += 1;
+      const node = entry.nodes[index];
+      if (node) {
+        node.article.className = 'rb-para rb-para--error';
+        node.dst.textContent = '这一段翻译失败，可点「重新翻译」再试。';
+      }
+    }
+  }
+  return { failed };
+}
+
+/**
+ * AI 精翻按批翻译：面板里每次请求有最小间隔（默认 1.5 秒）与每日请求上限（默认 200 次），
+ * 逐段请求会让一篇几十页的论文立刻超出上限，因此把段落合并成批次，
+ * 每批控制在 AI_BATCH_CHARS 字符内。
+ */
+async function runAi(entry, pending, job, signal) {
+  const texts = pending.map((index) => entry.paragraphs[index].text);
+  const batches = planTextBatches(texts);
+
+  for (let cursor = 0; cursor < batches.length; cursor += 1) {
+    if (job !== state.job || signal.aborted) return;
+    const batch = batches[cursor];
+    setStatus(`正在翻译第 ${cursor + 1}/${batches.length} 批（共 ${pending.length} 段）`, 'loading');
+
+    let translated;
+    try {
+      translated = await translateAIBatch({
+        settings: state.settings,
+        texts: batch.map((textIndex) => texts[textIndex]),
+        direction: state.direction,
+        signal
+      });
+    } catch (error) {
+      // 段数对不上时逐段兜底：错位的译文比慢一点更糟
+      if (error?.name !== 'BatchFormatError') throw error;
+      translated = [];
+      for (const textIndex of batch) {
+        if (job !== state.job || signal.aborted) return;
+        const single = await translateAI({
+          settings: state.settings,
+          text: texts[textIndex],
+          direction: state.direction,
+          signal
+        });
+        translated.push(String(single || '').trim());
+      }
+    }
+
+    if (job !== state.job) return;
+    batch.forEach((textIndex, offset) => {
+      const paragraphIndex = pending[textIndex];
+      entry.translations[paragraphIndex] = String(translated[offset] || '').trim();
+      paintParagraph(entry, paragraphIndex);
+    });
+  }
+}
+
+async function runTranslation(entry, job) {
+  const pending = pendingIndexes(entry);
   if (!pending.length) {
     setStatus('');
     return;
@@ -250,33 +394,33 @@ async function runTranslation(entry, job) {
   el.stop.hidden = false;
 
   try {
-    for (let cursor = 0; cursor < pending.length; cursor += 1) {
-      if (job !== state.job || controller.signal.aborted) return;
-      const index = pending[cursor];
-      setStatus(`正在翻译 ${cursor + 1}/${pending.length} 段`, 'loading');
-
-      const text = entry.paragraphs[index].text;
-      const translated = state.engine === 'ai'
-        ? await translateAI({
-          settings: state.settings,
-          text,
-          direction: state.direction,
-          signal: controller.signal
-        })
-        : (await translateLocal(text, { signal: controller.signal })).text;
-
-      if (job !== state.job) return;
-      entry.translations[index] = String(translated || '').trim();
-      paintParagraph(entry, index);
+    let failed = 0;
+    if (state.engine === 'ai') await runAi(entry, pending, job, controller.signal);
+    else failed = (await runLocal(entry, pending, job, controller.signal)).failed;
+    if (job === state.job) {
+      if (failed) setStatus(`本页 ${failed} 段翻译失败，可点「重新翻译」再试`, 'danger');
+      else setStatus(`本页 ${pending.length} 段已翻译`);
     }
-    if (job === state.job) setStatus(`本页 ${pending.length} 段已翻译`);
   } catch (error) {
-    if (error?.name === 'AbortError' || job !== state.job) {
+    if (job !== state.job || error?.name === 'AbortError') {
       setStatus('已停止');
       return;
     }
-    // 一次失败通常意味着后面的段落也会失败（额度、网络、权限），直接停下并给出原因
-    setStatus(describeError(error), 'danger');
+    // 内置模型没下载时浏览器会拒绝，这不是错误而是需要用户点一下
+    if (error?.name === 'NotAllowedError') {
+      promptLocalDownload();
+      setStatus('等待下载离线翻译模型', 'loading');
+      return;
+    }
+
+    const message = describeError(error);
+    // 额度、限流、鉴权这类问题换成本地模型就能继续读，直接给出切换入口
+    const code = String(error?.code || '');
+    const canFallback = hasLocalTranslator() && ['local-limit', 'quota', 'rate', 'auth', 'network', 'timeout'].includes(code);
+    setStatus(message, 'danger');
+    showNotice(`翻译中断：${message}`, canFallback
+      ? { label: '改用内置翻译', onClick: switchToLocalEngine }
+      : { label: '重新翻译', onClick: () => el.retry.click() });
   } finally {
     if (job === state.job) {
       el.stop.hidden = true;
@@ -285,18 +429,64 @@ async function runTranslation(entry, job) {
   }
 }
 
-/** 翻译前确认当前引擎可用，不可用时给出可操作的提示而不是静默失败 */
-async function resolveEngine() {
+/** 内置模型的下载按钮：必须在这个点击回调里创建翻译器，否则浏览器拒绝下载 */
+function startLocalDownload() {
+  if (state.downloading) return;
+  state.downloading = true;
+  showNotice('正在下载内置翻译模型…');
+
+  prewarmLocalTranslator(state.direction, {
+    onProgress: (loaded) => {
+      const percent = Math.round(Math.min(1, Math.max(0, Number(loaded) || 0)) * 100);
+      showNotice(`正在下载内置翻译模型… ${percent}%`);
+    }
+  })
+    .then(() => {
+      state.downloading = false;
+      state.localReady = true;
+      showNotice('');
+      el.retry.click();
+    })
+    .catch((error) => {
+      state.downloading = false;
+      const message = error?.name === 'NotAllowedError'
+        ? '浏览器要求下载模型时必须由点击触发，请再点一次按钮。'
+        : `下载失败：${describeError(error)}`;
+      showNotice(message, { label: '重试下载', onClick: startLocalDownload });
+    });
+}
+
+/** 内置模型需要下载时的提示 */
+function promptLocalDownload() {
+  showNotice('内置翻译模型还没下载到本机，首次使用需要下载一次，之后离线可用。', {
+    label: '下载并开始',
+    onClick: startLocalDownload
+  });
+}
+
+/** AI 因额度、限流或 Key 问题中断时，切回离线模型继续读 */
+function switchToLocalEngine() {
+  state.engine = 'local';
+  el.engine.value = 'local';
+  showNotice('');
+  el.retry.click();
+}
+
+/**
+ * 翻译前确认当前引擎可用。
+ * 返回值：ready（可以翻译）/ pending（等用户下载）/ blocked（不可用，已给出提示）。
+ */
+async function ensureEngineReady() {
   const aiProfile = state.settings?.ai?.enabled ? getActiveProfile(state.settings) : null;
   const aiReady = Boolean(aiProfile?.baseUrl && aiProfile?.model);
 
   if (state.engine === 'ai') {
-    if (aiReady) return true;
+    if (aiReady) return 'ready';
     showNotice('AI 精翻还没配好，去设置页填写接口地址与模型即可使用。', {
       label: '去设置',
       onClick: openOptions
     });
-    return false;
+    return 'blocked';
   }
 
   if (!hasLocalTranslator()) {
@@ -305,24 +495,29 @@ async function resolveEngine() {
       state.engine = 'ai';
       el.engine.value = 'ai';
       showNotice('当前浏览器没有内置翻译模型（需要 Chrome 138+），已改用 AI 精翻。');
-      return true;
+      return 'ready';
     }
     showNotice('当前浏览器没有内置翻译模型（需要 Chrome 138+），可以升级浏览器或配置 AI 精翻。', {
       label: '去设置',
       onClick: openOptions
     });
-    return false;
+    return 'blocked';
   }
 
+  // 本次会话已经下载成功过，就不再依赖 availability（部分版本下载完仍报 downloadable）
+  if (state.localReady) return 'ready';
+
   const availability = await localAvailability(state.direction);
-  if (availability === 'unavailable') {
-    showNotice('本机缺少「英文 → 中文」的翻译模型，可能被系统策略禁用了。', {
-      label: '去设置',
-      onClick: openOptions
-    });
-    return false;
+  if (availability === 'available' || availability === 'readily') return 'ready';
+  if (availability === 'downloadable' || availability === 'downloading' || availability === 'after-download') {
+    promptLocalDownload();
+    return 'pending';
   }
-  return true;
+  showNotice('本机缺少「英文 → 中文」的翻译模型，可能被系统策略禁用了。', {
+    label: '去设置',
+    onClick: openOptions
+  });
+  return 'blocked';
 }
 
 /** 打开某一页：画原页、渲染段落、按需翻译 */
@@ -333,12 +528,15 @@ async function showPage(pageNo) {
   state.job += 1;
   state.controller?.abort();
   el.stop.hidden = true;
-  el.indicator.textContent = `${target} / ${state.numPages}`;
+  el.pageInput.value = String(target);
   el.prev.disabled = target <= 1;
   el.next.disabled = target >= state.numPages;
   showHint('');
+  showNotice('');
   el.paragraphs.textContent = '';
   el.canvasHost.textContent = '';
+  if (el.paneSrc) el.paneSrc.scrollTop = 0;
+  if (el.paneDst) el.paneDst.scrollTop = 0;
   setStatus('正在渲染…', 'loading');
 
   const job = state.job;
@@ -358,8 +556,18 @@ async function showPage(pageNo) {
 
     renderParagraphs(entry);
     setStatus('');
-    if (!(await resolveEngine())) return;
+    const readiness = await ensureEngineReady();
     if (job !== state.job) return;
+    if (readiness === 'blocked') {
+      markUntranslated(entry, '未开始翻译，请按底部提示处理后点「重新翻译」。');
+      setStatus('还没有可用的翻译引擎', 'danger');
+      return;
+    }
+    if (readiness === 'pending') {
+      markUntranslated(entry, '等待下载离线翻译模型，下载完成后会自动继续。');
+      setStatus('等待下载离线翻译模型', 'loading');
+      return;
+    }
     await runTranslation(entry, job);
   } catch (error) {
     if (job !== state.job) return;
@@ -382,6 +590,34 @@ function setView(view) {
   if (view === 'src' && state.doc) void renderCanvas(state.pageNo).catch(() => {});
 }
 
+/** 重新翻译当前页：清掉本页译文与缓存，再走一遍确认与翻译 */
+function retryCurrentPage() {
+  const entry = state.pages.get(state.pageNo);
+  if (!entry) return;
+  state.job += 1;
+  state.controller?.abort();
+  entry.translations = [];
+  renderParagraphs(entry);
+  el.stop.hidden = true;
+  showNotice('');
+  void (async () => {
+    const job = state.job;
+    const readiness = await ensureEngineReady();
+    if (job !== state.job) return;
+    if (readiness === 'blocked') {
+      markUntranslated(entry, '未开始翻译，请按底部提示处理后点「重新翻译」。');
+      setStatus('还没有可用的翻译引擎', 'danger');
+      return;
+    }
+    if (readiness === 'pending') {
+      markUntranslated(entry, '等待下载离线翻译模型，下载完成后会自动继续。');
+      setStatus('等待下载离线翻译模型', 'loading');
+      return;
+    }
+    await runTranslation(entry, job);
+  })();
+}
+
 function bindEvents() {
   el.back.addEventListener('click', async () => {
     try {
@@ -399,28 +635,32 @@ function bindEvents() {
   el.prev.addEventListener('click', () => void showPage(state.pageNo - 1));
   el.next.addEventListener('click', () => void showPage(state.pageNo + 1));
 
+  // 页码输入：长文档不必点几十次下一页
+  const jumpToPage = () => {
+    const value = Number(el.pageInput.value);
+    if (!Number.isFinite(value)) {
+      el.pageInput.value = String(state.pageNo);
+      return;
+    }
+    void showPage(value);
+  };
+  el.pageInput.addEventListener('change', jumpToPage);
+  el.pageInput.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      jumpToPage();
+      el.pageInput.blur();
+    }
+  });
+
   el.engine.addEventListener('change', () => {
     state.engine = el.engine.value === 'ai' ? 'ai' : 'local';
     showNotice('');
     // 换引擎后当前页的重译才有意义，否则会命中已有译文
-    el.retry.click();
+    retryCurrentPage();
   });
 
-  el.retry.addEventListener('click', () => {
-    const entry = state.pages.get(state.pageNo);
-    if (!entry) return;
-    state.job += 1;
-    state.controller?.abort();
-    entry.translations = [];
-    renderParagraphs(entry);
-    el.stop.hidden = true;
-    void (async () => {
-      const job = state.job;
-      if (!(await resolveEngine())) return;
-      if (job !== state.job) return;
-      await runTranslation(entry, job);
-    })();
-  });
+  el.retry.addEventListener('click', retryCurrentPage);
 
   el.stop.addEventListener('click', () => {
     state.controller?.abort();
@@ -431,6 +671,10 @@ function bindEvents() {
   el.viewSrc.addEventListener('click', () => setView('src'));
   el.viewDst.addEventListener('click', () => setView('dst'));
 
+  el.zoomIn.addEventListener('click', () => setZoom(state.zoom + ZOOM_STEP));
+  el.zoomOut.addEventListener('click', () => setZoom(state.zoom - ZOOM_STEP));
+  el.zoomFit.addEventListener('click', () => setZoom(1));
+
   document.addEventListener('keydown', (event) => {
     const tag = String(event.target?.tagName || '').toLowerCase();
     if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
@@ -440,12 +684,20 @@ function bindEvents() {
     } else if (event.key === 'ArrowRight' || event.key === 'PageDown') {
       event.preventDefault();
       void showPage(state.pageNo + 1);
+    } else if (event.key === '+' || event.key === '=') {
+      event.preventDefault();
+      setZoom(state.zoom + ZOOM_STEP);
+    } else if (event.key === '-') {
+      event.preventDefault();
+      setZoom(state.zoom - ZOOM_STEP);
     }
   });
 
   // 窗口尺寸变化后画布要按新宽度重画，否则会被拉伸或模糊
   const observer = new ResizeObserver(() => {
     if (!state.doc) return;
+    // 窄屏切到译文视图时原页栏是隐藏的，宽度为 0，此时不重画，切回来时 setView 会补画
+    if (!el.canvasHost.clientWidth) return;
     if (Math.abs(el.canvasHost.clientWidth - state.canvasWidth) < 24) return;
     window.clearTimeout(state.resizeTimer);
     state.resizeTimer = window.setTimeout(() => {
@@ -458,6 +710,7 @@ function bindEvents() {
 async function init() {
   const query = readQuery();
   bindEvents();
+  applyZoomButtons();
 
   try {
     state.settings = await getSettings();
@@ -470,8 +723,7 @@ async function init() {
     el.title.textContent = 'PDF 对照阅读';
     el.meta.textContent = '地址参数不正确';
     setStatus('没有拿到 PDF 地址，请回到原标签页重新打开。', 'danger');
-    el.hint.textContent = '这个页面需要从 RuleBox 面板翻译页的「对照阅读」进入。';
-    el.hint.hidden = false;
+    showHint('这个页面需要从 RuleBox 面板翻译页的「对照阅读」进入。');
     return;
   }
 

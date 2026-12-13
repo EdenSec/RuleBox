@@ -122,6 +122,20 @@ export function toLines(items) {
   return lines.map(toLineObject).filter((line) => line.text.trim());
 }
 
+/**
+ * 目录页常用连续点号把标题和页码连起来（"1. Introduction…… 4"）。
+ * 这类点号会让字母占比骤降，被误判成公式而整页不翻译，因此在行文本里先收成一个空格。
+ * 只处理三个及以上连续点号：小数点、编号（1.2.1.）只有单个点，不受影响。
+ */
+function stripDotLeaders(text) {
+  return text
+    .replace(/\s+/g, ' ')
+    .replace(/(?:[.·]\s*){3,}/g, ' ')
+    .replace(/…{2,}/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 /** 行内按 x 拼接，遇到明显间距补空格；连字符换行交给段落合并处理 */
 function toLineObject(bucket) {
   const chunks = bucket.chunks.slice().sort((a, b) => a.x0 - b.x0);
@@ -140,7 +154,7 @@ function toLineObject(bucket) {
     cursor = chunk.x1;
   }
   return {
-    text: text.replace(/\s+/g, ' ').trim(),
+    text: stripDotLeaders(text),
     x0: Math.min(...chunks.map((c) => c.x0)),
     x1: Math.max(...chunks.map((c) => c.x1)),
     y: bucket.y,
@@ -149,14 +163,31 @@ function toLineObject(bucket) {
 }
 
 /**
+ * 两栏在纵向上的重叠程度：真实双栏两栏高度接近、并排充满版面；
+ * 单栏页里零星落在右侧的公式只会占页面一角，重叠比例很低。
+ */
+function verticalOverlapRatio(left, right) {
+  const ysLeft = left.map((line) => line.y);
+  const ysRight = right.map((line) => line.y);
+  const top = Math.max(Math.max(...ysLeft), Math.max(...ysRight));
+  const bottom = Math.min(Math.min(...ysLeft), Math.min(...ysRight));
+  const span = top - bottom;
+  if (span <= 0) return 0;
+  const overlapTop = Math.min(Math.max(...ysLeft), Math.max(...ysRight));
+  const overlapBottom = Math.max(Math.min(...ysLeft), Math.min(...ysRight));
+  return Math.max(0, overlapTop - overlapBottom) / span;
+}
+
+/**
  * 检测双栏版式的右栏起始位置；找不到可靠证据则返回 null（按单栏处理）。
  *
  * 不能只看「中间有没有空白」：题名、作者这些居中短行会横跨页面中部，把留白抹掉。
- * 这里改为统计行首 x 的聚类，要求候选右栏同时满足：数量够多、确实贴着右边界、
- * 左栏的行都收在它左边。误判会把单栏论文拆成左右两段，因此条件收紧一些。
+ * 也不能只看「左右都有文字」：单栏论文里居中的公式、图注同样会在中间留下一列文字，
+ * 一旦误判成双栏，正文会被拆成「通栏→左栏→右栏」三段，阅读顺序彻底打乱。
+ * 因此要求：通栏内容是少数、两栏都有足量整行、两栏纵向并排。
  */
 export function detectColumnStart(lines, pageWidth) {
-  if (!pageWidth || lines.length < 8) return null;
+  if (!pageWidth || lines.length < 12) return null;
 
   const tolerance = Math.max(4, pageWidth * 0.018);
   const minX0 = Math.min(...lines.map((line) => line.x0));
@@ -177,21 +208,31 @@ export function detectColumnStart(lines, pageWidth) {
   }
 
   const candidates = clusters
+    // 右栏起点会积累大量行，只出现一两次的起点是公式或图注
+    .filter((cluster) => cluster.count >= 5)
     .filter((cluster) => cluster.center > minX0 + pageWidth * 0.22)
     .filter((cluster) => cluster.center < minX0 + pageWidth * 0.75)
     .sort((a, b) => b.count - a.count);
 
   for (const candidate of candidates) {
     const split = candidate.center - tolerance / 2;
-    const left = lines.filter((line) => line.x1 < split);
+    const left = lines.filter((line) => line.x1 <= split);
     const right = lines.filter((line) => line.x0 >= split);
-    if (left.length < 5 || right.length < 5) continue;
-    // 左栏必须整齐地收在栏间留白之前
+    const crossing = lines.length - left.length - right.length;
+    if (left.length < 6 || right.length < 6) continue;
+    // 双栏版式里只有题名、跨栏图表会横跨栏间留白，占比很低；
+    // 单栏页的大部分行都会跨过中线，这一条足以把误判挡掉
+    if (crossing > Math.max(3, Math.round(lines.length * 0.18))) continue;
+    // 两栏各自都要有足量整行顶到本栏的右边界，零星短行不算一栏。
+    // 边界按各自栏内的分位数取，不按切分点：栏间留白的宽度各家排版不同，
+    // 用切分点当基准会把正常双栏（左栏收在留白前）误判成「不满」。
     const leftEdge = percentile(left.map((line) => line.x1), 0.9);
-    if (leftEdge > split - 1) continue;
-    // 右栏文字必须一路排到页面右边界，否则只是居中的图注或表格
-    const rightEdge = Math.max(...right.map((line) => line.x1));
-    if (rightEdge < maxX1 - pageWidth * 0.04) continue;
+    const leftFull = left.filter((line) => line.x1 >= leftEdge - Math.max(4, 1.5 * line.size)).length;
+    if (leftFull < 5) continue;
+    const rightEdge = percentile(right.map((line) => line.x1), 0.9);
+    const rightFull = right.filter((line) => line.x1 >= rightEdge - Math.max(4, 1.5 * line.size)).length;
+    if (rightFull < 5) continue;
+    if (verticalOverlapRatio(left, right) < 0.45) continue;
     return split;
   }
   return null;
@@ -237,7 +278,8 @@ function lettersRatio(text) {
 
 /** 判断一段文本是否值得翻译：公式、表格碎片、页码直接跳过 */
 export function isTranslatable(text) {
-  const value = String(text || '').trim();
+  // 先收掉目录里的连续点号，否则 "1. Introduction...... 4" 会被当成符号行跳过
+  const value = stripDotLeaders(String(text || ''));
   if (value.length < 3) return false;
   if (/^[\d\s.,;:!?+\-*/=<>()[\]{}|\\^~#$%&@"'`_]+$/.test(value)) return false;
   const compact = value.replace(/\s/g, '');
