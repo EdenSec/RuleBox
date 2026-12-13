@@ -2,7 +2,7 @@
 
 <div align="center">
 
-![Version](https://img.shields.io/badge/version-2.8.0-blue) ![Chrome](https://img.shields.io/badge/Chrome-116%2B-green) ![Edge](https://img.shields.io/badge/Edge-116%2B-green) ![Manifest](https://img.shields.io/badge/Manifest-V3-3fb950) ![License](https://img.shields.io/badge/license-MIT-3fb950) ![Build](https://img.shields.io/badge/build-none-3fb950) ![Backend](https://img.shields.io/badge/backend-none-3fb950) ![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)
+![Version](https://img.shields.io/badge/version-2.8.1-blue) ![Chrome](https://img.shields.io/badge/Chrome-116%2B-green) ![Edge](https://img.shields.io/badge/Edge-116%2B-green) ![Manifest](https://img.shields.io/badge/Manifest-V3-3fb950) ![License](https://img.shields.io/badge/license-MIT-3fb950) ![Build](https://img.shields.io/badge/build-none-3fb950) ![Backend](https://img.shields.io/badge/backend-none-3fb950) ![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)
 
 **面向网络安全工程师的浏览器速取面板** — 测绘语法、安全测试 Payload、聚合查询、AI 助手、中英翻译、加解密工具箱，六者合一，一键复制。
 
@@ -31,6 +31,11 @@
 - 📝 **笔记本**：面板顶部一键打开，随手记录知识点与研究笔记；默认阅读模式防误删，可切换编辑并撤销 / 重做，编辑内容自动草稿、弹窗关闭后也不丢；支持富文本、图片粘贴/上传/拖拽，内容存本机 IndexedDB，可搜索、阅读、删除，支持一键备份与恢复，并导出为 TXT / DOCX / PDF
 
 目前内置 **963 条语法、541 条 Payload、20 条 AI 提示词**，全部可搜索、可筛选、可收藏。
+
+### v2.8.1 修复
+
+- **设置按钮不再新开标签页**：面板右上角齿轮原本把点击事件当成分区参数传给打开设置页的函数，结果每次都新建一个地址里带无效锚点的设置页；现在点击复用浏览器已有的设置页
+- **今日用量按本地日期重置**：AI 每日限额与设置页「今日 N 次」原先用 UTC 日期判断，东八区会在早上 8 点清零，与界面写的「今日」对不上；现在统一按本地日期，本地零点重置
 
 ### v2.8.0 调整
 

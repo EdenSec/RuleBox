@@ -6,6 +6,7 @@
 
 import { STORAGE_KEYS, DEFAULT_SETTINGS, DEFAULT_CUSTOM, DEFAULT_USAGE, mergeSettings } from './defaults.js';
 import { SEARCH_PAGE_SIZES } from './search-providers.js';
+import { localDateKey } from './utils.js';
 
 const hasChromeStorage = typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local;
 
@@ -358,7 +359,7 @@ export async function getUsage() {
 }
 
 export async function bumpUsage() {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = localDateKey();
   const current = await getUsage();
   const next = current.date === today ? { date: today, count: current.count + 1 } : { date: today, count: 1 };
   await setItems({ [STORAGE_KEYS.usage]: next });

@@ -10,7 +10,7 @@
 import { logger, mask } from './logger.js';
 import { bumpUsage, getUsage } from './storage.js';
 import { getProvider } from './providers.js';
-import { trimTrailingSlash, isAllowedEndpoint } from './utils.js';
+import { trimTrailingSlash, isAllowedEndpoint, localDateKey } from './utils.js';
 
 /** 自定义错误类型 */
 export class AIError extends Error {
@@ -219,7 +219,7 @@ async function preflight(settings) {
   const limit = Number(ai.dailyRequestLimit) || 0;
   if (limit > 0) {
     const usage = await getUsage();
-    const today = new Date().toISOString().slice(0, 10);
+    const today = localDateKey();
     if (usage.date === today && usage.count >= limit) {
       throw new AIError('local-limit', `已达到今日请求上限（${limit} 次），可在设置页调整。`);
     }

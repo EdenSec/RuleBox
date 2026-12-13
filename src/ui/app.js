@@ -523,7 +523,9 @@ async function initUpdateBanner() {
 /* ------------------------------------------------------------------ */
 
 function bindHeader() {
-  $('#btn-options').addEventListener('click', openOptions);
+  // 必须包一层：直接传 openOptions 会把事件对象当成 section 传进去，
+  // 结果打开的是带 #<事件对象> 锚点的新标签页，而不是复用设置页
+  $('#btn-options').addEventListener('click', () => openOptions());
 
   // 笔记本入口：覆盖在面板上方，不打断当前标签页的筛选与滚动位置
   const notebookButton = $('#btn-notebook');

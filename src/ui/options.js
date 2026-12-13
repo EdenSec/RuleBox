@@ -7,7 +7,7 @@
  * - 自定义平台 / 条目统一走 storage.setCustom + data.invalidateCache，避免重复造轮子。
  */
 
-import { $, $$, el, uid, clamp, safeParse, debounce, formatBytes, trimTrailingSlash, isAllowedEndpoint, isMacPlatform, downloadText } from '../core/utils.js';
+import { $, $$, el, uid, clamp, safeParse, debounce, formatBytes, trimTrailingSlash, isAllowedEndpoint, isMacPlatform, downloadText, localDateKey } from '../core/utils.js';
 import { STORAGE_KEYS } from '../core/defaults.js';
 import {
   getSettings,
@@ -666,7 +666,7 @@ async function renderUsage() {
   if (!node) return;
   const usage = await getUsage();
   const limit = Number(state.settings?.ai?.dailyRequestLimit) || 0;
-  const today = new Date().toISOString().slice(0, 10);
+  const today = localDateKey();
   const count = usage.date === today ? usage.count : 0;
   node.textContent = limit > 0 ? `今日 ${count} / ${limit} 次` : `今日 ${count} 次（不限）`;
   node.classList.toggle('rb-badge--danger', limit > 0 && count >= limit);

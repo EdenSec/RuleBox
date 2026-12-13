@@ -25,6 +25,7 @@ import { mergeSettings, DEFAULT_SETTINGS } from '../src/core/defaults.js';
 import { extractVars, applyVars, missingVars } from '../src/core/template.js';
 import { parseHttpRequest, buildCsrfHtml } from '../src/core/csrf.js';
 import { fitImageSize } from '../src/core/notebook-export.js';
+import { localDateKey } from '../src/core/utils.js';
 
 /* ------------------------------------------------------------------ */
 /* 版本比较                                                            */
@@ -298,4 +299,15 @@ test('CSRF PoC 解析与转义', () => {
   ] });
   assert.equal(html.includes('"><script>'), false);
   assert.ok(html.includes('&quot;&gt;&lt;script&gt;'));
+});
+
+/* ------------------------------------------------------------------ */
+/* 日期键                                                              */
+/* ------------------------------------------------------------------ */
+
+test('今日用量按本地日期计，不受 UTC 偏差影响', () => {
+  // 本地 2026-01-01 00:30（东八区对应 UTC 2025-12-31T16:30）
+  const local = new Date(2026, 0, 1, 0, 30, 0);
+  assert.equal(localDateKey(local), '2026-01-01');
+  assert.equal(localDateKey(new Date(2026, 11, 9, 23, 59, 59)), '2026-12-09');
 });
