@@ -27,6 +27,7 @@ import { searchItems } from '../src/core/search.js';
 import { parseHttpRequest, buildCsrfHtml } from '../src/core/csrf.js';
 import { fitImageSize } from '../src/core/notebook-export.js';
 import { localDateKey } from '../src/core/utils.js';
+import { isPdfContentType, hasPdfMagic, looksLikePdf } from '../src/core/pdf-detect.js';
 import {
   toLines, detectColumnStart, splitReadingOrder, mergeParagraphs, isTranslatable, groupPageText, groupPageBlocks
 } from '../src/core/pdf-text.js';
@@ -644,5 +645,26 @@ test('版面分块：连续公式碎片合并成一块，纯符号噪声被丢�
 test('公式占比：数学符号密度用于提示机翻可靠性', () => {
   assert.ok(mathDensity('𝛾 = edit(Ψ(𝛾))') > 0.2);
   assert.ok(mathDensity('This section explains the design in plain English.') < 0.02);
+});
+
+test('PDF 识别：内容类型与文件头都能判定，HTML 不会误判', () => {
+  assert.equal(isPdfContentType('application/pdf'), true);
+  assert.equal(isPdfContentType('application/pdf; charset=binary'), true);
+  assert.equal(isPdfContentType('application/x-pdf'), true);
+  assert.equal(isPdfContentType('text/html; charset=utf-8'), false);
+  assert.equal(isPdfContentType(''), false);
+
+  const pdfHead = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31]);
+  const htmlHead = new Uint8Array([0x3c, 0x21, 0x44, 0x4f, 0x43]);
+  assert.equal(hasPdfMagic(pdfHead), true);
+  assert.equal(hasPdfMagic(htmlHead), false);
+  assert.equal(hasPdfMagic(new Uint8Array([0x25, 0x50])), false);
+  assert.equal(hasPdfMagic(null), false);
+
+  // 无后缀地址常见两种情况：类型明确，或类型是 octet-stream 但文件头是 %PDF
+  assert.equal(looksLikePdf({ contentType: 'application/pdf', head: null }), true);
+  assert.equal(looksLikePdf({ contentType: 'application/octet-stream', head: pdfHead }), true);
+  assert.equal(looksLikePdf({ contentType: 'text/html', head: htmlHead }), false);
+  assert.equal(looksLikePdf({ contentType: '', head: null }), false);
 });
 

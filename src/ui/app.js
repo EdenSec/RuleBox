@@ -3879,10 +3879,40 @@ async function startPageTranslate() {
   }
 }
 
-/** 点入口按钮：PDF 进阅读页，网页直接整页翻译 */
-function openPageTranslateEntry() {
-  if (pageEntry.isPdf) openPdfReader();
-  else void startPageTranslate();
+/**
+ * 点入口按钮：先确认当前标签实际返回的是不是 PDF。
+ * 只看地址后缀会漏掉 /pdf/编号 这类没有后缀的论文地址，
+ * 往 PDF 阅读器里注入脚本只会得到「没有找到可翻译的正文」，
+ * 所以点击时让后台读一次响应头（只读首块，不下载整份文件）再决定去向。
+ */
+async function openPageTranslateEntry() {
+  if (pageEntry.isPdf) {
+    openPdfReader();
+    return;
+  }
+
+  const button = $('#translate-page-open');
+  const label = button ? button.textContent : '';
+  if (button) {
+    button.disabled = true;
+    button.textContent = '识别页面…';
+  }
+  try {
+    const result = await chrome.runtime.sendMessage({ type: 'rb:detect-pdf', url: pageEntry.url });
+    if (result?.ok && result.isPdf) {
+      openPdfReader();
+      return;
+    }
+  } catch {
+    /* 探测失败就按普通网页处理，注入失败时还会退回对照阅读 */
+  } finally {
+    if (button) {
+      button.disabled = false;
+      button.textContent = label;
+    }
+  }
+
+  await startPageTranslate();
 }
 
 /** 初始化：恢复引擎选择，并探测内置语言模型的本机状态 */

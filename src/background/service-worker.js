@@ -14,6 +14,7 @@
 import { STORAGE_KEYS } from '../core/defaults.js';
 import { getSettings, patchSettings, getItems, setItems } from '../core/storage.js';
 import { translateAIBatch } from '../core/translate.js';
+import { looksLikePdf, isPdfContentType } from '../core/pdf-detect.js';
 import {
   UPDATE_ALARM_NAME,
   UPDATE_CHECK_INTERVAL_MINUTES,
@@ -692,6 +693,80 @@ async function handlePageTranslate(message, sender) {
   }
 }
 
+/* ------------------------------------------------------------------ */
+/* 当前标签是不是 PDF                                                   */
+/* ------------------------------------------------------------------ */
+
+const PDF_DETECT_TTL_MS = 5 * 60 * 1000;
+const PDF_DETECT_TIMEOUT_MS = 8000;
+// 地址 → 判定结果，避免用户反复点按钮时重复探测
+const pdfDetectCache = new Map();
+
+/**
+ * 探测地址实际返回的内容类型。
+ * 只读到响应头与首块数据就取消下载，不会把整份 PDF 拉下来；
+ * 超时或网络失败返回 ok:false，由调用方按普通网页继续处理。
+ */
+async function detectPdf(url) {
+  let parsed = null;
+  try {
+    parsed = new URL(String(url || ''));
+  } catch {
+    return { ok: false };
+  }
+  if (!/^https?:$/.test(parsed.protocol)) return { ok: false };
+
+  const cached = pdfDetectCache.get(url);
+  if (cached && Date.now() - cached.at < PDF_DETECT_TTL_MS) {
+    return { ok: true, isPdf: cached.isPdf };
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), PDF_DETECT_TIMEOUT_MS);
+  try {
+    const response = await fetch(url, {
+      method: 'GET',
+      headers: { Range: 'bytes=0-1023' },
+      credentials: 'omit',
+      cache: 'no-store',
+      signal: controller.signal
+    });
+    const contentType = response.headers.get('content-type') || '';
+    let head = null;
+    if (response.body) {
+      if (isPdfContentType(contentType)) {
+        // 类型已经明确，直接掐断，不下载正文
+        try {
+          await response.body.cancel();
+        } catch {
+          /* 已结束的流取消会抛错，忽略 */
+        }
+      } else {
+        const reader = response.body.getReader();
+        const chunk = await reader.read();
+        head = chunk?.value || null;
+        try {
+          await reader.cancel();
+        } catch {
+          /* 同上 */
+        }
+      }
+    }
+
+    const isPdf = looksLikePdf({ contentType, head });
+    pdfDetectCache.set(url, { isPdf, at: Date.now() });
+    if (pdfDetectCache.size > 50) {
+      const oldest = pdfDetectCache.keys().next().value;
+      pdfDetectCache.delete(oldest);
+    }
+    return { ok: true, isPdf };
+  } catch {
+    return { ok: false };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // 设置页修改开关后发来 rb:sync，同步菜单与侧边栏；面板发起测绘查询时走 rb:cyber-search
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type === 'rb:sync') {
@@ -729,6 +804,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
   if (message?.type === 'rb:request-headers') {
     void handleRequestHeaders(message, sender).then(sendResponse);
+    return true;
+  }
+  if (message?.type === 'rb:detect-pdf') {
+    if (!sender || sender.id !== chrome.runtime.id) {
+      sendResponse({ ok: false, error: '请求来源校验失败' });
+      return;
+    }
+    void detectPdf(message?.url).then(sendResponse);
     return true;
   }
   if (message?.type === 'rb:page-translate') {
