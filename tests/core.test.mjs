@@ -582,6 +582,44 @@ test('PDF 目录：多级编号压低了字母占比也不能被当成公式碎�
   assert.equal(isTranslatable('0.85 0.91 0.77'), false);
 });
 
+test('PDF 段落：角标并回正文，不把一句话切成三段', () => {
+  // 复刻真实论文的文字层：正文 11pt，角标 7.7pt，紧贴上一行且落在行内
+  const lines = [
+    { text: 'the second membership being at the episode of m that t lies in, so that m', x0: 71, x1: 524, y: 749.2, size: 11 },
+    { text: 'j+1', x0: 385, x1: 399, y: 746.5, size: 7.7 },
+    { text: 'j', x0: 509, x1: 512, y: 746.5, size: 7.7 },
+    { text: 'm . Moreover the target is not the root of the tree', x0: 71, x1: 520, y: 735.5, size: 11 }
+  ];
+  const paragraphs = mergeParagraphs(lines);
+  assert.equal(paragraphs.length, 1);
+  assert.match(paragraphs[0].text, /j\+1/);
+  assert.match(paragraphs[0].text, /Moreover/);
+});
+
+test('PDF 段落：真正的行间公式与独立小字不并进正文', () => {
+  const lines = [
+    { text: 'Some body text that explains the rule in a sentence', x0: 71, x1: 520, y: 700, size: 11 },
+    // 字号与正文相同、且离开上一行较远：是行间公式，不能并进正文
+    { text: 'max(0, x)', x0: 200, x1: 380, y: 676, size: 11 },
+    // 字号小但距离远：同样不并入
+    { text: 'i+1', x0: 71, x1: 90, y: 660, size: 7.7 }
+  ];
+  const paragraphs = mergeParagraphs(lines);
+  assert.ok(paragraphs.length >= 2);
+  assert.equal(paragraphs[0].text.includes('max(0, x)'), false);
+});
+
+test('PDF 整页：角标不再单独成为公式块', () => {
+  const items = [];
+  for (let index = 0; index < 6; index += 1) {
+    const y = 700 - index * 14;
+    items.push(pdfChunk('a body line of a dense paper with symbols', 71, y, 11));
+    items.push(pdfChunk('n+1', 300, y - 2.7, 7.7));
+  }
+  const blocks = groupPageBlocks(items, { width: 595 });
+  assert.equal(blocks.filter((block) => block.type === 'formula').length, 0);
+});
+
 test('PDF 整页：目录行进入段落而不是公式块', () => {
   const items = [
     pdfChunk('4.3.4. Progress 49', 60, 700, 10),

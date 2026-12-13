@@ -325,6 +325,30 @@ function joinHyphenated(previous, next) {
   return `${previous.slice(0, -1)}${next}`;
 }
 
+/**
+ * 判断一行是不是正文的角标（上标 / 下标）。
+ * PDF 把角标当成独立文字块，字号比正文小一截，行距跳变就会触发换段，
+ * 一句话因此被切成「正文 → 角标 → 正文」三段，译文也跟着碎。
+ * 特征组合：字号明显更小、纵向紧贴上一行、横向落在本行范围内、只含符号与短记号。
+ * 三个条件必须同时满足，避免把真正的行间公式并进正文。
+ */
+function isScriptFragment(line, current) {
+  if (!current) return false;
+  if (current.size - line.size < 1.2) return false;
+  const gap = current.lastY - line.y;
+  if (gap < -0.6 * current.size || gap > Math.max(2 * line.size, 6)) return false;
+  const slack = 2 * current.size;
+  if (line.x0 < current.x0 - slack) return false;
+  if (line.x1 > current.maxX1 + slack) return false;
+  const text = String(line.text || '').trim();
+  if (!text || text.length > 12) return false;
+  // 出现三个字母以上的成词、汉字、句读，就说明这是正文而不是角标
+  if (/[A-Za-z]{3,}/.test(text)) return false;
+  if (CJK_PATTERN.test(text)) return false;
+  if (/[.!?;:,。！？；：]/.test(text)) return false;
+  return true;
+}
+
 /** 把一栏（或一段通栏内容）的行合并成段落 */
 export function mergeParagraphs(lines) {
   const stream = lines.filter((line) => !isNoiseLine(line.text));
@@ -337,6 +361,16 @@ export function mergeParagraphs(lines) {
   let current = null;
 
   for (const line of stream) {
+    // 角标先并回当前段落：它属于上一行的一部分，既不算换段，也不该独立成块
+    if (isScriptFragment(line, current)) {
+      current.text = joinHyphenated(current.text, line.text);
+      current.lastY = line.y;
+      current.lastX1 = Math.max(current.lastX1, line.x1);
+      current.maxX1 = Math.max(current.maxX1, line.x1);
+      current.reachedEdge = current.reachedEdge || line.x1 >= rightEdge - Math.max(2, 1.5 * line.size);
+      continue;
+    }
+
     const edge = rightEdge - Math.max(2, 1.5 * line.size);
     const reachedEdge = line.x1 >= edge;
     const gap = current ? current.lastY - line.y : Infinity;
@@ -361,6 +395,7 @@ export function mergeParagraphs(lines) {
         y: line.y,
         lastY: line.y,
         lastX1: line.x1,
+        maxX1: line.x1,
         reachedEdge
       };
       paragraphs.push(current);
@@ -369,6 +404,7 @@ export function mergeParagraphs(lines) {
     current.text = joinHyphenated(current.text, line.text);
     current.lastY = line.y;
     current.lastX1 = line.x1;
+    current.maxX1 = Math.max(current.maxX1, line.x1);
     current.reachedEdge = current.reachedEdge || reachedEdge;
   }
 
