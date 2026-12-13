@@ -329,11 +329,12 @@
     const units = [];
     grouped.forEach((entry) => {
       if (!entry.text) return;
-      // 一块文字太长时按文本节点拆开，避免一次请求过大、译文对不齐
+      // 一块文字太长时按文本节点拆开，避免一次请求过大、译文对不齐；
+      // 落点仍然用整块而不是文本节点的父级，否则会把 div 塞进 p / em 里
       if (entry.text.length > MAX_UNIT_CHARS && entry.nodes.length > 1) {
         entry.nodes.forEach((textNode) => {
           const value = textNode.nodeValue.replace(/\s+/g, ' ').trim();
-          if (value.length >= 2) units.push({ block: textNode.parentElement, nodes: [textNode], text: value });
+          if (value.length >= 2) units.push({ block: entry.block, nodes: [textNode], text: value });
         });
         return;
       }
@@ -569,7 +570,9 @@
     const collected = collectUnits();
     const samples = collected.slice(0, 12).map((unit) => unit.text).join(' ');
     if (!collected.length) {
-      setStatus('没有找到可翻译的正文');
+      // 整页都是中文时片段会被全部过滤掉，这里回看页面本身，避免误报「没有正文」
+      const pageText = (document.body?.innerText || '').slice(0, 2000);
+      setStatus(looksChinese(pageText) ? '这个页面看起来已经是中文' : '没有找到可翻译的正文');
       return;
     }
     if (looksChinese(samples)) {
