@@ -1,0 +1,108 @@
+/* 整页翻译：工具条与译文对照行
+   由面板通过 chrome.scripting.insertCSS 注入，不随页面常驻。
+   页面自带 CSS 常常会命中 div / button，这里用 #rb-pt-root 前缀和关键属性 !important 兜底。 */
+
+#rb-pt-root {
+  all: initial;
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 2147483647;
+  display: block;
+  max-width: min(520px, calc(100vw - 32px));
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #e6edf3;
+  text-align: left;
+}
+
+#rb-pt-root .rb-pt-bar,
+#rb-pt-root .rb-pt-notice {
+  display: flex !important;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  background: #0d1117;
+  border: 1px solid #30363d;
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  flex-wrap: wrap;
+}
+
+#rb-pt-root .rb-pt-notice {
+  margin-top: 6px;
+  background: #161b22;
+  font-size: 11.5px;
+  color: #8b949e;
+}
+
+#rb-pt-root .rb-pt-title {
+  font-weight: 600;
+  color: #3fb950;
+  white-space: nowrap;
+}
+
+#rb-pt-root .rb-pt-status {
+  flex: 1 1 auto;
+  min-width: 90px;
+  color: #8b949e;
+  overflow-wrap: anywhere;
+}
+
+#rb-pt-root .rb-pt-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 9px;
+  border: 1px solid #30363d;
+  border-radius: 6px;
+  background: #1c2128;
+  color: #e6edf3;
+  font-family: inherit;
+  font-size: 11.5px;
+  line-height: 1.4;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+#rb-pt-root .rb-pt-btn:hover {
+  background: #21262d;
+  border-color: #3d444d;
+}
+
+#rb-pt-root .rb-pt-btn--ghost {
+  background: transparent;
+  border-color: transparent;
+  color: #8b949e;
+}
+
+#rb-pt-root .rb-pt-btn--ghost:hover {
+  background: #21262d;
+  color: #e6edf3;
+}
+
+/* 译文对照行：跟着页面正文排版走，只加一条左侧标记和浅底色 */
+.rb-pt-translation {
+  display: block !important;
+  margin: 4px 0 10px !important;
+  padding: 6px 10px !important;
+  border-left: 3px solid #3fb950 !important;
+  border-radius: 4px !important;
+  background: rgba(63, 185, 80, 0.08) !important;
+  color: inherit !important;
+  font: inherit !important;
+  line-height: 1.7 !important;
+  white-space: pre-wrap !important;
+  text-align: inherit !important;
+}
+
+@media (max-width: 520px) {
+  #rb-pt-root {
+    right: 8px;
+    bottom: 8px;
+    left: 8px;
+    max-width: none;
+  }
+}

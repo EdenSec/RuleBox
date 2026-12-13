@@ -282,7 +282,7 @@ async function init() {
   // 默认打开翻译标签时也尝试预热：popup 由用户点击图标打开，可能带有激活状态；
   // 没有手势时会被浏览器拒绝，静默跳过，等用户点击面板再重试
   if (state.tab === 'translate') prewarmTranslate();
-  if (state.tab === 'translate') void refreshPdfEntry();
+  if (state.tab === 'translate') void refreshPageEntry();
   await consumePendingSearch();
   // 监听放在初始化渲染之后：初始化期间的滚动恢复不应反过来覆盖已保存的位置
   bindUiPersistence();
@@ -829,7 +829,7 @@ function switchTab(tab, { silent = false } = {}) {
     // 点击标签本身就是用户手势，顺手把语言模型的下载提前做掉
     prewarmTranslate();
     // 每次切进来都重新判断当前标签是否为 PDF（结果有缓存，不会重复请求）
-    void refreshPdfEntry();
+    void refreshPageEntry();
   }
   renderFooter();
   // 切换完成后才落盘：此时滚动位置已经恢复，记录的是新标签的真实位置
@@ -3789,60 +3789,27 @@ function renderTranslateNotice(text = '', actionLabel = '', action = null) {
 
 /* ---------------- PDF 对照阅读入口 ---------------- */
 
-// 当前标签被判定为 PDF 时记下地址与位置，点按钮直接用它打开阅读页
-const pdfEntry = { url: '', title: '', index: -1, token: 0 };
-// 同一地址只探测一次，避免每次切回翻译标签都发请求
-const pdfProbeCache = new Map();
+// 当前标签的翻译入口：PDF 走对照阅读页，普通网页走整页翻译
+const pageEntry = { tabId: -1, url: '', title: '', index: -1, isPdf: false, token: 0 };
 
-/** 带 .pdf 后缀的地址无需探测 */
+/** 带 .pdf 后缀的地址直接判定为 PDF */
 function looksLikePdfUrl(url) {
   return /\.pdf(?:[?#]|$)/i.test(url);
 }
 
 /**
- * 探测一个地址是否为 PDF。
- * 面板里拿不到标签的内容类型，只能发一个只取前几字节的 Range 请求：
- * 先看 Content-Type，再退回文件头 %PDF 判断（很多站点以 octet-stream 下发）。
+ * 检测当前标签能否翻译，并切换入口按钮的文案。
+ * 只按后缀判断 PDF：之前为了识别没有后缀的 PDF 会发探测请求，
+ * 但每个网页都发一次既慢又有副作用；现在改成点「翻译整页」注入失败时
+ * 自动退回对照阅读页，交给阅读页去报「不是有效 PDF」。
  */
-async function probePdfUrl(url) {
-  if (pdfProbeCache.has(url)) return pdfProbeCache.get(url);
-  let isPdf = false;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 4000);
-  try {
-    const response = await fetch(url, {
-      method: 'GET',
-      credentials: 'include',
-      headers: { Range: 'bytes=0-3' },
-      signal: controller.signal
-    });
-    const type = String(response.headers.get('content-type') || '').toLowerCase();
-    if (type.includes('pdf')) {
-      isPdf = true;
-    } else if (response.body) {
-      const reader = response.body.getReader();
-      const { value } = await reader.read();
-      // 只读第一段就取消，避免服务器忽略 Range 时把整篇文档拉下来
-      void reader.cancel().catch(() => {});
-      const head = value ? new TextDecoder('latin1').decode(value.slice(0, 4)) : '';
-      isPdf = head.startsWith('%PDF');
-    }
-  } catch {
-    isPdf = false;
-  } finally {
-    clearTimeout(timer);
-  }
-  pdfProbeCache.set(url, isPdf);
-  return isPdf;
-}
-
-/** 检测当前标签是不是 PDF，是则显示入口条 */
-async function refreshPdfEntry() {
-  const bar = $('#translate-pdf');
+async function refreshPageEntry() {
+  const bar = $('#translate-page');
   if (!bar) return;
-  const token = (pdfEntry.token += 1);
+  const token = (pageEntry.token += 1);
   bar.hidden = true;
-  pdfEntry.url = '';
+  pageEntry.tabId = -1;
+  pageEntry.url = '';
 
   let tab = null;
   try {
@@ -3852,25 +3819,70 @@ async function refreshPdfEntry() {
   }
   const url = String(tab?.url || '');
   if (!/^https?:\/\//i.test(url)) return;
-  if (!(looksLikePdfUrl(url) || (await probePdfUrl(url)))) return;
-  // 探测期间用户可能已经切走标签，结果作废
-  if (token !== pdfEntry.token) return;
+  if (token !== pageEntry.token) return;
 
-  pdfEntry.url = url;
-  pdfEntry.title = String(tab?.title || '').trim();
-  pdfEntry.index = Number.isInteger(tab?.index) ? tab.index : -1;
+  pageEntry.tabId = Number.isInteger(tab?.id) ? tab.id : -1;
+  pageEntry.url = url;
+  pageEntry.title = String(tab?.title || '').trim();
+  pageEntry.index = Number.isInteger(tab?.index) ? tab.index : -1;
+  pageEntry.isPdf = looksLikePdfUrl(url);
+
+  const text = $('#translate-page-text');
+  const button = $('#translate-page-open');
+  if (pageEntry.isPdf) {
+    if (text) text.textContent = '当前标签是一篇 PDF，可以整篇对照阅读';
+    if (button) {
+      button.textContent = '对照阅读';
+      button.title = '左侧原页、右侧译文，逐页阅读整篇文档';
+    }
+  } else {
+    if (text) text.textContent = '当前网页可以整页翻译：原文保留，译文逐段对照';
+    if (button) {
+      button.textContent = '翻译整页';
+      button.title = '在网页上插入中文对照，可随时隐藏或还原';
+    }
+  }
   bar.hidden = false;
 }
 
 /** 打开对照阅读页；紧挨着原标签，读完关掉就能回到论文 */
 function openPdfReader() {
-  if (!pdfEntry.url) return;
+  if (!pageEntry.url) return;
   const target = new URL(chrome.runtime.getURL('src/reader/reader.html'));
-  target.searchParams.set('src', pdfEntry.url);
-  if (pdfEntry.title) target.searchParams.set('title', pdfEntry.title.slice(0, 120));
+  target.searchParams.set('src', pageEntry.url);
+  if (pageEntry.title) target.searchParams.set('title', pageEntry.title.slice(0, 120));
   const options = { url: target.toString(), active: true };
-  if (pdfEntry.index >= 0) options.index = pdfEntry.index + 1;
+  if (pageEntry.index >= 0) options.index = pageEntry.index + 1;
   void chrome.tabs.create(options);
+}
+
+/**
+ * 整页翻译：按需注入内容脚本，不在设置里常驻，未使用时不影响任何页面。
+ * 注入失败通常说明当前是 PDF 阅读器或受限页面，直接退回对照阅读。
+ */
+async function startPageTranslate() {
+  if (pageEntry.tabId < 0) return;
+  const tabId = pageEntry.tabId;
+  try {
+    await chrome.scripting.insertCSS({
+      target: { tabId },
+      files: ['src/content/page-translate.css']
+    });
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      files: ['src/content/page-translate.js']
+    });
+    // 面板留着会挡住页面，翻译已经交给内容脚本自己跑
+    if (state.isPopup) window.close();
+  } catch {
+    openPdfReader();
+  }
+}
+
+/** 点入口按钮：PDF 进阅读页，网页直接整页翻译 */
+function openPageTranslateEntry() {
+  if (pageEntry.isPdf) openPdfReader();
+  else void startPageTranslate();
 }
 
 /** 初始化：恢复引擎选择，并探测内置语言模型的本机状态 */
@@ -4140,7 +4152,7 @@ function bindTranslate() {
     });
   }
 
-  $('#translate-pdf-open')?.addEventListener('click', openPdfReader);
+  $('#translate-page-open')?.addEventListener('click', openPageTranslateEntry);
 
   // Esc 取消正在进行的翻译，与 AI 面板的操作习惯保持一致
   document.addEventListener('keydown', (event) => {

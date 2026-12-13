@@ -13,6 +13,7 @@
 
 import { STORAGE_KEYS } from '../core/defaults.js';
 import { getSettings, patchSettings, getItems, setItems } from '../core/storage.js';
+import { translateAIBatch } from '../core/translate.js';
 import {
   UPDATE_ALARM_NAME,
   UPDATE_CHECK_INTERVAL_MINUTES,
@@ -665,6 +666,32 @@ async function handleRequestHeaders(message, sender) {
   }
 }
 
+/* ---------------- 整页翻译（网页） ---------------- */
+
+const PAGE_TRANSLATE_MAX_TEXTS = 20;
+const PAGE_TRANSLATE_MAX_CHARS = 8000;
+
+/**
+ * 整页翻译的 AI 通道。
+ * 内容脚本不能用扩展模块，也不该把 API Key 留在页面上下文里，
+ * 所以请求统一回到后台发出；只接受本扩展内容脚本的消息。
+ */
+async function handlePageTranslate(message, sender) {
+  if (!sender || sender.id !== chrome.runtime.id) return { ok: false, error: '请求来源校验失败' };
+  const texts = Array.isArray(message?.texts) ? message.texts.map((text) => String(text || '')) : [];
+  if (!texts.length || texts.length > PAGE_TRANSLATE_MAX_TEXTS) return { ok: false, error: '文本数量不合法' };
+  if (texts.some((text) => text.length > PAGE_TRANSLATE_MAX_CHARS)) return { ok: false, error: '单段文本过长' };
+
+  const settings = await getSettings();
+  if (!settings.ai.enabled) return { ok: false, error: 'AI 精翻未启用，可在设置页开启' };
+  try {
+    const result = await translateAIBatch({ settings, texts });
+    return { ok: true, texts: result };
+  } catch (error) {
+    return { ok: false, error: String(error?.message || 'AI 翻译失败'), code: String(error?.code || '') };
+  }
+}
+
 // 设置页修改开关后发来 rb:sync，同步菜单与侧边栏；面板发起测绘查询时走 rb:cyber-search
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type === 'rb:sync') {
@@ -702,6 +729,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
   if (message?.type === 'rb:request-headers') {
     void handleRequestHeaders(message, sender).then(sendResponse);
+    return true;
+  }
+  if (message?.type === 'rb:page-translate') {
+    void handlePageTranslate(message, sender).then(sendResponse);
     return true;
   }
 });

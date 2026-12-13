@@ -1477,8 +1477,8 @@ body.is-fluid {
   color: var(--rb-danger);
 }
 
-/* PDF 对照阅读入口：只在当前标签是 PDF 时出现，用强调底色提示这是直达入口 */
-.rb-translate-pdf {
+/* 整页翻译 / PDF 对照阅读入口：只在当前标签可翻译时出现 */
+.rb-translate-entry {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -1488,11 +1488,11 @@ body.is-fluid {
   flex: 0 0 auto;
 }
 
-.rb-translate-pdf[hidden] {
+.rb-translate-entry[hidden] {
   display: none;
 }
 
-.rb-translate-pdf-text {
+.rb-translate-entry-text {
   flex: 1 1 auto;
   min-width: 0;
   font-size: 11px;
@@ -1501,7 +1501,7 @@ body.is-fluid {
   overflow-wrap: anywhere;
 }
 
-.rb-translate-pdf .rb-btn {
+.rb-translate-entry .rb-btn {
   flex: 0 0 auto;
 }
 
