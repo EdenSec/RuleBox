@@ -28,9 +28,9 @@ import { parseHttpRequest, buildCsrfHtml } from '../src/core/csrf.js';
 import { fitImageSize } from '../src/core/notebook-export.js';
 import { localDateKey } from '../src/core/utils.js';
 import {
-  toLines, detectColumnStart, splitReadingOrder, mergeParagraphs, isTranslatable, groupPageText
+  toLines, detectColumnStart, splitReadingOrder, mergeParagraphs, isTranslatable, groupPageText, groupPageBlocks
 } from '../src/core/pdf-text.js';
-import { planTextBatches, AI_BATCH_CHARS, BATCH_SEPARATOR, buildBatchTranslateSystemPrompt } from '../src/core/translate.js';
+import { planTextBatches, AI_BATCH_CHARS, BATCH_SEPARATOR, buildBatchTranslateSystemPrompt, mathDensity } from '../src/core/translate.js';
 
 /* ------------------------------------------------------------------ */
 /* 版本比较                                                            */
@@ -584,5 +584,65 @@ test('批量翻译：提示词要求原样保留分段标记与段数', () => {
   assert.match(prompt, /3 段/);
   assert.ok(prompt.includes(BATCH_SEPARATOR));
   assert.match(prompt, /数量与顺序必须与原文完全一致/);
+});
+
+test('版面分块：两列对齐的短单元格识别成表格', () => {
+  const items = [];
+  // 表头 + 5 行两列表格，左列是代号，右列是短说明
+  const rows = [
+    ['rule', 'effect'],
+    ['O-Insert', 'context created'],
+    ['O-Retire', 'context removed'],
+    ['O-Remove', 'field dropped'],
+    ['L-Begin', 'fiber started'],
+    ['L-Leave', 'fiber stopped']
+  ];
+  rows.forEach((row, index) => {
+    const y = 700 - index * 16;
+    items.push(pdfChunk(row[0], 60, y, 9));
+    items.push(pdfChunk(row[1], 300, y, 9));
+  });
+  const blocks = groupPageBlocks(items, { width: 612 });
+  const tables = blocks.filter((block) => block.type === 'table');
+  assert.equal(tables.length, 1);
+  assert.equal(tables[0].columns, 2);
+  assert.equal(tables[0].rows.length, rows.length);
+  assert.equal(tables[0].rows[1][0].text, 'O-Insert');
+  // 代号列不翻译，说明列才是可译单元
+  assert.equal(tables[0].rows[1][0].translatable, false);
+  assert.equal(tables[0].rows[1][1].translatable, true);
+});
+
+test('版面分块：双栏正文不会被误判成表格', () => {
+  const items = [];
+  for (let index = 0; index < 8; index += 1) {
+    const y = 700 - index * 12;
+    // 两栏都是长句，且下一行接着上一行写（续行）
+    items.push(pdfChunk('the quick brown fox jumps over', 50, y, 9));
+    items.push(pdfChunk('lazy dogs while the program', 310, y, 9));
+  }
+  const blocks = groupPageBlocks(items, { width: 612 });
+  assert.equal(blocks.filter((block) => block.type === 'table').length, 0);
+  assert.ok(blocks.filter((block) => block.type === 'paragraph').length >= 2);
+});
+
+test('版面分块：连续公式碎片合并成一块，纯符号噪声被丢弃', () => {
+  const items = [
+    pdfChunk('Some body text that explains the rule in a full sentence.', 60, 700, 10),
+    pdfChunk('Γ ⊢ t : T', 200, 676, 10),
+    pdfChunk('↑ ↑ ↑', 250, 660, 10),
+    pdfChunk('σ ∈ Σ', 210, 644, 10)
+  ];
+  const blocks = groupPageBlocks(items, { width: 595 });
+  const formulas = blocks.filter((block) => block.type === 'formula');
+  assert.equal(formulas.length, 1);
+  assert.match(formulas[0].text, /Γ ⊢ t : T/);
+  assert.match(formulas[0].text, /σ ∈ Σ/);
+  assert.ok(!formulas[0].text.includes('↑'));
+});
+
+test('公式占比：数学符号密度用于提示机翻可靠性', () => {
+  assert.ok(mathDensity('𝛾 = edit(Ψ(𝛾))') > 0.2);
+  assert.ok(mathDensity('This section explains the design in plain English.') < 0.02);
 });
 

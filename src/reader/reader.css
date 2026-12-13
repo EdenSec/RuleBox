@@ -245,6 +245,105 @@ body {
   border-bottom: 1px dashed var(--rb-border);
 }
 
+/* 表格：按原页的行列还原，窄屏横向滚动，不把单元格拆成一段段文字 */
+.rb-table-wrap {
+  margin: 10px 0;
+  border: 1px solid var(--rb-border);
+  border-radius: var(--rb-radius-sm);
+  background: var(--rb-bg-elev);
+  overflow-x: auto;
+}
+
+.rb-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.rb-cell {
+  padding: 6px 9px;
+  min-width: 88px;
+  max-width: 320px;
+  vertical-align: top;
+  border-right: 1px solid var(--rb-border);
+  border-bottom: 1px solid var(--rb-border);
+  color: var(--rb-fg);
+  overflow-wrap: anywhere;
+}
+
+.rb-cell:last-child {
+  border-right: none;
+}
+
+.rb-table tr:last-child .rb-cell {
+  border-bottom: none;
+}
+
+.rb-cell--head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--rb-bg-elev-2);
+  color: var(--rb-fg-muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+/* 原文只有符号的单元格不翻译，颜色压暗，和译文区分开 */
+.rb-cell.is-pending {
+  color: var(--rb-fg-subtle);
+}
+
+.rb-cell.is-translated {
+  color: var(--rb-fg);
+}
+
+/* 公式与表格碎片：合并成一个可折叠的等宽块 */
+.rb-block-formula {
+  margin: 10px 0;
+  border: 1px solid var(--rb-border);
+  border-radius: var(--rb-radius-sm);
+  background: var(--rb-bg-input);
+  overflow: hidden;
+}
+
+.rb-block-formula-title {
+  padding: 5px 10px;
+  font-size: 11px;
+  color: var(--rb-fg-muted);
+  cursor: pointer;
+  user-select: none;
+  list-style: none;
+}
+
+.rb-block-formula-title::-webkit-details-marker {
+  display: none;
+}
+
+.rb-block-formula-title::before {
+  content: "▸";
+  margin-right: 6px;
+  color: var(--rb-fg-subtle);
+}
+
+.rb-block-formula[open] .rb-block-formula-title::before {
+  content: "▾";
+}
+
+.rb-block-formula-body {
+  margin: 0;
+  padding: 8px 10px;
+  border-top: 1px solid var(--rb-border);
+  font-family: var(--rb-mono);
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--rb-fg-subtle);
+  white-space: pre-wrap;
+  overflow: auto;
+  max-height: 320px;
+}
+
 .rb-para:first-child {
   padding-top: 0;
 }
@@ -258,8 +357,7 @@ body {
   margin: 0;
   font-size: 14px;
   line-height: 1.78;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
+  white-space: pre-wrap;  overflow-wrap: anywhere;
 }
 
 /* 原文默认隐藏，按需展开逐段核对术语 */
@@ -274,6 +372,14 @@ body {
 
 body:not(.is-bilingual) .rb-para-src {
   display: none;
+}
+
+/* 公式占比高的段落给个提醒：机翻只作对照，符号以原页为准 */
+.rb-para-note {
+  margin: 5px 0 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--rb-warn);
 }
 
 /* 公式、表格碎片这类不翻译的内容，用等宽字形保留原样 */

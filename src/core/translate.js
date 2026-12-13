@@ -148,13 +148,47 @@ export function splitText(text, max = MAX_CHUNK_CHARS) {
 /**
  * 把过长文本从中间切开，优先切在空格上，切点保留在原位（后半段带着分隔空格），
  * 这样两段译文直接拼接就能还原原文的空白。
- */
-function splitInHalf(text) {
+ */function splitInHalf(text) {
   const middle = Math.floor(text.length / 2);
   let index = text.lastIndexOf(' ', middle);
   if (index < middle / 2) index = text.indexOf(' ', middle);
   if (index <= 0 || index >= text.length - 1) index = middle;
   return [text.slice(0, index), text.slice(index)];
+}
+
+/**
+ * 数学符号与公式字符：希腊字母、上下标、箭头、数学运算符、数学字母数字。
+ * PDF 里的行内公式会被机器翻译拆得七零八落（"删除 ∖ n"），
+ * 翻译前先换成占位符，翻完再原样放回去，符号就不会被吃掉或改写。
+ */
+const MATH_RUN = /[\u0370-\u03FF\u1D00-\u1DBF\u2070-\u209F\u2100-\u214F\u2190-\u21FF\u2200-\u22FF\u2300-\u23FF\u27C0-\u27EF\u2980-\u29FF\u2A00-\u2AFF\u{1D400}-\u{1D7FF}]+/gu;
+
+/** 一个段落里数学符号占比，用于提示「这段公式多，机翻仅供参考」 */
+export function mathDensity(text) {
+  const value = String(text || '');
+  if (!value) return 0;
+  const matches = value.match(MATH_RUN) || [];
+  const size = matches.reduce((sum, match) => sum + match.length, 0);
+  return size / value.length;
+}
+
+/** 把公式片段换成 ⟦M1⟧ 这样的占位符，返回替换后的文本与还原表 */
+function protectMath(text) {
+  const tokens = [];
+  const guarded = String(text || '').replace(MATH_RUN, (match) => {
+    tokens.push(match);
+    return `⟦M${tokens.length}⟧`;
+  });
+  return { text: guarded, tokens };
+}
+
+/** 还原占位符；模型偶尔会把括号写坏，这里同时兼容几种常见形态 */
+function restoreMath(text, tokens) {
+  if (!tokens.length) return String(text || '');
+  return String(text || '').replace(/[⟦【[]\s*M\s*(\d+)\s*[⟧】\]]/gi, (whole, index) => {
+    const value = tokens[Number(index) - 1];
+    return value === undefined ? '' : value;
+  });
 }
 
 /**
@@ -204,8 +238,10 @@ export async function translateLocal(text, { signal, onProgress, onChunk } = {})
 
   for (let index = 0; index < chunks.length; index += 1) {
     if (signal?.aborted) throw abortError();
-    const translated = await translateChunkSafe(translator, chunks[index]);
-    parts.push(translated);
+    // 公式先换成占位符，避免模型把符号当文字处理
+    const guarded = protectMath(chunks[index]);
+    const translated = await translateChunkSafe(translator, guarded.text);
+    parts.push(restoreMath(translated, guarded.tokens));
     if (onChunk) onChunk(parts.join('\n'), index + 1, chunks.length);
   }
 
@@ -228,7 +264,8 @@ const TRANSLATE_RULES = [
   '2. 保留原文的换行与段落结构；HTTP 报文、代码、日志里的字段名、函数名、变量名、命令行参数、URL、域名、IP、端口、哈希、十六进制串、正则表达式、占位符一律保持原样，不翻译、不改写。',
   '3. 技术术语按安全行业习惯翻译，例如 exploit 译为“漏洞利用”、brute force 译为“暴力破解”、bypass 译为“绕过”、payload 译为“载荷”；协议名、产品名、工具名、CVE 编号、标准名保持原文。',
   '4. 原文中已经是目标语言的部分保持不动；语义含糊时忠实原文，不臆造内容。',
-  '5. 若文本包含明显的敏感凭据（密码、Token、密钥），译文中保持原样，不要复述或扩散。'
+  '5. 若文本包含明显的敏感凭据（密码、Token、密钥），译文中保持原样，不要复述或扩散。',
+  '6. 译文中可能出现 ⟦M1⟧、⟦M2⟧ 这样的占位符，它们代表数学符号或公式，必须原样保留，不要翻译、改写或调换顺序。'
 ];
 
 /** 单段翻译的系统提示词 */
@@ -291,14 +328,16 @@ export function planTextBatches(texts, max = AI_BATCH_CHARS) {
  */
 export async function translateAI({ settings, text, direction, signal, onDelta }) {
   const dir = direction || detectDirection(text);
-  return requestAI({
+  const guarded = protectMath(text);
+  const answer = await requestAI({
     settings,
     systemPrompt: buildTranslateSystemPrompt(dir),
-    question: String(text || ''),
+    question: guarded.text,
     history: [],
     signal,
     onDelta
   });
+  return restoreMath(answer, guarded.tokens);
 }
 
 /**
@@ -310,10 +349,12 @@ export async function translateAIBatch({ settings, texts, direction, signal }) {
   const list = (texts || []).map((text) => String(text || ''));
   if (!list.length) return [];
   const dir = direction || detectDirection(list.join('\n'));
+  // 每段单独保护公式，占位符序号在同一请求内不重复
+  const guarded = list.map((text) => protectMath(text));
   const answer = await requestAI({
     settings,
     systemPrompt: buildBatchTranslateSystemPrompt(dir, list.length),
-    question: list.join(`\n${BATCH_SEPARATOR}\n`),
+    question: guarded.map((item) => item.text).join(`\n${BATCH_SEPARATOR}\n`),
     history: [],
     signal
   });
@@ -329,5 +370,5 @@ export async function translateAIBatch({ settings, texts, direction, signal }) {
     error.name = 'BatchFormatError';
     throw error;
   }
-  return parts;
+  return parts.map((part, index) => restoreMath(part, guarded[index].tokens));
 }

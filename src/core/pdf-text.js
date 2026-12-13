@@ -339,6 +339,7 @@ export function mergeParagraphs(lines) {
         text: line.text,
         size: line.size,
         x0: line.x0,
+        y: line.y,
         lastY: line.y,
         lastX1: line.x1,
         reachedEdge
@@ -355,6 +356,7 @@ export function mergeParagraphs(lines) {
   return paragraphs.map((paragraph) => ({
     text: paragraph.text,
     size: Math.round(paragraph.size * 10) / 10,
+    y: paragraph.y,
     translatable: isTranslatable(paragraph.text)
   }));
 }
@@ -369,3 +371,266 @@ export function groupPageText(items, meta = {}) {
   const columnStart = meta.rotated ? null : detectColumnStart(lines, meta.width || 0);
   return splitReadingOrder(lines, columnStart).flatMap((stream) => mergeParagraphs(stream));
 }
+
+/* ------------------------------------------------------------------ */
+/* 版面分块：段落 / 表格 / 公式碎片                                     */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 同一基线的多行聚成一条带（band）。
+ * PDF 表格的每个单元格是独立的文字条目，且单元格之间有较大间距，
+ * 所以 toLines 不会把它们拼成一行，而是留下多个 x0/x1 不同的行对象。
+ * 同一 y 上出现多个行对象，正好是「这一行有多个单元格」的特征。
+ */
+function toBands(lines) {
+  const sorted = lines.slice().sort((a, b) => (b.y - a.y) || (a.x0 - b.x0));
+  const bands = [];
+  for (const line of sorted) {
+    const last = bands[bands.length - 1];
+    const tolerance = Math.max(2.5, line.size * 0.4);
+    if (last && Math.abs(last.y - line.y) <= tolerance) {
+      last.lines.push(line);
+      last.y = (last.y + line.y) / 2;
+      continue;
+    }
+    bands.push({ y: line.y, size: line.size, lines: [line] });
+  }
+  return bands;
+}
+
+/** 一条带能不能算表格行：至少两格，且相邻格之间有明显留白 */
+function bandCells(band) {
+  const sorted = band.lines.slice().sort((a, b) => a.x0 - b.x0);
+  // 先合并相互贴住的片段：公式里的上下标、拆开的字距会各自成为一个文字条目，
+  // 它们属于同一个单元格，不能当成两列
+  const merged = [];
+  const mergeGap = Math.max(2.5, band.size * 0.45);
+  for (const line of sorted) {
+    const last = merged[merged.length - 1];
+    if (last && line.x0 - last.x1 < mergeGap) {
+      last.text = `${last.text} ${line.text}`.trim();
+      last.x1 = Math.max(last.x1, line.x1);
+      continue;
+    }
+    merged.push({ text: line.text, x0: line.x0, x1: line.x1 });
+  }
+  if (merged.length < 2) return null;
+  for (let index = 1; index < merged.length; index += 1) {
+    const gap = merged[index].x0 - merged[index - 1].x1;
+    if (gap < Math.max(6, band.size * 0.9)) return null;
+  }
+  return merged;
+}
+
+/** 出现次数最多的列数，作为整张表的列数基准 */
+function modeOf(values) {
+  const counts = new Map();
+  values.forEach((value) => counts.set(value, (counts.get(value) || 0) + 1));
+  let best = values[0] || 0;
+  let bestCount = 0;
+  counts.forEach((count, value) => {
+    if (count > bestCount || (count === bestCount && value > best)) {
+      best = value;
+      bestCount = count;
+    }
+  });
+  return best;
+}
+
+/** 表格行组装成块：列数取众数，缺的补空、多的并进最后一格 */
+function makeTableBlock(region) {
+  const columns = Math.max(2, modeOf(region.rows.map((row) => row.cells.length)));
+  const rows = region.rows.map((row, rowIndex) => {
+    const cells = row.cells.slice(0, columns);
+    if (row.cells.length > columns) {
+      cells[columns - 1] = row.cells.slice(columns - 1).join(' ');
+    }
+    while (cells.length < columns) cells.push({ text: '', x0: 0 });
+    return cells.map((cell) => ({
+      text: cell.text,
+      // 表头多为单词（Implementation、Rule），单独放宽；正文单元格只翻成句的说明，
+      // 代号、函数名、数字一律保留原样
+      translatable: isTranslatable(cell.text) && (rowIndex === 0
+        ? cell.text.length >= 4
+        : cell.text.length >= 10 && /\s/.test(cell.text))
+    }));
+  });
+  return { type: 'table', rows, columns, y: region.rows[0].y };
+}
+
+/** 中位数 */
+function median(values) {
+  if (!values.length) return 0;
+  const sorted = values.slice().sort((a, b) => a - b);
+  return sorted[Math.floor(sorted.length / 2)];
+}
+
+/**
+ * 区分「表格」与「双栏正文」。
+ * 双栏论文里同一基线上也有左右两段文字，和两列表格长得几乎一样，
+ * 关键差别在正文会续行：上一行没写完、下一行接着写，续行比例很高；
+ * 表格的每个单元格都是独立短语，几乎不续行。再叠上「单元格文本短」「列左边界稳定」两条。
+ */
+function looksLikeTableRegion(rows) {
+  if (rows.length < 3) return false;
+  const columns = modeOf(rows.map((row) => row.cells.length));
+  if (columns < 2 || columns > 6) return false;
+
+  const lengths = [];
+  rows.forEach((row) => row.cells.forEach((cell) => {
+    if (cell.text) lengths.push(cell.text.length);
+  }));
+  if (!lengths.length) return false;
+  if (median(lengths) > 80) return false;
+
+  // 续行比例：双栏正文的两列都会续行（上一行没写完，下一行接着说），
+  // 而表格里通常至少有一列是「短词、代号、数值」这类独立单元格，几乎不续行。
+  // 因此按列统计，只要有一列几乎不续行就认定是表格。
+  const ratios = [];
+  for (let column = 0; column < columns; column += 1) {
+    let pairs = 0;
+    let continued = 0;
+    for (let index = 1; index < rows.length; index += 1) {
+      const before = String(rows[index - 1].cells[column]?.text || '').trim();
+      const after = String(rows[index].cells[column]?.text || '').trim();
+      if (!before || !after) continue;
+      pairs += 1;
+      if (!/[.!?:;)\]"”]$/.test(before) && /^[a-z(]/.test(after)) continued += 1;
+    }
+    if (pairs >= 3) ratios.push(continued / pairs);
+  }
+  if (!ratios.length || Math.min(...ratios) > 0.25) return false;
+
+  // 列左边界要基本对齐，否则只是零散的居中片段
+  let aligned = 0;
+  for (let column = 0; column < columns; column += 1) {
+    const xs = rows
+      .map((row) => row.cells[column]?.x0)
+      .filter((x0) => typeof x0 === 'number' && x0 > 0);
+    if (xs.length < 3) continue;
+    const min = Math.min(...xs);
+    const max = Math.max(...xs);
+    if (max - min <= 8) aligned += 1;
+  }
+  return aligned >= Math.min(2, columns);
+}
+
+/**
+ * 从行里抠出表格区域，返回表格块与剩余行。
+ * 只对单栏页生效：双栏页里「同一 y 有两段文字」本身就是正常版式，无法与表格区分。
+ */
+function extractTables(lines, pageWidth) {
+  const bands = toBands(lines);
+  const tables = [];
+  const rest = [];
+  let region = null;
+
+  const flush = () => {
+    if (!region) return;
+    if (region.rows.length >= 2 && looksLikeTableRegion(region.rows)) {
+      tables.push(makeTableBlock(region));
+    } else {
+      // 没通过校验就不是表格，行要原样回到普通段落流，不能丢
+      region.rows.forEach((row) => rest.push(...row.lines));
+    }
+    region = null;
+  };
+
+  for (const band of bands) {
+    const cells = bandCells(band);
+    const span = cells ? cells[cells.length - 1].x1 - cells[0].x0 : 0;
+    const rowLike = Boolean(cells) && cells.length >= 2 && span >= pageWidth * 0.3;
+
+    if (rowLike) {
+      const gap = region ? region.lastY - band.y : Infinity;
+      if (!region || gap > Math.max(6, band.size * 2.8)) {
+        flush();
+        region = { rows: [], lastY: band.y, size: band.size };
+      }
+      region.rows.push({
+        y: band.y,
+        cells: cells.map((cell) => ({ text: cell.text, x0: cell.x0 })),
+        lines: band.lines
+      });
+      region.lastY = band.y;
+      continue;
+    }
+
+    // 表格里被折行的单元格会单独占一条带：紧贴着上一行时并回最后一格
+    if (region && region.lastY - band.y <= Math.max(6, band.size * 2.4) && band.lines.length === 1) {
+      const lastRow = region.rows[region.rows.length - 1];
+      if (lastRow) {
+        const lastCell = lastRow.cells[lastRow.cells.length - 1];
+        lastCell.text += ` ${band.lines[0].text}`.trim();
+        region.lastY = band.y;
+        continue;
+      }
+    }
+
+    flush();
+    band.lines.forEach((line) => rest.push(line));
+  }
+  flush();
+  return { tables, rest };
+}
+
+/** 纯符号碎片（箭头、连字残片、表格线）既翻不了也没有阅读价值 */
+function isJunkText(text) {
+  if (!text) return true;
+  return !/[A-Za-z0-9\u0370-\u03ff\u1d00-\u1dbf\u3000-\u9fff]/.test(text);
+}
+
+/**
+ * 把连续的公式/表格碎片合并成一个块。
+ * 逐条渲染会让一页公式变成几十个独立卡片，占满屏幕且没有信息量；
+ * 合并后一个等宽块就能读完，也能整体复制。
+ */
+function collapseBlocks(blocks) {
+  const result = [];
+  for (const block of blocks) {
+    if (block.type === 'table') {
+      result.push(block);
+      continue;
+    }
+    if (block.translatable) {
+      result.push({ type: 'paragraph', text: block.text, size: block.size, y: block.y, translatable: true });
+      continue;
+    }
+    if (isJunkText(block.text)) continue;
+    const last = result[result.length - 1];
+    if (last?.type === 'formula') {
+      last.text += `\n${block.text}`;
+      continue;
+    }
+    result.push({ type: 'formula', text: block.text, size: block.size, y: block.y });
+  }
+  return result;
+}
+
+/**
+ * 一页 PDF 的版式化入口：返回段落 / 表格 / 公式三类块，供阅读页按块渲染。
+ * 单栏页先抠表格，再按 y 交错排序；双栏页沿用「通栏 → 左栏 → 右栏」的流，
+ * 只做碎片合并（双栏里同一 y 的双段文字与表格无法区分，不做表格推断）。
+ */
+export function groupPageBlocks(items, meta = {}) {
+  const lines = toLines(items);
+  if (!lines.length) return [];
+
+  // 先抠表格：单栏页的表格横跨整页，双栏页的表格页也常常长得像两栏正文，
+  // 靠续行比例区分之后，两类页面都能走对分支
+  const { tables, rest } = extractTables(lines, meta.width || 0);
+  const columnStart = meta.rotated ? null : detectColumnStart(rest, meta.width || 0);
+
+  if (columnStart === null) {
+    return collapseBlocks([...mergeParagraphs(rest), ...tables].sort((a, b) => b.y - a.y));
+  }
+
+  // 双栏页必须保持「通栏 → 左栏 → 右栏」的阅读顺序，不能按 y 统一排序，
+  // 否则左右栏会交错。表格基本都是跨栏内容，跟在通栏流里按 y 排。
+  const [crossing, ...columns] = splitReadingOrder(rest, columnStart);
+  return [
+    ...collapseBlocks([...mergeParagraphs(crossing), ...tables].sort((a, b) => b.y - a.y)),
+    ...columns.flatMap((stream) => collapseBlocks(mergeParagraphs(stream)))
+  ];
+}
+

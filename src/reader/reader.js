@@ -16,13 +16,14 @@
 import * as pdfjsLib from '../../vendor/pdfjs/pdf.min.mjs';
 import { getSettings } from '../core/storage.js';
 import { applyTheme } from '../ui/theme.js';
-import { groupPageText } from '../core/pdf-text.js';
+import { groupPageBlocks } from '../core/pdf-text.js';
 import {
   translateLocal,
   translateAI,
   translateAIBatch,
   planTextBatches,
   detectDirection,
+  mathDensity,
   localAvailability,
   hasLocalTranslator,
   prewarmLocalTranslator
@@ -44,7 +45,7 @@ const state = {
   engine: 'local',
   settings: null,
   direction: { source: 'en', target: 'zh' },
-  /** 页码 → { paragraphs, translations, nodes } */
+  /** 页码 → { units, translations, nodes } */
   pages: new Map(),
   /** 每次翻页自增，用来丢弃上一页迟到的渲染与翻译结果 */
   job: 0,
@@ -217,32 +218,83 @@ function setZoom(next) {
   if (state.doc) void renderCanvas(state.pageNo).catch(() => {});
 }
 
-/** 提取一页的段落；结果按页缓存，来回翻页不重复解析 */
-async function loadParagraphs(pageNo) {
+/**
+ * 把版面块摊平成可翻译单元。
+ * 表格单元格必须逐个进入同一个翻译队列，才能在原位置换译文；
+ * 公式块不参与翻译，只作为原文展示。
+ */
+function buildUnits(blocks) {
+  const units = [];
+  let tableId = 0;
+  for (const block of blocks) {
+    if (block.type === 'table') {
+      tableId += 1;
+      block.rows.forEach((row, rowIndex) => {
+        row.forEach((cell, colIndex) => {
+          units.push({
+            kind: 'cell',
+            text: cell.text,
+            translatable: cell.translatable,
+            tableId,
+            row: rowIndex,
+            col: colIndex,
+            columns: block.columns
+          });
+        });
+      });
+      continue;
+    }
+    if (block.type === 'formula') {
+      units.push({ kind: 'formula', text: block.text, translatable: false });
+      continue;
+    }
+    units.push({
+      kind: 'paragraph',
+      text: block.text,
+      translatable: Boolean(block.translatable),
+      // 公式占比高的段落，机翻只能作参考，界面上要说明
+      heavy: mathDensity(block.text) >= 0.18
+    });
+  }
+  return units;
+}
+
+/** 提取一页的版面块；结果按页缓存，来回翻页不重复解析 */
+async function loadPage(pageNo) {
   const cached = state.pages.get(pageNo);
   if (cached) return cached;
 
   const page = await state.doc.getPage(pageNo);
   const viewport = page.getViewport({ scale: 1 });
   const content = await page.getTextContent();
-  const paragraphs = groupPageText(content.items, {
+  const blocks = groupPageBlocks(content.items, {
     width: viewport.width,
     // 页面被旋转过时不做分栏推断，坐标轴已经不是水平方向了
     rotated: Math.abs(viewport.rotation % 180) === 90
   });
-  const entry = { paragraphs, translations: [], nodes: [] };
+  const entry = { units: buildUnits(blocks), translations: [], nodes: [] };
   state.pages.set(pageNo, entry);
   return entry;
 }
 
-function paintParagraph(entry, index) {
-  const paragraph = entry.paragraphs[index];
+function paintUnit(entry, index) {
+  const unit = entry.units[index];
   const node = entry.nodes[index];
-  if (!node) return;
+  if (!node || !unit) return;
   const translated = entry.translations[index];
-  if (!paragraph.translatable) {
+
+  if (unit.kind === 'cell') {
+    if (translated === undefined || translated === null || translated === '') return;
+    node.dst.textContent = translated;
+    node.article.classList.remove('is-pending');
+    node.article.classList.add('is-translated');
+    return;
+  }
+
+  if (unit.kind !== 'paragraph') return;
+  if (!unit.translatable) {
     node.article.className = 'rb-para rb-para--raw';
-    node.dst.textContent = paragraph.text;
+    node.dst.textContent = unit.text;
     return;
   }
   if (translated === undefined || translated === null || translated === '') return;
@@ -250,54 +302,138 @@ function paintParagraph(entry, index) {
   node.dst.textContent = translated;
 }
 
-function renderParagraphs(entry) {
+/** 表格容器：按行号补 <tr>，第一行用表头单元格 */
+function createTable(columns) {
+  const wrap = document.createElement('div');
+  wrap.className = 'rb-table-wrap';
+  const table = document.createElement('table');
+  table.className = 'rb-table';
+  wrap.append(table);
+  return { wrap, table, columns, rows: [] };
+}
+
+function tableCell(table, unit) {
+  let row = table.rows[unit.row];
+  if (!row) {
+    const tr = document.createElement('tr');
+    table.table.append(tr);
+    row = { tr, cells: [] };
+    table.rows[unit.row] = row;
+  }
+  let cell = row.cells[unit.col];
+  if (!cell) {
+    cell = document.createElement(unit.row === 0 ? 'th' : 'td');
+    cell.className = unit.row === 0 ? 'rb-cell rb-cell--head' : 'rb-cell';
+    row.tr.append(cell);
+    row.cells[unit.col] = cell;
+  }
+  return cell;
+}
+
+function createFormulaNode(unit) {
+  const details = document.createElement('details');
+  details.className = 'rb-block-formula';
+  const lines = unit.text.split('\n');
+  // 短公式直接展开；一屏放不下的一律折起来，避免整页被碎片填满
+  details.open = lines.length <= 6;
+  const summary = document.createElement('summary');
+  summary.className = 'rb-block-formula-title';
+  summary.textContent = lines.length > 1
+    ? `公式 / 表格碎片 ${lines.length} 行（保留原文）`
+    : '公式 / 表格碎片（保留原文）';
+  const pre = document.createElement('pre');
+  pre.className = 'rb-block-formula-body';
+  pre.textContent = unit.text;
+  details.append(summary, pre);
+  return details;
+}
+
+function renderUnits(entry) {
   el.paragraphs.textContent = '';
-  entry.nodes = [];
+  entry.nodes = new Array(entry.units.length).fill(null);
 
   const fragment = document.createDocumentFragment();
-  entry.paragraphs.forEach((paragraph, index) => {
+  let table = null;
+  const flushTable = () => {
+    if (!table) return;
+    fragment.append(table.wrap);
+    table = null;
+  };
+
+  entry.units.forEach((unit, index) => {
+    if (unit.kind === 'cell') {
+      if (!table || table.id !== unit.tableId) {
+        flushTable();
+        table = { ...createTable(unit.columns), id: unit.tableId };
+      }
+      const cell = tableCell(table, unit);
+      cell.title = unit.text;
+      if (unit.translatable) {
+        cell.classList.add('is-pending');
+        cell.textContent = entry.translations[index] || '正在翻译…';
+      } else {
+        cell.textContent = unit.text;
+      }
+      entry.nodes[index] = { article: cell, dst: cell };
+      return;
+    }
+
+    flushTable();
+
+    if (unit.kind === 'formula') {
+      const node = createFormulaNode(unit);
+      entry.nodes[index] = { article: node, dst: node };
+      fragment.append(node);
+      return;
+    }
+
     const article = document.createElement('article');
     const dst = document.createElement('p');
     dst.className = 'rb-para-dst';
     const src = document.createElement('p');
     src.className = 'rb-para-src';
 
-    if (paragraph.translatable) {
+    if (unit.translatable) {
       article.className = 'rb-para rb-para--pending';
       article.append(dst, src);
-      src.textContent = paragraph.text;
+      src.textContent = unit.text;
       dst.textContent = entry.translations[index] || '正在翻译…';
+      if (unit.heavy) {
+        const note = document.createElement('p');
+        note.className = 'rb-para-note';
+        note.textContent = '公式较多，机翻仅供对照，符号请以左侧原页为准。';
+        article.append(note);
+      }
     } else {
-      // 公式、表格碎片、图注坐标保留原文，用等宽字形提示这不是漏翻
       article.className = 'rb-para rb-para--raw';
-      dst.textContent = paragraph.text;
+      dst.textContent = unit.text;
       article.append(dst);
     }
 
-    entry.nodes.push({ article, dst });
+    entry.nodes[index] = { article, dst };
     fragment.append(article);
   });
 
+  flushTable();
   el.paragraphs.append(fragment);
 }
 
 /** 引擎不可用或等待下载时，把还没翻的段落标成「未翻译」，别让它们一直停在「正在翻译…」 */
 function markUntranslated(entry, label) {
-  entry.paragraphs.forEach((paragraph, index) => {
-    if (!paragraph.translatable) return;
+  entry.units.forEach((unit, index) => {
+    if (!unit.translatable) return;
     if (entry.translations[index] !== undefined && entry.translations[index] !== null) return;
     const node = entry.nodes[index];
     if (!node) return;
-    node.article.className = 'rb-para rb-para--pending';
     node.dst.textContent = label;
   });
 }
 
-/** 本页还没翻译的可译段落下标 */
+/** 本页还没翻译的可译单元下标 */
 function pendingIndexes(entry) {
   const pending = [];
-  entry.paragraphs.forEach((paragraph, index) => {
-    if (paragraph.translatable && (entry.translations[index] === undefined || entry.translations[index] === null)) {
+  entry.units.forEach((unit, index) => {
+    if (unit.translatable && (entry.translations[index] === undefined || entry.translations[index] === null)) {
       pending.push(index);
     }
   });
@@ -313,11 +449,11 @@ async function runLocal(entry, pending, job, signal) {
     setStatus(`正在翻译 ${cursor + 1}/${pending.length} 段`, 'loading');
 
     try {
-      const result = await translateLocal(entry.paragraphs[index].text, { signal });
+      const result = await translateLocal(entry.units[index].text, { signal });
       state.localReady = true;
       if (job !== state.job) return { failed };
       entry.translations[index] = String(result.text || '').trim();
-      paintParagraph(entry, index);
+      paintUnit(entry, index);
     } catch (error) {
       // 没下载模型、取消、翻页这类问题要整体停下；单段失败则标记后继续，
       // 否则一个公式碎片就能让整页剩下几十段都翻不出来
@@ -341,7 +477,7 @@ async function runLocal(entry, pending, job, signal) {
  * 每批控制在 AI_BATCH_CHARS 字符内。
  */
 async function runAi(entry, pending, job, signal) {
-  const texts = pending.map((index) => entry.paragraphs[index].text);
+  const texts = pending.map((index) => entry.units[index].text);
   const batches = planTextBatches(texts);
 
   for (let cursor = 0; cursor < batches.length; cursor += 1) {
@@ -377,7 +513,7 @@ async function runAi(entry, pending, job, signal) {
     batch.forEach((textIndex, offset) => {
       const paragraphIndex = pending[textIndex];
       entry.translations[paragraphIndex] = String(translated[offset] || '').trim();
-      paintParagraph(entry, paragraphIndex);
+      paintUnit(entry, paragraphIndex);
     });
   }
 }
@@ -414,9 +550,18 @@ async function runTranslation(entry, job) {
     }
 
     const message = describeError(error);
-    // 额度、限流、鉴权这类问题换成本地模型就能继续读，直接给出切换入口
     const code = String(error?.code || '');
-    const canFallback = hasLocalTranslator() && ['local-limit', 'quota', 'rate', 'auth', 'network', 'timeout'].includes(code);
+    // 本地上限是插件自己的限制，直接把用户送去设置页调整，别让人误以为是服务商封了额度
+    if (code === 'local-limit') {
+      setStatus(message, 'danger');
+      showNotice(`${message}也可以在顶部把引擎切回「内置翻译」继续读。`, {
+        label: '去设置调整',
+        onClick: openOptions
+      });
+      return;
+    }
+    // 供应商额度、限流、鉴权这类问题换成本地模型就能继续读，直接给出切换入口
+    const canFallback = hasLocalTranslator() && ['quota', 'rate', 'auth', 'network', 'timeout'].includes(code);
     setStatus(message, 'danger');
     showNotice(`翻译中断：${message}`, canFallback
       ? { label: '改用内置翻译', onClick: switchToLocalEngine }
@@ -542,19 +687,19 @@ async function showPage(pageNo) {
   const job = state.job;
   try {
     await renderCanvas(target);
-    const entry = await loadParagraphs(target);
+    const entry = await loadPage(target);
     if (job !== state.job) return;
 
     // 中文 PDF 也支持反向翻译，方向按整页文字的字符占比判断
-    state.direction = detectDirection(entry.paragraphs.map((paragraph) => paragraph.text).join('\n'));
+    state.direction = detectDirection(entry.units.map((unit) => unit.text).join('\n'));
 
-    if (!entry.paragraphs.length) {
+    if (!entry.units.length) {
       setStatus('');
       showHint('这一页没有可提取的文字，可能是扫描件或纯图片页，请对照左侧原页阅读。');
       return;
     }
 
-    renderParagraphs(entry);
+    renderUnits(entry);
     setStatus('');
     const readiness = await ensureEngineReady();
     if (job !== state.job) return;
@@ -597,7 +742,7 @@ function retryCurrentPage() {
   state.job += 1;
   state.controller?.abort();
   entry.translations = [];
-  renderParagraphs(entry);
+  renderUnits(entry);
   el.stop.hidden = true;
   showNotice('');
   void (async () => {

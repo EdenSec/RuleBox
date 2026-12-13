@@ -215,7 +215,7 @@ async function preflight(settings) {
   const since = Date.now() - lastRequestAt;
   if (interval > 0 && lastRequestAt && since < interval) {
     const wait = Math.ceil((interval - since) / 1000);
-    throw new AIError('local-limit', `请求过于频繁，请 ${wait} 秒后再试。`);
+    throw new AIError('local-limit', `RuleBox 为保护接口设置了 ${Math.round(interval / 1000)} 秒最小请求间隔，请 ${wait} 秒后再试。`);
   }
 
   const limit = Number(ai.dailyRequestLimit) || 0;
@@ -223,7 +223,10 @@ async function preflight(settings) {
     const usage = await getUsage();
     const today = localDateKey();
     if (usage.date === today && usage.count >= limit) {
-      throw new AIError('local-limit', `已达到今日请求上限（${limit} 次），可在设置页调整。`);
+      throw new AIError(
+        'local-limit',
+        `RuleBox 今日 AI 请求已达本地上限（${limit} 次）。这是插件自身的限制，与 AI 服务商无关，可在设置页调高，或设为 0 取消限制。`
+      );
     }
   }
 

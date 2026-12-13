@@ -487,14 +487,14 @@
               <label class="rb-field">
                 <span class="rb-field-label">
                   <span>请求最小间隔（毫秒）</span>
-                  <span class="rb-field-hint">防止误触刷接口</span>
+                  <span class="rb-field-hint">RuleBox 本地限制，不涉及服务商</span>
                 </span>
                 <input id="opt-ai-min-interval" class="rb-input" type="number" min="0" max="60000" step="500">
               </label>
               <label class="rb-field">
                 <span class="rb-field-label">
                   <span>每日请求上限</span>
-                  <span class="rb-field-hint">0 表示不限制</span>
+                  <span class="rb-field-hint">RuleBox 本地限制，与 AI 服务商无关；0 表示不限制</span>
                 </span>
                 <input id="opt-ai-daily-limit" class="rb-input" type="number" min="0" max="100000" step="10">
               </label>
