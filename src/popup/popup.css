@@ -2208,6 +2208,7 @@ body.is-fluid {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  min-width: 0;
   font-size: 11px;
   line-height: 1.45;
   color: var(--rb-fg-muted);
@@ -2217,6 +2218,20 @@ body.is-fluid {
 .rb-cookie-origin {
   font-family: var(--rb-mono);
   color: var(--rb-fg);
+  /* 带查询串的地址很长，单行省略，完整值放在 title 里，避免把卡片整体顶下去 */
+  min-width: 0;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rb-cookie-page-title {
+  min-width: 0;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* 筛选行：搜索框占满剩余宽度，隐藏值与刷新固定在右侧 */
