@@ -35,6 +35,8 @@
     running: false,
     stopped: false,
     engine: 'local',
+    // bilingual = 原文下方插译文；replace = 直接把原文替换成译文（界面型页面更清爽）
+    mode: 'bilingual',
     units: [],
     inserted: [],
     translator: null,
@@ -54,8 +56,9 @@
   const BLOCK_SELECTOR = 'p, li, h1, h2, h3, h4, h5, h6, dd, dt, blockquote, figcaption, caption, summary, td, th';
   // 这些块的译文放在块内部（放进父级会破坏列表 / 表格结构）
   const NESTED_BLOCKS = new Set(['LI', 'TD', 'TH', 'DD', 'DT', 'BLOCKQUOTE']);
-  // 正文容器候选：找到内容区就只在内容区翻，导航、按钮、页脚保持原样
-  const ROOT_SELECTOR = 'article, main, [role="main"], .markdown-body, .article-content, .post-content, .entry-content, .content-body';
+  // 正文容器候选：只有这些「文章型」容器才默认双语对照，其余按界面处理，
+  // 因为导航、列表、表格密集的页面逐行加译文会把版面拉高一倍。
+  const ROOT_SELECTOR = 'article, .markdown-body, .article-content, .post-content, .entry-content, .content-body';
   // 这些区域里就算有 p / li 也不翻：菜单、按钮、表单都属于界面而不是内容
   const NO_INSERT_SELECTOR = [
     'a', 'button', 'label', 'select', 'option', 'nav', 'header', 'footer', 'aside', 'form',
@@ -77,6 +80,7 @@
         <span class="rb-pt-title">整页翻译</span>
         <span class="rb-pt-status" data-role="status">准备中…</span>
         <button class="rb-pt-btn" data-role="stop" type="button" hidden>停止</button>
+        <button class="rb-pt-btn" data-role="mode" type="button" hidden title="切换双语对照与替换原文">对照</button>
         <button class="rb-pt-btn" data-role="toggle" type="button" hidden>隐藏译文</button>
         <button class="rb-pt-btn" data-role="restore" type="button" hidden>还原原文</button>
         <button class="rb-pt-btn" data-role="retry" type="button" hidden>重新翻译</button>
@@ -95,6 +99,7 @@
       bar: $('bar'),
       status: $('status'),
       stop: $('stop'),
+      mode: $('mode'),
       toggle: $('toggle'),
       restore: $('restore'),
       retry: $('retry'),
@@ -113,19 +118,22 @@
     });
     ui.toggle.addEventListener('click', () => {
       state.hidden = !state.hidden;
-      state.inserted.forEach((node) => {
-        node.style.display = state.hidden ? 'none' : '';
-      });
+      // 样式表里 display 带 !important，内联 display:none 压不住，改用 class 控制
+      state.inserted.forEach((node) => node.classList.toggle('is-hidden', state.hidden));
       ui.toggle.textContent = state.hidden ? '显示译文' : '隐藏译文';
+    });
+    ui.mode.addEventListener('click', () => {
+      state.mode = state.mode === 'replace' ? 'bilingual' : 'replace';
+      reapply();
+      setStatus(state.mode === 'replace' ? '已切换为替换原文' : '已切换为双语对照');
     });
     ui.restore.addEventListener('click', () => {
       state.stopped = true;
       removeTranslations();
       setStatus('已还原原文');
-      ui.toggle.hidden = true;
-      ui.restore.hidden = true;
       ui.stop.hidden = true;
       showRetry(true);
+      updateToolbar();
     });
     ui.retry.addEventListener('click', () => {
       // 重跑先清掉上一轮译文，否则同一段会被追加第二份
@@ -133,6 +141,11 @@
       state.stopped = false;
       state.failed = 0;
       state.units = collectUnits();
+      state.units.forEach((unit) => {
+        unit.translated = '';
+        unit.replaced = false;
+        unit.original = undefined;
+      });
       showRetry(false);
       void runTranslation();
     });
@@ -243,6 +256,9 @@
    * 找正文容器：多个候选时取文字最多的那个，且至少要有 400 字，
    * 否则退回整页（整页模式下仍受下面的安全规则约束）。
    */
+  /** 是否在「文章型容器」内采集：决定默认用双语还是替换 */
+  let contentScoped = false;
+
   function resolveRoot() {
     let best = null;
     let bestLength = 0;
@@ -254,7 +270,11 @@
         bestLength = length;
       }
     });
-    return best && bestLength >= 400 ? best : document.body;
+    // 采集范围要求足够长，避免把列表页里的一张卡片当成整页正文
+    const scoped = Boolean(best) && bestLength >= 400;
+    // 显示方式另算：只要有文章型容器就用双语对照，短文章也不会只剩译文
+    contentScoped = Boolean(best) && bestLength >= 200;
+    return scoped ? best : document.body;
   }
 
   /**
@@ -440,9 +460,20 @@
 
   /* ------------------------------ 应用 ------------------------------ */
 
-  function insertTranslation(unit, translated) {
+  /** 按当前模式放置一条译文；替换模式只动文本节点，元素与样式保持不变 */
+  function placeTranslation(unit) {
     const block = unit.block;
-    if (!block || !block.parentElement) return null;
+    const translated = unit.translated;
+    if (!block || !block.isConnected || !translated) return null;
+
+    if (state.mode === 'replace' && unit.nodes.length === 1 && unit.nodes[0].isConnected) {
+      const node = unit.nodes[0];
+      if (unit.original === undefined) unit.original = node.nodeValue;
+      node.nodeValue = translated;
+      unit.replaced = true;
+      return null;
+    }
+
     const node = document.createElement('div');
     node.className = 'rb-pt-translation';
     node.setAttribute(MARK, '1');
@@ -457,14 +488,41 @@
     return node;
   }
 
+  /** 切换显示方式：先整体还原再重放，避免替换与追加两种结果混在一起 */
+  function reapply() {
+    removeTranslations();
+    state.units.forEach((unit) => {
+      if (unit.translated) placeTranslation(unit);
+    });
+    updateToolbar();
+  }
+
+  function updateToolbar() {
+    if (!ui) return;
+    const hasOutput = state.inserted.length > 0 || state.units.some((unit) => unit.replaced);
+    ui.mode.hidden = !hasOutput;
+    ui.mode.textContent = state.mode === 'replace' ? '替换' : '对照';
+    // 替换模式下译文与原文占用同一处文本，隐藏没有意义，只保留还原
+    ui.toggle.hidden = state.mode !== 'bilingual' || state.inserted.length === 0;
+    ui.restore.hidden = !hasOutput;
+  }
+
   function removeTranslations() {
     state.inserted.forEach((node) => node.remove());
     state.inserted = [];
+    // 替换模式改的是文本节点本身，必须按原文写回
+    state.units.forEach((unit) => {
+      if (!unit.replaced) return;
+      const node = unit.nodes?.[0];
+      if (node?.isConnected && unit.original !== undefined) node.nodeValue = unit.original;
+      unit.replaced = false;
+    });
     state.hidden = false;
     if (ui) {
       ui.toggle.textContent = '隐藏译文';
       ui.toggle.hidden = true;
       ui.restore.hidden = true;
+      ui.mode.hidden = true;
     }
   }
 
@@ -492,7 +550,10 @@
           const unit = state.units[index];
           try {
             const translated = await translateByLocal(unit.text);
-            if (translated) insertTranslation(unit, translated);
+            if (translated) {
+              unit.translated = translated;
+              placeTranslation(unit);
+            }
           } catch (error) {
             if (error?.code === 'need-download') {
               state.running = false;
@@ -534,8 +595,13 @@
           }
           batch.forEach((unitIndex, offset) => {
             const translated = String(results?.[offset] || '').trim();
-            if (translated) insertTranslation(state.units[unitIndex], translated);
-            else state.failed += 1;
+            const unit = state.units[unitIndex];
+            if (translated) {
+              unit.translated = translated;
+              placeTranslation(unit);
+            } else {
+              state.failed += 1;
+            }
           });
         }
       }
@@ -543,12 +609,12 @@
       state.running = false;
       if (ui) {
         ui.stop.hidden = true;
-        ui.toggle.hidden = state.inserted.length === 0;
-        ui.restore.hidden = state.inserted.length === 0;
         ui.retry.hidden = !state.stopped;
+        updateToolbar();
+        const placed = state.units.filter((unit) => unit.translated).length;
         setStatus(state.stopped
-          ? `已停止，已翻译 ${state.inserted.length} 处`
-          : `完成，共翻译 ${state.inserted.length} 处${state.failed ? `，${state.failed} 处失败` : ''}`);
+          ? `已停止，已翻译 ${placed} 处`
+          : `完成，共翻译 ${placed} 处${state.failed ? `，${state.failed} 处失败` : ''}`);
       }
     }
   }
@@ -568,6 +634,8 @@
     }
 
     const collected = collectUnits();
+    // 文章型容器用双语对照；界面型页面直接替换原文，避免每行多出一条译文把版面拉高
+    state.mode = contentScoped ? 'bilingual' : 'replace';
     const samples = collected.slice(0, 12).map((unit) => unit.text).join(' ');
     if (!collected.length) {
       // 整页都是中文时片段会被全部过滤掉，这里回看页面本身，避免误报「没有正文」
