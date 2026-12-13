@@ -276,6 +276,22 @@ function lettersRatio(text) {
   return letters / compact.length;
 }
 
+/** 数字串（含小数、编号）：目录行里章节号与页码都很多，但它们不是公式特征 */
+const NUMBER_TOKEN = /\d+(?:[.,:]\d+)*/g;
+
+/**
+ * 去掉数字后还剩下真正的单词，说明这是正文（目录行、带编号的小标题）。
+ * 只看「有没有词」还不够：公式里的 max、cos、exp 同样像单词，
+ * 因此要求长词（≥5 字母）或者两个以上带元音的短词，公式碎片很难凑齐。
+ */
+function hasWordContent(text) {
+  if (lettersRatio(text) < MIN_LETTER_RATIO) return false;
+  if (/[\u3400-\u4dbf\u4e00-\u9fff]{2,}/.test(text)) return true;
+  const words = String(text).match(/[A-Za-z]{3,}/g) || [];
+  const strong = words.filter((word) => /[aeiou]/i.test(word));
+  return strong.some((word) => word.length >= 5) || strong.length >= 2;
+}
+
 /** 判断一段文本是否值得翻译：公式、表格碎片、页码直接跳过 */
 export function isTranslatable(text) {
   // 先收掉目录里的连续点号，否则 "1. Introduction...... 4" 会被当成符号行跳过
@@ -285,7 +301,10 @@ export function isTranslatable(text) {
   const compact = value.replace(/\s/g, '');
   // 纯英文单字母/符号噪声，例如表格里的 "a b c d e" 或公式下标
   if (compact.length < 6 && !/[aeiouAEIOU]/.test(compact)) return false;
-  return lettersRatio(value) >= MIN_LETTER_RATIO;
+  if (lettersRatio(value) >= MIN_LETTER_RATIO) return true;
+  // 目录行「4.3.4. Progress 49」：章节号与页码把字母占比压到门槛以下，
+  // 但去掉数字后确实是正文，不能当公式碎片丢掉
+  return hasWordContent(value.replace(NUMBER_TOKEN, ' '));
 }
 
 /** 去掉页码、短横线之类的噪声行，同时保留标题等短文本 */

@@ -192,6 +192,59 @@ function restoreMath(text, tokens) {
 }
 
 /**
+ * 段落里的数学片段：与 protectMath 保护的是同一批字符（希腊字母、上下标、箭头、运算符）。
+ * 两边口径必须一致，否则按片段重翻时会漏掉本该原样保留的符号。
+ */
+const MATH_SEGMENT = new RegExp(MATH_RUN.source, 'gu');
+
+/**
+ * 把一段文本切成「正文 / 数学」两类片段，顺序保持原样。
+ * 切分结果是拼回译文的唯一依据，因此不做任何重排与去空。
+ */
+export function splitMathSegments(text) {
+  const value = String(text || '');
+  const parts = [];
+  let cursor = 0;
+  for (const match of value.matchAll(MATH_SEGMENT)) {
+    const start = Number(match.index) || 0;
+    if (start > cursor) parts.push({ math: false, text: value.slice(cursor, start) });
+    parts.push({ math: true, text: match[0] });
+    cursor = start + match[0].length;
+  }
+  if (cursor < value.length) parts.push({ math: false, text: value.slice(cursor) });
+  return parts.length ? parts : [{ math: false, text: value }];
+}
+
+/**
+ * 按原顺序拼回：数学片段原样保留，正文片段换成译文。
+ * translations 只对应「非空的正文片段」，顺序必须与 splitMathSegments 一致。
+ */
+export function joinMathSegments(parts, translations) {
+  let index = 0;
+  return (parts || []).map((part) => {
+    if (part.math) return part.text;
+    if (!String(part.text || '').trim()) return part.text;
+    const translated = translations[index];
+    index += 1;
+    return translated === undefined || translated === null || translated === '' ? part.text : translated;
+  }).join('');
+}
+
+/** 占位符 ⟦M1⟧ 在文本里出现的序号，用来对账模型有没有丢符号、挪位置 */
+export function placeholderOrder(text) {
+  return (String(text || '').match(/[⟦【[]\s*M\s*(\d+)\s*[⟧】\]]/gi) || [])
+    .map((item) => Number(String(item).replace(/\D/g, '')));
+}
+
+/** 译文里的占位符是否完整且顺序未变；changed 为 true 就要按片段重翻 */
+export function placeholdersIntact(translated, count) {
+  if (!count) return true;
+  const order = placeholderOrder(translated);
+  if (order.length !== count) return false;
+  return order.every((value, index) => value === index + 1);
+}
+
+/**
  * 单块翻译，必要时按输入配额二分。
  * Chrome 内置模型对单次输入有上限（超出抛 QuotaExceededError），
  * 长段落在桌面端通常没问题，但表格碎片、整页正文拼成的段落会触发，不能直接失败。
@@ -226,6 +279,35 @@ async function translateChunkSafe(translator, chunk, depth = 0) {
 }
 
 /**
+ * 单块本地翻译：先整块翻（公式换成占位符），译文里的占位符丢了或被打乱时，
+ * 退回到「按数学片段切开、只翻正文片段」。
+ * 论文的行内公式最容易出这个问题：模型常把 ⟦M1⟧ 前后挪位，
+ * 拼回去就变成中文里夹着错位的英文与符号。
+ */
+async function translateChunkWithMath(translator, chunk) {
+  const guarded = protectMath(chunk);
+  const translated = await translateChunkSafe(translator, guarded.text);
+  if (placeholdersIntact(translated, guarded.tokens.length)) {
+    return restoreMath(translated, guarded.tokens);
+  }
+  return translateSegmentsLocally(translator, chunk);
+}
+
+/** 按片段翻：数学片段原样保留，只把正文片段送去翻译 */
+async function translateSegmentsLocally(translator, chunk) {
+  const parts = splitMathSegments(chunk);
+  const translations = [];
+  for (const part of parts) {
+    if (part.math) continue;
+    const piece = String(part.text || '').trim();
+    // 空白片段不送去翻译，也不占译文位；拼回时原样保留
+    if (!piece) continue;
+    translations.push(await translateChunkSafe(translator, piece));
+  }
+  return joinMathSegments(parts, translations);
+}
+
+/**
  * 本地翻译。
  * onChunk 会在每块完成后回调，便于边翻译边渲染（长文本不必等全部结束）。
  * 本地 translate() 不支持 AbortSignal，因此在每块开始前检查一次取消状态。
@@ -238,10 +320,7 @@ export async function translateLocal(text, { signal, onProgress, onChunk } = {})
 
   for (let index = 0; index < chunks.length; index += 1) {
     if (signal?.aborted) throw abortError();
-    // 公式先换成占位符，避免模型把符号当文字处理
-    const guarded = protectMath(chunks[index]);
-    const translated = await translateChunkSafe(translator, guarded.text);
-    parts.push(restoreMath(translated, guarded.tokens));
+    parts.push(await translateChunkWithMath(translator, chunks[index]));
     if (onChunk) onChunk(parts.join('\n'), index + 1, chunks.length);
   }
 
@@ -337,7 +416,23 @@ export async function translateAI({ settings, text, direction, signal, onDelta }
     signal,
     onDelta
   });
+  if (!placeholdersIntact(answer, guarded.tokens.length)) {
+    return translateSegmentsByAI({ settings, text, direction: dir, signal });
+  }
   return restoreMath(answer, guarded.tokens);
+}
+
+/** 占位符没保住时的兜底：把正文片段当成一批短段重新翻 */
+async function translateSegmentsByAI({ settings, text, direction, signal, depth = 0 }) {
+  const parts = splitMathSegments(text);
+  const pieces = parts
+    .filter((part) => !part.math && String(part.text || '').trim())
+    .map((part) => String(part.text).trim());
+  if (!pieces.length) return parts.map((part) => part.text).join('');
+  // 片段里已经没有公式，再失败就不再往下兜底，避免请求无限套娃
+  if (depth > 0) return parts.map((part) => part.text).join('');
+  const translated = await translateAIBatch({ settings, texts: pieces, direction, signal, depth: depth + 1 });
+  return joinMathSegments(parts, translated);
 }
 
 /**
@@ -345,7 +440,7 @@ export async function translateAI({ settings, text, direction, signal, onDelta }
  * 段数对不上说明模型合并或漏掉了段落，抛 BatchFormatError 交给调用方逐段兜底，
  * 宁可多花几次请求，也不能把错位的译文贴到别的段落上。
  */
-export async function translateAIBatch({ settings, texts, direction, signal }) {
+export async function translateAIBatch({ settings, texts, direction, signal, depth = 0 }) {
   const list = (texts || []).map((text) => String(text || ''));
   if (!list.length) return [];
   const dir = direction || detectDirection(list.join('\n'));
@@ -370,5 +465,40 @@ export async function translateAIBatch({ settings, texts, direction, signal }) {
     error.name = 'BatchFormatError';
     throw error;
   }
-  return parts.map((part, index) => restoreMath(part, guarded[index].tokens));
+
+  // 占位符丢失或顺序被打乱的段落先用空串占位，统一在一次追加请求里按片段重翻
+  const broken = [];
+  const results = parts.map((part, index) => {
+    if (placeholdersIntact(part, guarded[index].tokens.length)) return restoreMath(part, guarded[index].tokens);
+    broken.push(index);
+    return '';
+  });
+  if (!broken.length) return results;
+  // 片段里已经没有公式，再失败就保留原文，不再往下兜底
+  if (depth > 0) return results.map((value, index) => value || list[index]);
+
+  const pieces = [];
+  const starts = new Map();
+  broken.forEach((index) => {
+    starts.set(index, pieces.length);
+    splitMathSegments(list[index]).forEach((part) => {
+      if (!part.math && String(part.text || '').trim()) pieces.push(String(part.text).trim());
+    });
+  });
+
+  let segmentTranslations = [];
+  try {
+    segmentTranslations = await translateAIBatch({ settings, texts: pieces, direction: dir, signal, depth: depth + 1 });
+  } catch {
+    // 追加请求失败时保留原文，好过把错位的译文贴出去
+    segmentTranslations = [];
+  }
+
+  return results.map((value, index) => {
+    if (!starts.has(index)) return value || list[index];
+    const start = starts.get(index);
+    const segments = splitMathSegments(list[index]);
+    const count = segments.filter((part) => !part.math && String(part.text || '').trim()).length;
+    return joinMathSegments(segments, segmentTranslations.slice(start, start + count));
+  });
 }

@@ -344,6 +344,11 @@ body {
   max-height: 320px;
 }
 
+/* 只看正文：公式密集的论文里公式块会占掉大半屏幕，收起后只读段落 */
+body.is-text-only .rb-block-formula {
+  display: none;
+}
+
 .rb-para:first-child {
   padding-top: 0;
 }

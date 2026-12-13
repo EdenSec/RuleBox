@@ -71,6 +71,7 @@ const el = {
   status: document.getElementById('reader-status'),
   engine: document.getElementById('reader-engine'),
   bilingual: document.getElementById('btn-bilingual'),
+  textOnly: document.getElementById('btn-text-only'),
   retry: document.getElementById('btn-retry'),
   stop: document.getElementById('btn-stop'),
   canvasHost: document.getElementById('canvas-host'),
@@ -727,6 +728,13 @@ function toggleBilingual() {
   el.bilingual.textContent = on ? '隐藏原文' : '显示原文';
 }
 
+/** 只看正文：公式密集的论文里，公式块会占掉大半屏幕，一键收起后只留段落 */
+function toggleTextOnly() {
+  const on = document.body.classList.toggle('is-text-only');
+  el.textOnly.setAttribute('aria-pressed', String(on));
+  el.textOnly.textContent = on ? '显示公式' : '只看正文';
+}
+
 function setView(view) {
   document.body.dataset.view = view;
   el.viewSrc.classList.toggle('is-active', view === 'src');
@@ -813,6 +821,7 @@ function bindEvents() {
   });
 
   el.bilingual.addEventListener('click', toggleBilingual);
+  el.textOnly.addEventListener('click', toggleTextOnly);
   el.viewSrc.addEventListener('click', () => setView('src'));
   el.viewDst.addEventListener('click', () => setView('dst'));
 

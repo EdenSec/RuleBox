@@ -31,7 +31,10 @@ import { isPdfContentType, hasPdfMagic, looksLikePdf } from '../src/core/pdf-det
 import {
   toLines, detectColumnStart, splitReadingOrder, mergeParagraphs, isTranslatable, groupPageText, groupPageBlocks
 } from '../src/core/pdf-text.js';
-import { planTextBatches, AI_BATCH_CHARS, BATCH_SEPARATOR, buildBatchTranslateSystemPrompt, mathDensity } from '../src/core/translate.js';
+import {
+  planTextBatches, AI_BATCH_CHARS, BATCH_SEPARATOR, buildBatchTranslateSystemPrompt, mathDensity,
+  splitMathSegments, joinMathSegments, placeholdersIntact
+} from '../src/core/translate.js';
 
 /* ------------------------------------------------------------------ */
 /* 版本比较                                                            */
@@ -568,6 +571,31 @@ test('PDF 目录：连续点号被收掉，目录行可以翻译', () => {
   assert.equal(isTranslatable('...........'), false);
 });
 
+test('PDF 目录：多级编号压低了字母占比也不能被当成公式碎片', () => {
+  // 章节号与页码把字母占比压到门槛以下，但这一行是正文，必须照常翻译
+  assert.equal(isTranslatable('4.3.4. Progress 49'), true);
+  assert.equal(isTranslatable('4.3.5. Experiments and Results 51'), true);
+  assert.equal(isTranslatable('B.2 Proof sketch 63'), true);
+  // 公式碎片不能因为去掉数字就变成正文
+  assert.equal(isTranslatable('max(0, x)'), false);
+  assert.equal(isTranslatable('∑ x_i = 12.5'), false);
+  assert.equal(isTranslatable('0.85 0.91 0.77'), false);
+});
+
+test('PDF 整页：目录行进入段落而不是公式块', () => {
+  const items = [
+    pdfChunk('4.3.4. Progress 49', 60, 700, 10),
+    pdfChunk('4.3.5. Experiments 51', 60, 686, 10),
+    pdfChunk('4.3.6. Ablation study 52', 60, 672, 10),
+    pdfChunk('5. Conclusion and future work 63', 60, 658, 10)
+  ];
+  const blocks = groupPageBlocks(items, { width: 595 });
+  assert.equal(blocks.filter((block) => block.type === 'formula').length, 0);
+  const text = blocks.map((block) => block.text).join('\n');
+  assert.match(text, /Progress 49/);
+  assert.match(text, /Conclusion and future work 63/);
+});
+
 test('批量翻译：按字符预算分组，序号对应原文', () => {
   const texts = ['a'.repeat(1000), 'b'.repeat(1000), 'c'.repeat(1000), 'd'.repeat(100)];
   const batches = planTextBatches(texts, 2200);
@@ -585,6 +613,35 @@ test('批量翻译：提示词要求原样保留分段标记与段数', () => {
   assert.match(prompt, /3 段/);
   assert.ok(prompt.includes(BATCH_SEPARATOR));
   assert.match(prompt, /数量与顺序必须与原文完全一致/);
+});
+
+test('公式片段：按数学片段切分，正文与符号顺序不变', () => {
+  const text = 'the second component is Ψ(γ) where γ ∈ Σ, so x_i grows';
+  const parts = splitMathSegments(text);
+  const math = parts.filter((part) => part.math).map((part) => part.text);
+  assert.ok(math.length >= 2);
+  assert.ok(math.includes('Ψ'));
+  // 拼回时符号原样保留，正文按顺序替换
+  const translations = parts.filter((part) => !part.math && part.text.trim()).map((part) => '中');
+  const joined = joinMathSegments(parts, translations);
+  assert.match(joined, /Ψ/);
+  assert.match(joined, /γ/);
+  assert.equal(joined.includes('the second component'), false);
+  // 没有公式的普通段落只有一段正文
+  assert.deepEqual(splitMathSegments('plain english sentence'), [{ math: false, text: 'plain english sentence' }]);
+});
+
+test('公式片段：占位符丢失或错位时判定为需要重翻', () => {
+  assert.equal(placeholdersIntact('译文 ⟦M1⟧ 与 ⟦M2⟧ 都保留', 2), true);
+  assert.equal(placeholdersIntact('译文【M1】与【M2】都保留', 2), true);
+  // 丢一个
+  assert.equal(placeholdersIntact('译文 ⟦M1⟧ 只剩一个', 2), false);
+  // 顺序被调换
+  assert.equal(placeholdersIntact('译文 ⟦M2⟧ 在前 ⟦M1⟧ 在后', 2), false);
+  // 重复
+  assert.equal(placeholdersIntact('译文 ⟦M1⟧ 与 ⟦M1⟧', 2), false);
+  // 没有公式的段落不参与校验
+  assert.equal(placeholdersIntact('普通译文', 0), true);
 });
 
 test('版面分块：两列对齐的短单元格识别成表格', () => {
