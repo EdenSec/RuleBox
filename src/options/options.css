@@ -413,13 +413,6 @@ body {
   line-height: 1.8;
 }
 
-/* 图标容器 */
-.rb-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
 /* 小屏适配 */
 @media (max-width: 760px) {
   .rb-opt-head {

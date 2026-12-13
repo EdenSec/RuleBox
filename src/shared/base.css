@@ -67,6 +67,23 @@ pre {
   white-space: nowrap;
 }
 
+/*
+ * 图标容器：图标与文字并排时统一按盒子居中。
+ * svg 默认是行内元素，直接放进 span 会按文字基线排，底部留出降部空隙，
+ * 视觉上图标总比旁边的文字高半个字，所以这里把容器改成 flex 且清掉行高。
+ */
+.rb-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  line-height: 0;
+}
+
+.rb-icon svg {
+  display: block;
+}
+
 .rb-btn:hover {
   background: var(--rb-bg-hover);
   border-color: var(--rb-border-strong);

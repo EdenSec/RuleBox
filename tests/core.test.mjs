@@ -17,7 +17,7 @@ import {
 import { normalizeLookupHashes, sortLookupResults, getLookupProvider } from '../src/core/hash-lookup.js';
 import {
   base58Encode, base58Decode, base32Encode, base32Decode, htmlEntityEncode, htmlEntityDecode,
-  caesarShift, caesarDecode, timestampToDate, dateToTimestamp, convertRadix, decodeJwt,
+  caesarShift, caesarDecode, timestampToDate, dateToTimestamp, convertRadix, decodeJwt, detectCodec,
   bytesToBase64Url, utf8Encode
 } from '../src/core/codec.js';
 import { computeHash, computeHmacBytes, splitBatch, identifyHash } from '../src/core/hash.js';
@@ -222,6 +222,27 @@ test('JWT 只解码不验签', () => {
   assert.equal(JSON.parse(decoded.payload).sub, 'demo');
   assert.equal(JSON.parse(decoded.header).alg, 'HS256');
   assert.throws(() => decodeJwt('not-a-token'));
+});
+
+test('自动识别只认能解出可读文本的候选', () => {
+  // 已编码的内容：识别成对应的解码方向
+  assert.deepEqual(detectCodec('aGVsbG8gd29ybGQ='), { id: 'base64', direction: 'decode' });
+  assert.deepEqual(detectCodec('68656c6c6f'), { id: 'hex', direction: 'decode' });
+  assert.deepEqual(detectCodec('%E4%B8%AD%E6%96%87'), { id: 'url', direction: 'decode' });
+  assert.deepEqual(detectCodec('&#x4e2d;&#x6587;'), { id: 'html', direction: 'decode' });
+  assert.equal(detectCodec('1700000000').id, 'timestamp');
+  assert.equal(detectCodec('JBSWY3DPEBLW64TMMQ======').id, 'base32');
+
+  // 原文：不能因为字符恰好都在字母表里就被当成 Base64 / Hex 解出乱码
+  assert.equal(detectCodec('hello'), null);
+  assert.equal(detectCodec('abcd'), null);
+  assert.equal(detectCodec('deadbeef'), null);
+  assert.equal(detectCodec('这是一段待编码的中文'), null);
+  assert.equal(detectCodec('select * from users'), null);
+  assert.equal(detectCodec('   '), null);
+
+  // 结构像 JWT 但解不开时不能直接当成 JWT
+  assert.equal(detectCodec('a.b.c'), null);
 });
 
 /* ------------------------------------------------------------------ */

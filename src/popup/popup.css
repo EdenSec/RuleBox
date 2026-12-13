@@ -2180,6 +2180,8 @@ body.is-fluid {
   justify-content: space-between;
   gap: 6px;
   min-width: 0;
+  /* 左右两栏的标题行高度固定，右边带按钮时「输入」「输出」才不会一高一低 */
+  min-height: 24px;
   font-size: 11px;
   color: var(--rb-fg-muted);
 }
@@ -2583,9 +2585,12 @@ body.is-fluid {
   align-items: center;
 }
 
-.rb-note-search svg {
+/* 搜索框内的图标改用容器定位，直接给 svg 定位会残留在文档流里偏下 */
+.rb-note-search .rb-icon {
   position: absolute;
+  top: 50%;
   left: 8px;
+  transform: translateY(-50%);
   color: var(--rb-fg-subtle);
   pointer-events: none;
 }

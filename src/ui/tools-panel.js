@@ -6,6 +6,7 @@ import { el, copyText } from '../core/utils.js';
 import {
   CODEC_METHODS,
   getCodecMethod,
+  detectCodec,
   decodeJwt,
   timestampToDate,
   dateToTimestamp,
@@ -41,7 +42,7 @@ import { createCookieView } from './cookie-view.js';
 import { decryptWechatData, encryptWechatData, prettifyWechatPlaintext } from '../core/wechat.js';
 
 const TOOL_META = {
-  codec: { label: '编码 / 解码', hint: '选择方法后粘贴内容，点击执行或 Ctrl+Enter' },
+  codec: { label: '编码 / 解码', hint: '粘贴内容后回车即自动识别并执行，也可手动指定方法' },
   hash: { label: '哈希', hint: '计算或反查哈希，输入像哈希时会自动识别类型' },
   crypto: { label: '对称加解密', hint: 'Key、IV 只存在当前页面，不会保存' },
   wechat: { label: '小程序解密', hint: '微信小程序 EncryptedData / SessionKey / iv 本地解密与加密，仅用于授权测试' },
@@ -50,7 +51,8 @@ const TOOL_META = {
 };
 
 const LOOKUP_LIMIT = 20;
-const BASE64_HINT = /^[A-Za-z0-9+/_-]+={0,2}$/;
+// 只用来判断「看起来像一整段 Base64」，真正的解码校验交给 codec.js 里的 detectCodec
+const BASE64_SHAPE = /^[A-Za-z0-9+/_-]+={0,2}$/;
 
 function field(label, control, extraClass = '') {
   return el('div', { className: `rb-field${extraClass ? ` ${extraClass}` : ''}` }, [
@@ -145,33 +147,6 @@ function describeToolError(error, fallback) {
   return CJK_PATTERN.test(raw) ? raw : fallback;
 }
 
-function detectCodec(text) {
-  const raw = String(text || '').trim();
-  if (!raw) return null;
-
-  if (/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*$/.test(raw)) {
-    try {
-      decodeJwt(raw);
-      return { id: 'jwt' };
-    } catch {
-      // 继续尝试其他规则
-    }
-  }
-
-  if (/^\d{10}$|^\d{13}$/.test(raw)) {
-    const year = new Date(raw.length === 13 ? Number(raw) : Number(raw) * 1000).getFullYear();
-    if (year >= 1970 && year <= 2100) return { id: 'timestamp' };
-  }
-
-  if (/^(\\["\\/bfnrtu])/.test(raw)) return { id: 'json', direction: 'decode' };
-  if (/%[0-9a-f]{2}/i.test(raw)) return { id: 'url', direction: 'decode' };
-  if (/^[0-9a-f]+$/i.test(raw) && raw.length % 2 === 0) return { id: 'hex', direction: 'decode' };
-  if (BASE64_HINT.test(raw) && raw.length >= 4 && raw.length % 4 !== 1 && /[A-Za-z+/_-]/.test(raw)) {
-    return { id: 'base64', direction: 'decode' };
-  }
-  return null;
-}
-
 export function createToolsPanel({
   root,
   activeTool = 'codec',
@@ -200,7 +175,11 @@ export function createToolsPanel({
       attrs: { type: 'button', role: 'tab', 'aria-selected': 'false', 'data-tool': id },
       text: meta.label
     });
-    btn.addEventListener('click', () => setActiveTool(id));
+    btn.addEventListener('click', () => {
+      setActiveTool(id);
+      // 切到编码页时直接把焦点放进输入框，粘贴后回车就能出结果
+      if (id === 'codec') codecInput.focus();
+    });
     navButtons.set(id, btn);
     nav.append(btn);
   }
@@ -219,11 +198,12 @@ export function createToolsPanel({
   const codecCopyBtn = button('复制');
   const codecRunBtn = button('编码', 'rb-btn rb-btn--sm rb-btn--primary');
 
-  // 方向用分段控件显式展示：选中的那一段就是点击执行时会做的事，避免“按钮文字是状态还是动作”的歧义
+  // 方向用分段控件显式展示：选中的那一段就是点击执行时会做的事，避免“按钮文字是状态还是动作”的歧义。
+  // 默认停在自动识别：粘上内容回车就出结果，不用先判断自己手上是原文还是编码后的串。
   const CODEC_MODES = [
+    { id: 'auto', label: '自动识别' },
     { id: 'encode', label: '编码' },
-    { id: 'decode', label: '解码' },
-    { id: 'auto', label: '自动识别' }
+    { id: 'decode', label: '解码' }
   ];
   const codecModeButtons = new Map();
   const codecModeSeg = el('div', { className: 'rb-seg', attrs: { role: 'group', 'aria-label': '选择编码或解码' } });
@@ -242,7 +222,7 @@ export function createToolsPanel({
   }
   const codecModeField = field('操作', codecModeSeg);
 
-  let codecMode = 'encode';
+  let codecMode = 'auto';
 
   const codecSection = el('section', {
     className: 'rb-tool-section',
@@ -277,10 +257,13 @@ export function createToolsPanel({
 
   codecRunBtn.addEventListener('click', runCodec);
   codecInput.addEventListener('keydown', (event) => {
-    if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
-      event.preventDefault();
-      runCodec();
-    }
+    if (event.key !== 'Enter' || event.isComposing) return;
+    const accel = event.ctrlKey || event.metaKey;
+    // Ctrl/Cmd+Enter 任何时候都执行；单行内容直接回车也执行，多行内容回车照样换行
+    const singleLine = !codecInput.value.includes('\n');
+    if (!accel && (!singleLine || event.shiftKey)) return;
+    event.preventDefault();
+    runCodec();
   });
   codecCopyBtn.addEventListener('click', () => {
     if (!codecOutput.textContent) return;
@@ -382,25 +365,31 @@ export function createToolsPanel({
     }
     if (rejectOversized(input, codecHint)) return;
 
+    // JWT / 时间戳 / 进制转换只有单一动作，方向选择被隐藏，自动识别也不应改写用户选好的方法
+    const selected = getCodecMethod(codecSelect.value);
+    const directional = !selected.special || selected.special === 'caesar';
+
     let autoNote = '';
+    let fallbackNote = '';
     let detected = null;
-    if (codecMode === 'auto') {
+    if (codecMode === 'auto' && directional) {
       detected = detectCodec(input);
-      if (!detected) {
-        setHint(codecHint, '未能识别编码类型，请手动选择方法，或切换为「编码 / 解码」后重试', 'warn');
-        return;
+      if (detected) {
+        if (detected.id !== codecSelect.value) codecSelect.value = detected.id;
+        autoNote = `已自动识别为 ${getCodecMethod(codecSelect.value).name}`;
+        syncCodecForm();
+      } else {
+        // 没有编码特征说明粘的是原文，按当前方法编码，不再弹回让用户自己选
+        fallbackNote = `未识别到编码特征，已按 ${selected.name} 编码`;
       }
-      if (detected.id !== codecSelect.value) codecSelect.value = detected.id;
-      autoNote = `已自动识别为 ${getCodecMethod(codecSelect.value).name}`;
-      syncCodecForm();
     }
 
     const method = getCodecMethod(codecSelect.value);
-    // 自动模式由识别结果决定方向；识别不出方向时按解码处理，粘贴的通常是已编码内容。
+    // 自动模式由识别结果决定方向；没识别出编码特征时按原文编码。
     // 凯撒位移同时支持编码与解码，必须尊重用户显式选择的段位，只有自动模式才回退。
     const direction = method.special === 'caesar'
       ? (codecMode === 'auto' ? 'encode' : codecMode)
-      : method.special ? 'decode' : codecMode === 'auto' ? (detected?.direction || 'decode') : codecMode;
+      : method.special ? 'decode' : codecMode === 'auto' ? (detected?.direction || 'encode') : codecMode;
     const prefix = autoNote ? `${autoNote}，` : '';
 
     try {
@@ -433,7 +422,7 @@ export function createToolsPanel({
           setHint(codecHint, `${prefix}解码结果是二进制或非 UTF-8 文本，乱码属正常；可切到 Hex 查看真实字节，或确认方法是否选错`, 'warn');
         } else {
           const action = direction === 'decode' ? '解码' : '编码';
-          setHint(codecHint, autoNote ? `${autoNote}，已按${action}执行` : `${method.name}${action}完成`, 'ok');
+          setHint(codecHint, fallbackNote || (autoNote ? `${autoNote}，已按${action}执行` : `${method.name}${action}完成`), 'ok');
         }
       }
       codecOutput.textContent = output;
@@ -934,7 +923,7 @@ export function createToolsPanel({
       let bytes = null;
       if (format === 'base64' || format === 'base64url') {
         bytes = parseBytes(raw, format);
-      } else if (BASE64_HINT.test(raw)) {
+      } else if (BASE64_SHAPE.test(raw)) {
         bytes = base64ToBytes(raw);
       }
       return bytes && isOpenSslSalted(bytes) ? bytes : null;

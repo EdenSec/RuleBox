@@ -469,3 +469,96 @@ export const CODEC_METHODS = [
 export function getCodecMethod(id) {
   return CODEC_METHODS.find((method) => method.id === id) || CODEC_METHODS[0];
 }
+
+const BASE64_SHAPE = /^[A-Za-z0-9+/_-]+={0,2}$/;
+const BASE32_SHAPE = /^[A-Z2-7]+=*$/;
+
+/**
+ * 解码结果是否像正常文本。
+ * 二进制数据解出来是替换字符与控制字符，不能拿它当解码结果展示，
+ * 否则「自动识别」会把普通单词当 Base64 解出一屏乱码。
+ */
+function isReadableText(text, sample = 400) {
+  const slice = String(text ?? '').slice(0, sample);
+  if (!slice) return false;
+  let bad = 0;
+  for (const ch of slice) {
+    const code = ch.codePointAt(0);
+    if (code === 9 || code === 10 || code === 13) continue;
+    if (code < 0x20 || code === 0xfffd) bad += 1;
+  }
+  return bad / Array.from(slice).length <= 0.02;
+}
+
+/**
+ * 自动识别：判断输入是「已编码的内容」还是「待编码的原文」。
+ * 每种候选都会真正解一次并校验可读性，只认得下可读文本的那一种；
+ * 认不出时返回 null，由调用方按原文编码处理。
+ */
+export function detectCodec(text) {
+  const raw = String(text ?? '').trim();
+  if (!raw) return null;
+
+  // JWT 三段结构最好认，但也要能解出 JSON 才算
+  if (/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*$/.test(raw)) {
+    try {
+      decodeJwt(raw);
+      return { id: 'jwt', direction: 'decode' };
+    } catch {
+      // 结构像但不是合法 JWT，继续往下判断
+    }
+  }
+
+  if (/^\d{10}$|^\d{13}$/.test(raw)) {
+    const year = new Date(raw.length === 13 ? Number(raw) : Number(raw) * 1000).getFullYear();
+    if (year >= 1970 && year <= 2100) return { id: 'timestamp', direction: 'decode' };
+  }
+
+  if (/^(\\["\\/bfnrtu]|\\u[0-9a-fA-F]{4})/.test(raw)) {
+    try {
+      const decoded = jsonUnescape(raw);
+      if (decoded !== raw && isReadableText(decoded)) return { id: 'json', direction: 'decode' };
+    } catch {
+      // 不是合法的 JSON 转义
+    }
+  }
+
+  if (/&(#\d+|#x[0-9a-fA-F]+|[a-zA-Z]+);/.test(raw)) {
+    const decoded = htmlEntityDecode(raw);
+    if (decoded !== raw && isReadableText(decoded)) return { id: 'html', direction: 'decode' };
+  }
+
+  if (/%[0-9a-f]{2}/i.test(raw)) {
+    try {
+      const decoded = decodeURIComponent(raw);
+      if (decoded !== raw && isReadableText(decoded)) return { id: 'url', direction: 'decode' };
+    } catch {
+      // 存在不完整的 %xx 转义，按原文处理
+    }
+  }
+
+  if (/^[0-9a-f]+$/i.test(raw) && raw.length >= 4 && raw.length % 2 === 0) {
+    if (isReadableText(utf8Decode(hexToBytes(raw)))) return { id: 'hex', direction: 'decode' };
+  }
+
+  if (BASE64_SHAPE.test(raw) && raw.length >= 8 && raw.length % 4 !== 1) {
+    try {
+      const decoded = utf8Decode(base64ToBytes(raw));
+      if (isReadableText(decoded)) {
+        return { id: /[-_]/.test(raw) ? 'base64url' : 'base64', direction: 'decode' };
+      }
+    } catch {
+      // 非法 Base64，按原文处理
+    }
+  }
+
+  if (BASE32_SHAPE.test(raw) && raw.length >= 16 && /[2-7]/.test(raw)) {
+    try {
+      if (isReadableText(base32Decode(raw))) return { id: 'base32', direction: 'decode' };
+    } catch {
+      // 非法 Base32，按原文处理
+    }
+  }
+
+  return null;
+}
