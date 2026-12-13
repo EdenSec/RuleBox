@@ -130,10 +130,10 @@ export function createCookieView({ mount }) {
     variant: 'default',
     title: '复制完整 Cookie 字段（名称、值、域名、过期时间等），适合导入脚本'
   });
-  const copyLinesBtn = copyButton(() => copyWith(formatCookieLines, '已复制逐行 Cookie'), {
-    label: '逐行',
+  const copyLinesBtn = copyButton(() => copyWith(formatCookieLines, '已复制每行一条格式'), {
+    label: '每行一条',
     variant: 'default',
-    title: '每行一个 name=value，适合导入文本或表格'
+    title: '每条 Cookie 单独占一行（name=value），用换行分隔，适合粘贴到表格或脚本逐行读取'
   });
   const copyCurlBtn = copyButton(() => copyCurl(), {
     label: 'curl',
@@ -152,7 +152,7 @@ export function createCookieView({ mount }) {
   // 给不熟悉抓包工具的用户一句人话说明，避免只看到 JSON / curl 这类术语
   const formatNote = el('div', {
     className: 'rb-cookie-card-note',
-    text: '请求头可直接粘贴到接口调试工具；curl 可在终端重放请求；JSON 与逐行用于导入其他工具。勾选隐藏值后，截图分享不会泄露登录态。'
+    text: '两行请求头可直接粘贴到接口调试工具；每行一条＝每条 Cookie 单独一行（name=value），方便导入表格或脚本；JSON 含域名、过期时间等完整字段；curl 可在终端重放请求。'
   });
 
   const exportBox = el('div', { className: 'rb-cookie-export-box' }, [exportRow, formatNote]);
