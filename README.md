@@ -23,14 +23,22 @@
 **RuleBox 把这些变成了一个可搜索、可筛选、可变量填充的面板** — 装到 Chrome / Edge 里，按一下快捷键就弹出来，搜一下、填变量、点复制，直接粘到测试工具里。
 
 - 🗂️ **17 个语法库**：13 个测绘与态势平台（FOFA / Hunter / Quake / ZoomEye / Shodan / DayDayMap / 0.zone / 奇安信天眼 / 安恒 AiLPHA / 华为云安全云脑 / 深信服 SIP / 长亭全悉 T-Answer / 新华三 SecCenter CSAP）+ Google / 百度 + 常用命令行工具 + Wireshark 显示过滤
-- 💣 **20 类安全测试 Payload / 541 条**：SQLi / XSS / SSRF / CSRF / RCE / LFI / XXE / SSTI / Deserialization / JWT / NoSQL / LDAP / CRLF / Redirect / Upload / JNDI / Shell / Webshell / Sensitive / WAF
+- 💣 **20 类安全测试 Payload / 540 条**：SQLi / XSS / SSRF / CSRF / RCE / LFI / XXE / SSTI / Deserialization / JWT / NoSQL / LDAP / CRLF / Redirect / Upload / JNDI / Shell / Webshell / Sensitive / WAF
 - 🔎 **测绘聚合查询**：填入 FOFA / Hunter 鹰图 / Quake / ZoomEye / Shodan / DayDayMap / 0.zone 的 API Key 后，在面板内用同一语法并行检索多个平台，结果可跳转、可复制、可翻页、可导出
 - 🤖 **AI 助手**（可选）：6 家预设 + 任意 OpenAI 兼容端点，自然语言生成定制语法与 Payload
 - 🌐 **翻译**：粘贴请求包 / 响应包 / 代码 / 文档里的英文，即时给出中文；Chrome 138+ 使用内置本地模型，离线、不上传原文，也可切换 AI 精翻
 - 🧰 **加解密工具箱**：Base64 / URL / Hex / Base32 / Base58 / JWT / ROT13 等编码解码，MD5 / SHA / HMAC 哈希，AES / RC4 / XOR 加解密，支持哈希格式识别与可选的反查平台对接；另有公网 IP 查询（附内网 IP 查看指引）与当前站点 Cookie / Authorization 请求头提取
 - 📝 **笔记本**：面板顶部一键打开，随手记录知识点与研究笔记；默认阅读模式防误删，可切换编辑并撤销 / 重做，编辑内容自动草稿、弹窗关闭后也不丢；支持富文本、图片粘贴/上传/拖拽，内容存本机 IndexedDB，可搜索、阅读、删除，支持一键备份与恢复，并导出为 TXT / DOCX / PDF
 
-目前内置 **963 条语法、541 条 Payload、20 条 AI 提示词**，全部可搜索、可筛选、可收藏。
+目前内置 **963 条语法、540 条 Payload、20 条 AI 提示词**，全部可搜索、可筛选、可收藏。
+
+### v2.8.2 修复
+
+- **检索与筛选**：只在说明文字里命中的自定义条目不再被搜不到；AI 在「通用」与「AI 助手」两处的开关统一为同一状态，历史配置只改过其中一个时不会出现两处显示相反
+- **设置页可靠性**：AI 主开关保存失败会回滚勾选；清空历史 / 最近使用 / 变量 / 收藏失败时不再假报成功；档案表单不合法时切分区会提示原因而不是静默丢弃；导出配置前会把提示词与档案的防抖内容先落盘
+- **加解密工具**：解密默认改为「Base64 密文 → UTF-8 明文」，切换方向时按动作显示按钮文案；OpenSSL Salted 解密会校验 Key 是否来自「口令派生」；「输出 OpenSSL Salted 格式」在不适用的组合下会正确隐藏；微信解密遇到非 UTF-8 明文时给出警告而不是「解密完成」
+- **CSRF PoC**：请求体末尾的换行不再被并入最后一个参数，multipart 缺少 boundary 时会说明真实原因，生成的 HTML 声明 UTF-8 字符集
+- **笔记与反查**：TXT 导出保留有序列表序号，DOCX 过滤 XML 非法控制字符，备份导入按字节数限制体积；哈希反查兼容 hashes.com 的字符串数组返回，平台返回风控页或结构异常时明确报错，8 / 16 位十六进制串也会给出类型提示；Cookie 导出按钮标注导出范围，Basic / Digest 不再显示为「Token」
 
 ### v2.8.1 修复
 

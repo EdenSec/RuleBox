@@ -449,13 +449,24 @@ export async function applyConfig(payload) {
     ])
   );
 
+  // 自定义平台 / 条目来自外部文件，先剔除非对象元素并按上限截断，
+  // 避免一份构造过的配置把平台下拉与检索库撑爆
+  const customLimit = Number(settings.limits?.maxCustomItems) || 500;
+  const importedCustom = payload.custom && typeof payload.custom === 'object' ? payload.custom : {};
+  const customPlatforms = Array.isArray(importedCustom.platforms)
+    ? importedCustom.platforms.filter((item) => item && typeof item === 'object').slice(0, customLimit)
+    : [];
+  const customItems = Array.isArray(importedCustom.items)
+    ? importedCustom.items.filter((item) => item && typeof item === 'object').slice(0, customLimit)
+    : [];
+
   await withSettingsLock(() => setItems({
     [STORAGE_KEYS.settings]: settings,
     [STORAGE_KEYS.favorites]: Array.isArray(payload.favorites) ? payload.favorites : [],
     [STORAGE_KEYS.variables]: payload.variables && typeof payload.variables === 'object' ? payload.variables : {},
     [STORAGE_KEYS.custom]: {
-      platforms: Array.isArray(payload.custom?.platforms) ? payload.custom.platforms : [],
-      items: Array.isArray(payload.custom?.items) ? payload.custom.items : []
+      platforms: customPlatforms,
+      items: customItems
     }
   }));
 

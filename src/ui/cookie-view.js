@@ -143,8 +143,9 @@ export function createCookieView({ mount }) {
     title: '生成终端可执行的 curl 命令，直接重放请求'
   });
 
+  const exportLabel = el('span', { className: 'rb-cookie-export-label', text: '其他格式' });
   const exportRow = el('div', { className: 'rb-cookie-export' }, [
-    el('span', { className: 'rb-cookie-export-label', text: '其他格式' }),
+    exportLabel,
     copyBothBtn,
     copyJsonBtn,
     copyLinesBtn,
@@ -312,7 +313,8 @@ export function createCookieView({ mount }) {
     if (hasAuth) {
       const scheme = authScheme(authorization);
       authTag.hidden = !scheme;
-      authTag.textContent = scheme ? `${scheme} Token` : '';
+      // 只有 Bearer 才是令牌，Basic / Digest 等直接显示方案名，避免出现“Basic Token”这种错误措辞
+      authTag.textContent = scheme ? (/^bearer$/i.test(scheme) ? `${scheme} Token` : scheme) : '';
       // 认证方案已经在标签里显示，正文只留令牌本身，避免 “Bearer” 单独占一行
       const credential = scheme ? authorization.slice(scheme.length).trim() : authorization;
       authValue.textContent = hideValues ? maskCookieValue() : credential;
@@ -341,6 +343,8 @@ export function createCookieView({ mount }) {
     detailCount.textContent = hasCookies
       ? (keyword ? `匹配 ${items.length} / 共 ${cookies.length} 条` : `共 ${cookies.length} 条`)
       : '';
+    // 列表筛选只影响明细展示，导出始终是全部 Cookie；把范围写在按钮旁，避免“只导出了筛选项”的误解
+    exportLabel.textContent = keyword && hasCookies ? `其他格式（全部 ${cookies.length} 条）` : '其他格式';
 
     if (!hasCookies) {
       if (authorization) {

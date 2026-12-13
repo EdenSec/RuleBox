@@ -41,8 +41,9 @@ function scoreItem(item, tokens, platformName = '') {
 
   // 完全等于标题的加权
   if (tokens.length && title === tokens.join(' ')) total += 20;
-  // 自定义条目略微降权，保证内置条目优先
-  if (item.custom) total -= 1;
+  // 自定义条目略微降权，保证内置条目优先；但最低保留 1 分，
+  // 否则只在说明文本里命中的自定义条目会被过滤掉，而同样命中的内置条目仍能搜到
+  if (item.custom) total = Math.max(1, total - 1);
   return total;
 }
 

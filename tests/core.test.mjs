@@ -1,7 +1,7 @@
 /**
  * core 纯函数单元测试。
  * 只覆盖不依赖浏览器 API 的模块，用 Node 内置 node:test，不引入任何第三方依赖：
- *   node --test tests
+ *   npm test
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -20,9 +20,10 @@ import {
   caesarShift, caesarDecode, timestampToDate, dateToTimestamp, convertRadix, decodeJwt,
   bytesToBase64Url, utf8Encode
 } from '../src/core/codec.js';
-import { computeHash, computeHmacBytes, splitBatch } from '../src/core/hash.js';
+import { computeHash, computeHmacBytes, splitBatch, identifyHash } from '../src/core/hash.js';
 import { mergeSettings, DEFAULT_SETTINGS } from '../src/core/defaults.js';
 import { extractVars, applyVars, missingVars } from '../src/core/template.js';
+import { searchItems } from '../src/core/search.js';
 import { parseHttpRequest, buildCsrfHtml } from '../src/core/csrf.js';
 import { fitImageSize } from '../src/core/notebook-export.js';
 import { localDateKey } from '../src/core/utils.js';
@@ -131,6 +132,27 @@ test('md5decrypt 单条失败与未收录要区分', () => {
   });
   assert.ok(rows[0].error.includes('quota exceeded'));
   assert.equal(rows[1].error, '');
+});
+
+test('hashes.com 的 unfounds 是纯 hash 字符串数组也能对齐', () => {
+  const target = '0cc175b9c0f1b6a831c399e269772661';
+  const rows = getLookupProvider('hashes').parseResponse({ founds: [], unfounds: [target] });
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].hash, target);
+  assert.equal(rows[0].found, false);
+  const sorted = sortLookupResults(rows, [target]);
+  assert.equal(sorted[0].hash, target);
+});
+
+test('gromweb 遇到风控页时抛错而不是误报未找到', () => {
+  const provider = getLookupProvider('gromweb');
+  assert.throws(() => provider.parseResponse('<html>Attention Required! Cloudflare</html>', 'a'.repeat(32)), /无法识别/);
+  assert.equal(provider.parseResponse('The MD5 hash could not be reversed', 'b'.repeat(32))[0].found, false);
+});
+
+test('短十六进制串也能给出哈希类型提示', () => {
+  assert.equal(identifyHash('cbf43926')[0]?.name, 'CRC32 / 截断哈希');
+  assert.equal(identifyHash('d41d8cd98f00b204')[0]?.name, 'MySQL 4.1 之前哈希');
 });
 
 /* ------------------------------------------------------------------ */
@@ -243,6 +265,16 @@ test('空输入回落到默认设置', () => {
   assert.equal(typeof mergeSettings({}).ui, 'object');
 });
 
+test('AI 双开关归一化为同一状态', () => {
+  // 历史配置只改过其中一个开关时，读取后两处必须一致
+  const onlyGeneral = mergeSettings({ features: { ai: true }, ai: { enabled: false } });
+  assert.equal(onlyGeneral.features.ai, false);
+  const onlyAi = mergeSettings({ features: { ai: false }, ai: { enabled: true } });
+  assert.equal(onlyAi.features.ai, true);
+  // 非布尔值按未启用处理，避免字符串 "true" 被当成开启
+  assert.equal(mergeSettings({ ai: { enabled: 'true' } }).ai.enabled, false);
+});
+
 /* ------------------------------------------------------------------ */
 /* 笔记本导出图片尺寸                                                  */
 /* ------------------------------------------------------------------ */
@@ -299,6 +331,51 @@ test('CSRF PoC 解析与转义', () => {
   ] });
   assert.equal(html.includes('"><script>'), false);
   assert.ok(html.includes('&quot;&gt;&lt;script&gt;'));
+});
+
+test('CSRF 解析不把请求体末尾的换行并入参数值', () => {
+  const raw = [
+    'POST /login HTTP/1.1',
+    'Host: example.test',
+    'Content-Type: application/x-www-form-urlencoded',
+    '',
+    'user=admin&password=123456',
+    ''
+  ].join('\r\n');
+  const parsed = parseHttpRequest(raw);
+  assert.equal(parsed.ok, true);
+  assert.deepEqual(parsed.fields, [
+    { name: 'user', value: 'admin' },
+    { name: 'password', value: '123456' }
+  ]);
+});
+
+test('CSRF 的 multipart 缺少 boundary 时给出准确原因', () => {
+  const raw = [
+    'POST /upload HTTP/1.1',
+    'Host: example.test',
+    'Content-Type: multipart/form-data',
+    '',
+    'a=1'
+  ].join('\n');
+  const parsed = parseHttpRequest(raw);
+  assert.equal(parsed.ok, false);
+  assert.ok(parsed.error.includes('boundary'));
+});
+
+/* ------------------------------------------------------------------ */
+/* 本地检索                                                            */
+/* ------------------------------------------------------------------ */
+
+test('只在说明中命中的自定义条目也能被搜到', () => {
+  const base = { kind: 'snippet', platform: 'fofa', title: 'A', code: 'x', category: 'c', tags: [], group: '' };
+  const builtin = { ...base, id: 'b1', desc: '说明里提到盲注' };
+  const custom = { ...base, id: 'c1', custom: true, desc: '说明里提到盲注' };
+  assert.equal(searchItems([builtin], '盲注').length, 1);
+  assert.equal(searchItems([custom], '盲注').length, 1);
+  // 完全匹配标题时仍是内置优先，降权只影响同分排序
+  const ranked = searchItems([custom, builtin], 'A');
+  assert.deepEqual(ranked.map((item) => item.id), ['b1', 'c1']);
 });
 
 /* ------------------------------------------------------------------ */

@@ -8,7 +8,7 @@
  */
 
 import { $, $$, el, uid, clamp, safeParse, debounce, formatBytes, trimTrailingSlash, isAllowedEndpoint, isMacPlatform, downloadText, localDateKey } from '../core/utils.js';
-import { STORAGE_KEYS } from '../core/defaults.js';
+import { STORAGE_KEYS, DEFAULT_SETTINGS } from '../core/defaults.js';
 import {
   getSettings,
   getItems,
@@ -333,7 +333,7 @@ function collectProfileForm(current) {
     model: String($('#opt-ai-model').value || '').trim(),
     apiKey: String($('#opt-ai-key').value || ''),
     temperature: Math.round(clamp(numberOr($('#opt-ai-temperature').value, 0.2), 0, 2) * 10) / 10,
-    maxTokens: Math.round(clamp(numberOr($('#opt-ai-max-tokens').value, 2048), 128, 8192)),
+    maxTokens: Math.round(clamp(numberOr($('#opt-ai-max-tokens').value, DEFAULT_SETTINGS.ai.profiles[0].maxTokens), 128, 8192)),
     timeoutMs: Math.round(clamp(numberOr($('#opt-ai-timeout').value, 60000), 5000, 180000)),
     thinking: String($('#opt-ai-thinking')?.value || ''),
     extraBody: String($('#opt-ai-extra-body').value || '').trim()
@@ -420,7 +420,12 @@ async function flushProfileForm() {
   if (!current) return;
   const profile = collectProfileForm(current);
   const error = validateProfile(profile, { requireKey: false });
-  if (!error) await persistProfile(profile);
+  if (error) {
+    // 不合法时不能静默丢弃：表单里还是用户刚输入的内容，必须说明为什么没保存
+    toast(error, 'warn');
+    return;
+  }
+  await persistProfile(profile);
 }
 
 function fillProfileForm() {
@@ -435,7 +440,7 @@ function fillProfileForm() {
   $('#opt-ai-model').value = profile.model || '';
   $('#opt-ai-key').value = profile.apiKey || '';
   $('#opt-ai-temperature').value = String(profile.temperature ?? 0.2);
-  $('#opt-ai-max-tokens').value = String(profile.maxTokens ?? 2048);
+  $('#opt-ai-max-tokens').value = String(profile.maxTokens ?? DEFAULT_SETTINGS.ai.profiles[0].maxTokens);
   $('#opt-ai-timeout').value = String(profile.timeoutMs ?? 60000);
   $('#opt-ai-extra-body').value = profile.extraBody || '';
   renderModels(providerId);
@@ -511,7 +516,7 @@ async function addProfile() {
       model: (preset.models || [])[0] || '',
       apiKey: '',
       temperature: 0.2,
-      maxTokens: 2048,
+      maxTokens: DEFAULT_SETTINGS.ai.profiles[0].maxTokens,
       timeoutMs: 60000,
       thinking: '',
       extraBody: ''
@@ -678,14 +683,8 @@ async function renderUsage() {
 
 async function handleExport() {
   try {
-    // 导出前先把表单里未落盘的档案值保存，避免导出旧内容
-    if (profileTimer) {
-      clearTimeout(profileTimer);
-      profileTimer = null;
-    }
-    const captured = collectProfileForm(currentProfile());
-    const err = validateProfile(captured, { requireKey: false });
-    if (!err) await persistProfile(captured);
+    // 导出前把提示词、追加要求与档案表单里未落盘的内容全部写入，避免导出旧值
+    await flushAiDrafts();
 
     const config = await exportConfig();
     const json = JSON.stringify(config, null, 2);
@@ -1774,8 +1773,27 @@ function bindTools() {
   });
 }
 
-/** 离开页面时立即落盘提示词与当前档案，避免防抖窗口内的输入丢失 */
-function flushAiDrafts() {
+/** 提示词与追加要求的防抖写入；导出与离页前需要先取消并立即落盘 */
+const saveSystemPrompt = debounce(() => {
+  const value = $('#opt-ai-system-prompt').value;
+  const normalized = value.trim();
+  // 与内置文本完全一致时不落库，未来扩展升级默认提示词才能自动生效
+  const useDefault = !normalized || normalized === DEFAULT_SYSTEM_PROMPT.trim();
+  updateSettings((draft) => {
+    draft.ai.systemPrompt = useDefault ? '' : value;
+  }).then((saved) => {
+    if (saved) updateSystemPromptState();
+  });
+}, 400);
+
+const saveSystemAppend = debounce(() => {
+  void updateSettings((draft) => { draft.ai.systemPromptAppend = $('#opt-ai-system-append').value; });
+}, 400);
+
+/** 离开页面或导出前把提示词、追加要求与当前档案立即落盘，避免防抖窗口内的输入丢失 */
+async function flushAiDrafts() {
+  saveSystemPrompt.cancel();
+  saveSystemAppend.cancel();
   const promptInput = $('#opt-ai-system-prompt');
   const appendInput = $('#opt-ai-system-append');
   if (promptInput) {
@@ -1783,13 +1801,13 @@ function flushAiDrafts() {
     const useDefault = !normalized || normalized === DEFAULT_SYSTEM_PROMPT.trim();
     const next = useDefault ? '' : promptInput.value;
     if (next !== (state.settings?.ai?.systemPrompt || '')) {
-      void updateSettings((draft) => { draft.ai.systemPrompt = next; });
+      await updateSettings((draft) => { draft.ai.systemPrompt = next; });
     }
   }
   if (appendInput && appendInput.value !== (state.settings?.ai?.systemPromptAppend || '')) {
-    void updateSettings((draft) => { draft.ai.systemPromptAppend = appendInput.value; });
+    await updateSettings((draft) => { draft.ai.systemPromptAppend = appendInput.value; });
   }
-  void flushProfileForm();
+  await flushProfileForm();
 }
 
 function bindAi() {
@@ -1799,7 +1817,13 @@ function bindAi() {
       draft.features.ai = checked;
       draft.ai.enabled = checked;
     });
-    if (saved) syncAiSwitches();
+    if (!saved) {
+      // 与通用页开关保持同一口径：写失败必须回滚勾选，否则界面显示已启用但实际没落盘
+      $('#opt-ai-enabled').checked = !checked;
+      toast('保存失败，请重试', 'danger');
+      return;
+    }
+    syncAiSwitches();
   });
 
   $('#opt-ai-profile').addEventListener('change', () => { void switchProfile($('#opt-ai-profile').value); });
@@ -1858,21 +1882,9 @@ function bindAi() {
   bindCheckbox('#opt-ai-context', (draft, checked) => { draft.ai.includePlatformContext = checked; });
   bindCheckbox('#opt-ai-library', (draft, checked) => { draft.ai.includeLibraryExamples = checked; });
 
-  $('#opt-ai-system-append').addEventListener('input', debounce(() => {
-    void updateSettings((draft) => { draft.ai.systemPromptAppend = $('#opt-ai-system-append').value; });
-  }, 400));
+  $('#opt-ai-system-append').addEventListener('input', () => { saveSystemAppend(); });
 
-  $('#opt-ai-system-prompt').addEventListener('input', debounce(() => {
-    const value = $('#opt-ai-system-prompt').value;
-    const normalized = value.trim();
-    // 与内置文本完全一致时不落库，未来扩展升级默认提示词才能自动生效
-    const useDefault = !normalized || normalized === DEFAULT_SYSTEM_PROMPT.trim();
-    updateSettings((draft) => {
-      draft.ai.systemPrompt = useDefault ? '' : value;
-    }).then((saved) => {
-      if (saved) updateSystemPromptState();
-    });
-  }, 400));
+  $('#opt-ai-system-prompt').addEventListener('input', () => { saveSystemPrompt(); });
 
   // 清空后失焦自动回填默认文本，避免用户以为提示词被删没了
   $('#opt-ai-system-prompt').addEventListener('blur', () => {
@@ -1896,14 +1908,24 @@ function bindAi() {
       danger: true
     });
     if (!ok) return;
-    await setAiHistory([]);
-    toast('AI 对话历史已清空', 'success');
+    await clearStored(() => setAiHistory([]), 'AI 对话历史已清空');
   });
 
-  window.addEventListener('pagehide', flushAiDrafts);
+  window.addEventListener('pagehide', () => { void flushAiDrafts(); });
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') flushAiDrafts();
+    if (document.visibilityState === 'hidden') void flushAiDrafts();
   });
+}
+
+/** 清空类操作统一入口：写入失败时必须给出可见提示，不能出现“界面说清空了、实际没删” */
+async function clearStored(action, okText) {
+  try {
+    await action();
+    toast(okText, 'success');
+  } catch (error) {
+    console.error('[RuleBox] 清空失败', error);
+    toast('清空失败，请刷新页面后重试', 'danger');
+  }
 }
 
 function bindData() {
@@ -1938,8 +1960,7 @@ function bindData() {
       danger: true
     });
     if (!ok) return;
-    await setRecents([]);
-    toast('最近使用已清空', 'success');
+    await clearStored(() => setRecents([]), '最近使用已清空');
   });
 
   $('#btn-clear-variables').addEventListener('click', async () => {
@@ -1950,8 +1971,7 @@ function bindData() {
       danger: true
     });
     if (!ok) return;
-    await setVariables({});
-    toast('变量记忆已清空', 'success');
+    await clearStored(() => setVariables({}), '变量记忆已清空');
   });
 
   $('#btn-clear-favorites').addEventListener('click', async () => {
@@ -1962,8 +1982,7 @@ function bindData() {
       danger: true
     });
     if (!ok) return;
-    await setFavorites([]);
-    toast('收藏已清空', 'success');
+    await clearStored(() => setFavorites([]), '收藏已清空');
   });
 }
 

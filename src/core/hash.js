@@ -123,6 +123,8 @@ const HEX_LENGTH_HINTS = {
 };
 
 const HEX_LENGTH_NAMES = {
+  8: 'CRC32 / 截断哈希',
+  16: 'MySQL 4.1 之前哈希',
   32: 'MD5',
   40: 'SHA-1',
   56: 'SHA-224',

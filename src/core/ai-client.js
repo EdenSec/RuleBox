@@ -94,8 +94,10 @@ function oneLine(value, maxLength) {
 export function buildSystemPrompt(settings, platform, examples = []) {
   const custom = String(settings?.ai?.systemPrompt || '').trim();
   const base = custom || DEFAULT_SYSTEM_PROMPT;
-  // 用户改写基础词时补回底线要求；内置默认文本里已包含，避免重复
-  const lines = custom
+  // 用户改写基础词时补回底线要求；若自定义内容里已经带着底线要求（例如在内置文本上改了标点），
+  // 不能再追加一遍，否则系统提示词里会出现两份互相矛盾的底线要求
+  const hasForcedRules = custom.includes(FORCED_RULES_TITLE);
+  const lines = custom && !hasForcedRules
     ? [...base.split('\n'), '', FORCED_RULES_TITLE, ...FORCED_RULES]
     : base.split('\n');
 

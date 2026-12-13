@@ -96,7 +96,7 @@ export function htmlToPlainText(html) {
   if (!html) return '';
   const doc = new DOMParser().parseFromString(String(html), 'text/html');
 
-  const walk = (node) => {
+  const walk = (node, list = null) => {
     let out = '';
     for (const child of Array.from(node.childNodes)) {
       if (child.nodeType === Node.TEXT_NODE) {
@@ -115,8 +115,21 @@ export function htmlToPlainText(html) {
         out += `\n${alt ? `[图片：${alt}]` : '[图片]'}\n`;
         continue;
       }
-      if (tag === 'LI') out += '• ';
-      out += walk(child);
+      // 每层列表单独计数：嵌套列表的序号不能接着外层的编号往下排
+      if (tag === 'UL' || tag === 'OL') {
+        out += walk(child, { ordered: tag === 'OL', index: 0 });
+        out += '\n';
+        continue;
+      }
+      if (tag === 'LI') {
+        if (list?.ordered) {
+          list.index += 1;
+          out += `${list.index}. `;
+        } else {
+          out += '• ';
+        }
+      }
+      out += walk(child, list);
       // 相邻单元格必须分隔，否则 a、b 两格会粘成 "ab"，搜索和 TXT 导出都对不上
       if (tag === 'TD' || tag === 'TH') out += ' ';
       if (BLOCK_TAGS.has(tag)) out += '\n';
@@ -291,6 +304,8 @@ function zipStore(entries) {
 
 function escapeXml(value) {
   return String(value)
+    // XML 1.0 只允许 #x9 / #xA / #xD 三个控制字符，其余会让 document.xml 变成非法 XML
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
@@ -717,7 +732,12 @@ export async function exportNoteAsPdf(note) {
     chrome?.tabs?.create && chrome?.storage?.session && chrome?.runtime?.getURL;
   if (!canOpenTab) return printInHiddenFrame(snapshot);
 
-  await chrome.storage.session.set({ [PRINT_PAYLOAD_KEY]: snapshot });
+  try {
+    await chrome.storage.session.set({ [PRINT_PAYLOAD_KEY]: snapshot });
+  } catch {
+    // storage.session 有配额上限，超限时给出可操作的提示，而不是统一的“导出失败”
+    throw new Error('笔记内容过大，无法准备打印页；请先导出 Word 或 TXT');
+  }
   await chrome.tabs.create({ url: chrome.runtime.getURL('src/popup/print.html') });
   return { status: 'print' };
 }
@@ -791,6 +811,10 @@ export function parseNotebookBackup(text) {
   const raw = String(text || '').replace(/^\uFEFF/, '');
   if (!raw.trim()) throw new Error('备份文件是空的');
   if (raw.length > MAX_BACKUP_BYTES) throw new Error('备份文件超过 60MB，暂不支持导入');
+  // 与导出侧保持同一口径：上限按 UTF-8 字节数算，中文正文不能按 UTF-16 字符数放宽
+  if (new TextEncoder().encode(raw).length > MAX_BACKUP_BYTES) {
+    throw new Error('备份文件超过 60MB，暂不支持导入');
+  }
 
   let payload;
   try {

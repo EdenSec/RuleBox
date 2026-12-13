@@ -4,9 +4,13 @@
  * 真正的 fetch 在 Service Worker 中完成，便于统一校验权限与超时。
  */
 
+import { htmlEntityDecode } from './codec.js';
+
 function normalizeResultRow(row, { found, plaintext, algorithm } = {}) {
+  // 部分平台把“未找到”写成纯 hash 字符串数组，不能直接取 row.hash
+  const hash = typeof row === 'string' ? row : String(row?.hash || '');
   return {
-    hash: String(row.hash || ''),
+    hash,
     found: Boolean(found),
     plaintext: found ? String(plaintext || '') : '',
     algorithm: String(algorithm || ''),
@@ -18,18 +22,9 @@ const MD5DECRYPT_ORIGIN = 'https://api.md5decrypt.net';
 const HASHES_ORIGIN = 'https://hashes.com';
 const GROMWEB_ORIGIN = 'https://md5.gromweb.com';
 
-/** 解码 HTML 实体，避免把 &amp; 之类的字符当成明文 */
+/** 解码 HTML 实体，避免把 &amp; 之类的字符当成明文（与编解码工具共用同一份实现） */
 function decodeHtmlEntities(text) {
-  const named = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
-  return String(text || '').replace(/&(#x?[0-9a-f]+|[a-z]+);/gi, (match, entity) => {
-    if (entity[0] === '#') {
-      const code = entity[1] === 'x' || entity[1] === 'X'
-        ? parseInt(entity.slice(2), 16)
-        : parseInt(entity.slice(1), 10);
-      return Number.isFinite(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : match;
-    }
-    return named[entity.toLowerCase()] ?? match;
-  });
+  return htmlEntityDecode(String(text || ''));
 }
 
 export const LOOKUP_PROVIDERS = [
@@ -59,22 +54,25 @@ export const LOOKUP_PROVIDERS = [
     parseResponse(text, hash) {
       const html = String(text || '');
       // 未命中页面同样可能带有示例链接，先用固定提示语判定
-      if (!/could not be reversed/i.test(html)) {
-        const phraseAt = html.search(/was successfully reversed into the string/i);
-        if (phraseAt >= 0) {
-          // 提示语与明文链接之间可能夹着 &nbsp;、换行或其他行内标签，
-          // 因此不要求紧邻，而是在其后一小段窗口内取第一个链接文本。
-          const windowHtml = html.slice(phraseAt, phraseAt + 800);
-          const link = windowHtml.match(/<a\b[^>]*>([\s\S]*?)<\/a>/i);
-          if (link) {
-            const plaintext = decodeHtmlEntities(link[1].replace(/<[^>]*>/g, '')).trim();
-            if (plaintext) {
-              return [normalizeResultRow({ hash }, { found: true, plaintext, algorithm: 'MD5' })];
-            }
+      if (/could not be reversed/i.test(html)) {
+        return [normalizeResultRow({ hash }, { found: false })];
+      }
+      const phraseAt = html.search(/was successfully reversed into the string/i);
+      if (phraseAt >= 0) {
+        // 提示语与明文链接之间可能夹着 &nbsp;、换行或其他行内标签，
+        // 因此不要求紧邻，而是在其后一小段窗口内取第一个链接文本。
+        const windowHtml = html.slice(phraseAt, phraseAt + 800);
+        const link = windowHtml.match(/<a\b[^>]*>([\s\S]*?)<\/a>/i);
+        if (link) {
+          const plaintext = decodeHtmlEntities(link[1].replace(/<[^>]*>/g, '')).trim();
+          if (plaintext) {
+            return [normalizeResultRow({ hash }, { found: true, plaintext, algorithm: 'MD5' })];
           }
         }
       }
-      return [normalizeResultRow({ hash }, { found: false })];
+      // 既没有命中提示也没有未命中提示，通常是风控页或站点改版；
+      // 当成“未找到”会让用户误判为库里没有这条记录
+      throw new Error('平台返回内容无法识别，可能被风控拦截或页面结构已变化');
     }
   },
   {
@@ -101,15 +99,17 @@ export const LOOKUP_PROVIDERS = [
     },
     parseResponse(data) {
       if (!data || data.success === false) throw new Error('md5decrypt.net 返回失败');
-      const rows = Array.isArray(data.results) ? data.results : [];
+      // 结构不符时明确报错，否则会静默退化成“全部未找到”，用户无法判断是平台改版还是真的没收录
+      if (!Array.isArray(data.results)) throw new Error('md5decrypt.net 返回结构异常（缺少 results 数组）');
+      const rows = data.results;
       return rows.map((row) => {
         const item = normalizeResultRow(row, {
-          found: row.found === true,
-          plaintext: row.plaintext,
-          algorithm: row.type
+          found: row?.found === true,
+          plaintext: row?.plaintext,
+          algorithm: row?.type
         });
         // 平台单条失败会带 ok / success = false，要跟“库中未收录”区分开，否则会误报为未找到
-        if (!item.found && (row.ok === false || row.success === false)) {
+        if (!item.found && (row?.ok === false || row?.success === false)) {
           item.error = typeof row.error === 'string' && row.error
             ? `查询失败：${row.error}`
             : '查询失败（可能是额度不足或 Key 无效）';
@@ -148,17 +148,20 @@ export const LOOKUP_PROVIDERS = [
       for (const row of founds) {
         const item = normalizeResultRow(row, {
           found: true,
-          plaintext: row.plaintext,
-          algorithm: row.algorithm
+          plaintext: row?.plaintext,
+          algorithm: row?.algorithm
         });
+        if (!item.hash) continue;
         map.set(item.hash.toLowerCase(), item);
       }
 
+      // unfounds 实际返回的是纯 hash 字符串数组，不能按对象取字段
       const unfounds = Array.isArray(data.unfounds) ? data.unfounds : [];
       for (const row of unfounds) {
-        const hash = String(row.hash || '');
-        if (!map.has(hash.toLowerCase())) {
-          map.set(hash.toLowerCase(), normalizeResultRow(row, { found: false }));
+        const item = normalizeResultRow(row, { found: false });
+        if (!item.hash) continue;
+        if (!map.has(item.hash.toLowerCase())) {
+          map.set(item.hash.toLowerCase(), item);
         }
       }
 

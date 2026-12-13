@@ -51,7 +51,8 @@ export const DEFAULT_SETTINGS = {
   features: {
     sidePanel: true,
     contextMenu: true,
-    ai: true,
+    // 与 ai.enabled 是同一个逻辑开关（通用页 / AI 页两处入口），读取配置时统一以 ai.enabled 为准
+    ai: false,
     // 后台定时读取发布仓库的 manifest.json 并提示新版本
     updateCheck: true
   },
@@ -197,6 +198,11 @@ export function mergeSettings(input) {
   // 更新提醒开关：只有明确写入 false 才关闭，旧配置缺字段时保持默认开启
   merged.features.updateCheck = merged.features.updateCheck !== false;
 
+  // ai.enabled 与 features.ai 分别对应“AI 助手”分区与“通用”分区的同一个开关；
+  // 历史配置可能只改过其中一个，这里统一归一化，避免两处显示相反、面板提示与实际请求行为不一致
+  merged.ai.enabled = merged.ai.enabled === true;
+  merged.features.ai = merged.ai.enabled;
+
   // 标签页设置逐项校验，避免手改配置后写出不存在的 tab 或打开方式
   const TAB_IDS = ['snippets', 'payloads', 'cyber', 'ai', 'translate', 'tools'];
   merged.ui.defaultTab = TAB_IDS.includes(merged.ui.defaultTab) ? merged.ui.defaultTab : 'snippets';
@@ -254,7 +260,7 @@ export function mergeSettings(input) {
         model: legacyModel || profile.model || '',
         apiKey: profile.apiKey || '',
         temperature: Number.isFinite(profile.temperature) ? profile.temperature : 0.2,
-        maxTokens: Number.isFinite(profile.maxTokens) ? profile.maxTokens : 2048,
+        maxTokens: Number.isFinite(profile.maxTokens) ? profile.maxTokens : 4096,
         timeoutMs: Number.isFinite(profile.timeoutMs) ? profile.timeoutMs : 60000,
         thinking: typeof profile.thinking === 'string' ? profile.thinking : '',
         extraBody: sanitizeExtraBody(profile.extraBody)

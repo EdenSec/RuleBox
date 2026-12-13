@@ -99,6 +99,16 @@ function setHint(node, text, state = '') {
   node.dataset.state = state;
 }
 
+// 编解码 / 哈希 / 加解密都是主线程同步处理，超大输入会让面板明显卡顿，统一设上限
+const MAX_TEXT_INPUT = 1000000;
+
+/** 输入超出上限时提示并返回 true，调用方直接 return */
+function rejectOversized(text, hint) {
+  if (String(text || '').length <= MAX_TEXT_INPUT) return false;
+  setHint(hint, `内容超过 ${MAX_TEXT_INPUT / 10000} 万字符，请分段处理`, 'warn');
+  return true;
+}
+
 async function copyToClipboard(text, hintNode, okText) {
   // copyText 用返回值表示成功与否，不会抛异常；必须判断返回值，否则失败也会提示“已复制”
   const ok = await copyText(text);
@@ -370,6 +380,7 @@ export function createToolsPanel({
       setHint(codecHint, '请先输入内容', 'warn');
       return;
     }
+    if (rejectOversized(input, codecHint)) return;
 
     let autoNote = '';
     let detected = null;
@@ -406,9 +417,14 @@ export function createToolsPanel({
         output = convertTimestamp(input);
         setHint(codecHint, `${prefix}时间转换完成`, 'ok');
       } else if (method.special === 'radix') {
-        const from = Number(codecExtras.querySelector('[data-role="codec-radix-from"]')?.value || 10);
-        const to = Number(codecExtras.querySelector('[data-role="codec-radix-to"]')?.value || 10);
-        output = convertRadix(input, from, to);
+        // 源进制被清空时不能默默按 10 解释，否则 "11" 会算成 11 而不是 17
+        const fromText = String(codecExtras.querySelector('[data-role="codec-radix-from"]')?.value || '').trim();
+        const toText = String(codecExtras.querySelector('[data-role="codec-radix-to"]')?.value || '').trim();
+        if (!fromText || !toText) {
+          setHint(codecHint, '请填写源进制与目标进制（2-36）', 'warn');
+          return;
+        }
+        output = convertRadix(input, Number(fromText), Number(toText));
         setHint(codecHint, `${prefix}进制转换完成`, 'ok');
       } else {
         output = direction === 'decode' ? method.decode(input) : method.encode(input);
@@ -569,6 +585,7 @@ export function createToolsPanel({
   async function runHash() {
     const algo = HASH_ALGOS.find((item) => item.id === hashAlgo.value) || HASH_ALGOS[0];
     const isHmac = algo.kind === 'hmac';
+    if (rejectOversized(hashInput.value, hashHint)) return;
     const lines = hashBatch.checked ? splitBatch(hashInput.value) : [hashInput.value];
 
     if (!hashBatch.checked && !hashInput.value.trim()) {
@@ -624,7 +641,8 @@ export function createToolsPanel({
   /* ------------------------------- 对称加解密 ------------------------------ */
 
   const cryptoAlgo = makeSelect(CIPHER_ALGOS.map((item) => ({ value: item.id, label: item.name })), 'aes-cbc');
-  const cryptoDirectionBtn = button('加密');
+  // 按钮文字写“点击后会发生什么”，避免把模式切换按钮误当成执行按钮
+  const cryptoDirectionBtn = button('切换到解密');
   const cryptoInputFormat = makeSelect([
     { value: 'utf8', label: 'UTF-8' },
     { value: 'hex', label: 'Hex' },
@@ -691,10 +709,12 @@ export function createToolsPanel({
   const cryptoCaesarField = field('位移量（1-25）', cryptoCaesar);
   const cryptoOpenSslField = el('label', { className: 'rb-tool-check' }, [cryptoOpenSsl, '输出 OpenSSL Salted 格式']);
   const cryptoExtras = el('div', { className: 'rb-tool-row' });
-  const cryptoRunBtn = button('执行', 'rb-btn rb-btn--sm rb-btn--primary');
+  const cryptoRunBtn = button('加密', 'rb-btn rb-btn--sm rb-btn--primary');
   const cryptoGenIvBtn = button('生成 IV');
 
   let cryptoDirection = 'encrypt';
+  // 用户手动改过输入/输出格式后，切换方向时不再自动调整，避免覆盖用户的选择
+  let cryptoFormatTouched = false;
 
   const cryptoSection = el('section', {
     className: 'rb-tool-section',
@@ -741,8 +761,15 @@ export function createToolsPanel({
 
   cryptoAlgo.addEventListener('change', syncCryptoForm);
   cryptoKeySource.addEventListener('change', syncCryptoForm);
+  cryptoInputFormat.addEventListener('change', () => { cryptoFormatTouched = true; });
+  cryptoOutputFormat.addEventListener('change', () => { cryptoFormatTouched = true; });
   cryptoDirectionBtn.addEventListener('click', () => {
     cryptoDirection = cryptoDirection === 'encrypt' ? 'decrypt' : 'encrypt';
+    // 解密的主流程是“粘贴 Base64 密文 → 得到 UTF-8 明文”，首次切换时把默认格式调成对应值
+    if (!cryptoFormatTouched) {
+      cryptoInputFormat.value = cryptoDirection === 'decrypt' ? 'base64' : 'utf8';
+      cryptoOutputFormat.value = cryptoDirection === 'decrypt' ? 'utf8' : 'base64';
+    }
     syncCryptoForm();
   });
   cryptoGenIvBtn.addEventListener('click', () => {
@@ -775,7 +802,8 @@ export function createToolsPanel({
 
   function syncCryptoForm() {
     const cipher = CIPHER_ALGOS.find((item) => item.id === cryptoAlgo.value) || CIPHER_ALGOS[0];
-    cryptoDirectionBtn.textContent = cryptoDirection === 'decrypt' ? '解密' : '加密';
+    cryptoDirectionBtn.textContent = cryptoDirection === 'decrypt' ? '切换到加密' : '切换到解密';
+    cryptoRunBtn.textContent = cryptoDirection === 'decrypt' ? '解密' : '加密';
 
     const isText = cipher.type === 'text';
     const isAes = cipher.type === 'aes';
@@ -817,12 +845,14 @@ export function createToolsPanel({
       setHint(cryptoHint, '请先输入内容', 'warn');
       return;
     }
+    if (rejectOversized(cryptoInput.value, cryptoHint)) return;
 
     // 解密时优先识别 CryptoJS / OpenSSL Salted 密文（Base64 解码后以 Salted__ 开头）
     if (cryptoDirection === 'decrypt') {
       const saltedBytes = detectOpenSslSalted(cryptoInput.value, cryptoInputFormat.value);
       if (saltedBytes) {
-        if (!cryptoPassword.value) {
+        // 口令框在“原始 Key”模式下是隐藏的，可能还留着上次输入的值，必须先确认来源
+        if (cryptoKeySource.value !== 'password' || !cryptoPassword.value) {
           setHint(cryptoHint, '检测到 OpenSSL Salted 密文，请把 Key 来源切到“口令派生”并输入口令', 'warn');
           return;
         }
@@ -1015,8 +1045,15 @@ export function createToolsPanel({
         encryptedData: wechatCipher.value
       });
       if (runToken !== wechatRunToken) return;
-      wechatPlain.value = prettifyWechatPlaintext(plain);
-      setHint(wechatHint, '解密完成', 'ok');
+      const pretty = prettifyWechatPlaintext(plain);
+      wechatPlain.value = pretty;
+      // 密钥/iv 不匹配或数据被截断时 WebCrypto 仍可能解出字节，只是不是 UTF-8；
+      // 不能提示“解密完成”，否则用户会把乱码当成真实明文
+      if (pretty.includes('\uFFFD')) {
+        setHint(wechatHint, '已解出内容，但明文不是 UTF-8（含替换字符），请核对 SessionKey / iv 或确认数据是否被截断', 'warn');
+      } else {
+        setHint(wechatHint, '解密完成', 'ok');
+      }
     } catch (error) {
       if (runToken !== wechatRunToken) return;
       wechatPlain.value = '';

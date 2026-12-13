@@ -2127,6 +2127,11 @@ body.is-fluid {
   margin: 0;
 }
 
+/* 作者样式里的 display:inline-flex 会覆盖 [hidden]，需显式隐藏（与 .rb-field 等一致） */
+.rb-tool-check[hidden] {
+  display: none;
+}
+
 .rb-split {
   display: flex;
   flex-direction: column;
