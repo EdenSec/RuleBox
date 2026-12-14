@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 图片标注层
  *
  * 两处查看器（笔记内的图片查看器、GitHub 页内预览）共用这一份：
@@ -19,7 +19,9 @@
   if (!core) return;
   if (root.RuleBoxImageAnnotate) return;
 
-  const FONT_STACK = '-apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", Arial, sans-serif';
+  /** 标注文字统一用这套黑体：优先系统里好看的开源 / 免费商用中文字体，再逐级回退 */
+  const FONT_STACK = '"HarmonyOS Sans SC", "MiSans", "PingFang SC", "Noto Sans SC", "Source Han Sans SC", "Microsoft YaHei", "Segoe UI", Arial, sans-serif';
+  const FONT_WEIGHT = 600;
   /** 画布像素上限：整张图超过这个长边时缩小画布，标注坐标仍按原图算 */
   const CANVAS_MAX_SIDE = 4096;
   const COLORS = [
@@ -249,6 +251,13 @@
       const colorBtn = target.closest('[data-color]');
       if (colorBtn) {
         color = colorBtn.getAttribute('data-color') || color;
+        // 正在输入的文字立刻换色，选中已提交的文字也一起改
+        if (input) input.style.color = color;
+        if (selectedText != null && ops[selectedText]) {
+          ops[selectedText].color = color;
+          render();
+          changed();
+        }
         syncBar();
         return;
       }
@@ -467,7 +476,7 @@
       // 落点做原点再按拉伸倍数缩放，横向拉宽、纵向拉高都只是改倍数
       g.translate(Number(op.x) || 0, Number(op.y) || 0);
       g.scale(scaleX, scaleY);
-      g.font = `${size}px ${FONT_STACK}`;
+      g.font = `${FONT_WEIGHT} ${size}px ${FONT_STACK}`;
       g.textBaseline = 'top';
       g.lineJoin = 'round';
       // 描一圈深色底，压在白图、深色截图上都看得清
@@ -503,7 +512,7 @@
       const lines = String(op?.text || '').split('\n');
       let widest = 0;
       if (measureCtx) {
-        measureCtx.font = `${size}px ${FONT_STACK}`;
+        measureCtx.font = `${FONT_WEIGHT} ${size}px ${FONT_STACK}`;
         lines.forEach((line) => {
           widest = Math.max(widest, measureCtx.measureText(line).width);
         });
@@ -692,9 +701,11 @@
         }
         const hit = pickTextAt(point);
         if (hit >= 0) {
-          // 点到已有文字：按住拖动移位，拖手柄拉伸
+          // 点到已有文字：按住拖动移位，拖手柄拉伸；顺手把调色板切成它的颜色
           selectedText = hit;
           const op = ops[hit];
+          color = op.color || color;
+          syncBar();
           textDrag = {
             mode: 'move',
             index: hit,
@@ -860,6 +871,11 @@
       inputSize = size;
       inputScaleX = target ? clampScaleFactor(target.scaleX) : 1;
       inputScaleY = target ? clampScaleFactor(target.scaleY) : 1;
+      // 改已有文字时调色板跟着切到它的颜色，改完能直接看到当前色
+      if (target && target.color) {
+        color = target.color;
+        syncBar();
+      }
       input = h('textarea', {
         class: 'rb-gip-anno-input',
         'data-role': 'anno-input',
@@ -891,8 +907,10 @@
       requestAnimationFrame(() => {
         if (!input) return;
         input.focus({ preventScroll: true });
-        // 改写时全选原有内容，直接打字就替换
-        if (target) input.select();
+        // 改已有文字时把光标放在末尾：想补字直接打，全选会逼人重写
+        const at = input.value.length;
+        if (target) input.setSelectionRange(at, at);
+        syncInputBox();
       });
     }
 
@@ -922,7 +940,7 @@
       const lines = String(text || '').split('\n');
       let widest = 0;
       if (measureCtx) {
-        measureCtx.font = `${size}px ${FONT_STACK}`;
+        measureCtx.font = `${FONT_WEIGHT} ${size}px ${FONT_STACK}`;
         lines.forEach((line) => {
           widest = Math.max(widest, measureCtx.measureText(line || ' ').width);
         });
@@ -1319,6 +1337,12 @@
       if (mod && key === 'y') {
         event.preventDefault();
         redo();
+        return true;
+      }
+      if (mod && key === 's') {
+        // Ctrl+S 直接存 PNG，别让浏览器弹出“网页另存为”
+        event.preventDefault();
+        void saveImage();
         return true;
       }
       if (event.key === 'Escape') {
