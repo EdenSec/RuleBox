@@ -271,6 +271,9 @@ html.rb-gip-on .markdown-body img.rb-gip-zoomable {
   color: var(--rb-gip-text);
   font-size: 12px;
   cursor: pointer;
+  /* 按钮文字永不换行、不被压扁：空间不够时由容器换行 */
+  white-space: nowrap;
+  flex: none;
   transition: background 0.15s ease;
 }
 
@@ -462,6 +465,10 @@ html.rb-gip-on .markdown-body img.rb-gip-zoomable {
 
 /* ------------------------------ 文字层 ------------------------------ */
 
+#rb-gip-root:focus {
+  outline: none;
+}
+
 #rb-gip-root .rb-gip-textlayer {
   position: absolute;
   top: 50%;
@@ -548,6 +555,8 @@ html.rb-gip-on .markdown-body img.rb-gip-zoomable {
   align-items: center;
   gap: 6px;
   flex: none;
+  flex-wrap: wrap;
+  justify-content: flex-end;
 }
 
 #rb-gip-root .rb-gip-ocr-actions .rb-gip-action:disabled {
@@ -607,9 +616,19 @@ html.rb-gip-on .markdown-body img.rb-gip-zoomable {
   justify-content: flex-end;
 }
 
+/* 文字层开着时底部多了一条操作条，提示条整体上移，避免压在按钮上 */
+#rb-gip-root.is-textmode .rb-gip-toast {
+  bottom: 186px;
+}
+
 @media (max-width: 640px) {
+  /* 绝对定位 + left:50% 会让可用宽度只剩半屏，窄屏改成左右贴边，按钮才能排成一行 */
   #rb-gip-root .rb-gip-ocrbar {
+    left: 8px;
+    right: 8px;
     bottom: 150px;
+    max-width: none;
+    transform: none;
     flex-wrap: wrap;
     gap: 6px;
     padding: 8px;
@@ -621,15 +640,25 @@ html.rb-gip-on .markdown-body img.rb-gip-zoomable {
 
   #rb-gip-root .rb-gip-ocr-actions {
     width: 100%;
-    justify-content: space-between;
+    gap: 4px;
+  }
+
+  #rb-gip-root .rb-gip-ocr-actions .rb-gip-action {
+    padding: 0 8px;
+    font-size: 11px;
+  }
+
+  /* 文字层开着时操作条在底部两行，提示条要往上让位，别互相压住 */
+  #rb-gip-root.is-textmode .rb-gip-toast {
+    bottom: 262px;
   }
 
   #rb-gip-root .rb-gip-trans {
     right: 8px;
     left: 8px;
-    bottom: 196px;
+    bottom: 246px;
     width: auto;
-    max-height: 36vh;
+    max-height: 34vh;
   }
 }
 
@@ -638,9 +667,13 @@ html.rb-gip-on .markdown-body img.rb-gip-zoomable {
     bottom: 92px;
   }
 
+  #rb-gip-root.is-textmode .rb-gip-toast {
+    bottom: 196px;
+  }
+
   #rb-gip-root .rb-gip-trans {
-    bottom: 132px;
-    max-height: 34vh;
+    bottom: 148px;
+    max-height: 32vh;
   }
 }
 

@@ -238,7 +238,13 @@ function buildUi() {
 
   const root = el('div', {
     className: 'rb-gip-root',
-    attrs: { id: 'rb-gip-root', role: 'dialog', 'aria-modal': 'true', 'aria-label': '图片查看器' }
+    attrs: {
+      id: 'rb-gip-root',
+      role: 'dialog',
+      'aria-modal': 'true',
+      'aria-label': '图片查看器',
+      tabindex: '-1'
+    }
   }, [backdrop, stage, topbar, prev, next, footer, ocrbar, trans, toastNode]);
 
   refs = {
@@ -1080,9 +1086,9 @@ export function openImageViewer(options) {
   document.body.append(root);
   renderItem();
   bind();
-  // 首帧后再加 is-open，遮罩才有淡入
+  // 首帧后再加 is-open，遮罩才有淡入；焦点放在容器上，避免关闭按钮一进来就带蓝框
   requestAnimationFrame(() => refs?.root.classList.add('is-open'));
-  refs.close.focus({ preventScroll: true });
+  root.focus({ preventScroll: true });
 
   return { close: closeViewer };
 }
