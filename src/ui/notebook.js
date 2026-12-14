@@ -827,7 +827,7 @@ export function createNotebook() {
       toolButton('H', '小标题（按 Esc 恢复正文）', 'formatBlock', '<h2>'),
       toolButton('•', '无序列表', 'insertUnorderedList'),
       toolButton('1.', '有序列表', 'insertOrderedList'),
-      toolButton('</>', '代码块（空行再按回车、Esc 或 Ctrl+Enter 退出；Tab 缩进两格）', 'formatBlock', '<pre>', 'rb-note-tool--wide'),
+      toolButton('</>', '代码块（空行再按回车、Esc/Ctrl+Enter 或点代码块下方空白退出；Tab 缩进两格）', 'formatBlock', '<pre>', 'rb-note-tool--wide'),
       imageButton
     ]);
     toolbar.hidden = true;
