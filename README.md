@@ -2,7 +2,7 @@
 
 <div align="center">
 
-![Version](https://img.shields.io/badge/version-2.8.17-blue) ![Chrome](https://img.shields.io/badge/Chrome-116%2B-green) ![Edge](https://img.shields.io/badge/Edge-116%2B-green) ![Manifest](https://img.shields.io/badge/Manifest-V3-3fb950) ![License](https://img.shields.io/badge/license-MIT-3fb950) ![Build](https://img.shields.io/badge/build-none-3fb950) ![Backend](https://img.shields.io/badge/backend-none-3fb950) ![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)
+![Version](https://img.shields.io/badge/version-2.8.18-blue) ![Chrome](https://img.shields.io/badge/Chrome-116%2B-green) ![Edge](https://img.shields.io/badge/Edge-116%2B-green) ![Manifest](https://img.shields.io/badge/Manifest-V3-3fb950) ![License](https://img.shields.io/badge/license-MIT-3fb950) ![Build](https://img.shields.io/badge/build-none-3fb950) ![Backend](https://img.shields.io/badge/backend-none-3fb950) ![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)
 
 **面向网络安全工程师的浏览器速取面板** — 测绘语法、安全测试 Payload、聚合查询、AI 助手、中英翻译、加解密工具箱、笔记本与 GitHub 图片预览，收进一个面板，一键复制。
 
@@ -29,9 +29,18 @@
 - 🌐 **翻译**：粘贴请求包 / 响应包 / 代码 / 文档里的英文，即时给出中文；Chrome 138+ 使用内置本地模型，离线、不上传原文，也可切换 AI 精翻；打开的是 PDF 时进入对照阅读页，左原页右译文逐页读完整篇论文；普通网页可以一键整页翻译，原文与译文逐段对照
 - 🧰 **加解密工具箱**：Base64 / URL / Hex / Base32 / Base58 / JWT / ROT13 等编码解码，MD5 / SHA / HMAC 哈希，AES / RC4 / XOR 加解密，支持哈希格式识别与可选的反查平台对接；另有公网 IP 查询（附内网 IP 查看指引）与当前站点 Cookie / Authorization 请求头提取
 - 📝 **笔记本**：面板顶部一键打开，随手记录知识点与研究笔记；默认阅读模式防误删，可切换编辑并撤销 / 重做，编辑内容自动草稿、弹窗关闭后也不丢；支持富文本、图片粘贴/上传/拖拽，点笔记里的图片直接打开查看器，缩放、旋转、同篇翻图，图上划选文字可复制或插入正文；内容存本机 IndexedDB，可搜索、阅读、删除，支持一键备份与恢复，并导出为 TXT / DOCX / PDF
-- 🖼️ **GitHub 图片预览**：在 GitHub 的 README、Issue、PR、Wiki 与 Gist 里点图片就地放大，不再跳到图片地址或 blob 页；支持滚轮 / 双指缩放、拖拽、旋转、同页多图切换与缩略图条、下载、复制地址和键盘快捷键，界面跟 GitHub 暗色阅读节奏一致；图片里有文字时可直接「识别文字」，在图上划选复制，或对选中的部分翻译
+- 🖼️ **GitHub 图片预览**：在 GitHub 的 README、Issue、PR、Wiki 与 Gist 里点图片就地放大，不再跳到图片地址或 blob 页；支持滚轮 / 双指缩放、拖拽、旋转、同页多图切换与缩略图条、下载、复制地址和键盘快捷键，界面跟 GitHub 暗色阅读节奏一致；图片里有文字时，打开就直接划选复制，或对选中的部分翻译（跟微信桌面版一致）
 
 目前内置 **963 条语法、540 条 Payload、20 条 AI 提示词**，全部可搜索、可筛选、可收藏。
+
+### v2.8.18 改版：图片打开就能划词
+
+- **不再先点「识别文字」再框选**：之前那套是微信手机版的交互。现在跟微信桌面版一致，点开图片后直接用鼠标划过文字，得到的就是浏览器原生选区，蓝色高亮、Ctrl / Cmd + C、双击选词、Shift 扩展都跟选网页文字一样
+- **识别自动在后台跑**：图片加载完就在本机识别一次，识别出的词以透明文字铺回原来的位置，拖选按词的边界走，不会选歪；同一张图只识别一次，来回翻图不重复跑引擎
+- **松手就出操作条**：选区旁边浮出「已选 N 字 / 复制 / 翻译」（笔记里还有「插入到笔记」），靠近屏幕边缘会自动翻到下方并夹回视口内；点空白处或按一次 Esc 只清选区，再按一次才关灯箱
+- **复制出来是规整文本**：西文单词之间补空格、中文之间不补、标点前后不补、跨行按行换行；原生 Ctrl / Cmd + C 与操作条的复制用的是同一套规则
+- **缩放、平移、旋转后照样划得准**：文字层与图片共用同一个变换，旋转后仍按图片本地坐标选中
+- **工具栏的文字按钮保留**：想纯看图时点一下关掉文字层，再点一次从缓存恢复，快捷键 T
 
 ### v2.8.17 修复
 

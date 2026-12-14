@@ -476,7 +476,8 @@ html.rb-gip-on .markdown-body img.rb-gip-zoomable {
   z-index: 2;
   transform: translate(-50%, -50%);
   transform-origin: center center;
-  cursor: text;
+  /* 只有词本身接事件；空白处的事件穿透下去，仍然可以拖拽图片 */
+  pointer-events: none;
   will-change: transform;
 }
 
@@ -491,22 +492,26 @@ html.rb-gip-on .markdown-body img.rb-gip-zoomable {
 #rb-gip-root .rb-gip-word {
   position: absolute;
   display: block;
-  border-radius: 2px;
-  background: transparent;
-  transition: background 0.12s ease;
-}
-
-#rb-gip-root .rb-gip-word.is-selected {
-  background: rgba(88, 166, 255, 0.34);
-  box-shadow: inset 0 0 0 1px rgba(88, 166, 255, 0.5);
-}
-
-#rb-gip-root.is-textmode .rb-gip-img {
-  cursor: default;
-}
-
-#rb-gip-root .rb-gip-stage.is-selecting {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  /* 透明文字盖在原文字上：鼠标划过去就是浏览器原生选区，跟选网页文字一样 */
+  color: transparent;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", Arial, sans-serif;
+  font-weight: 400;
+  white-space: pre;
   cursor: text;
+  /* 父层不接事件，词本身要接，才划得动 */
+  pointer-events: auto;
+  user-select: text;
+  -webkit-user-select: text;
+  transform-origin: 0 0;
+  background: transparent;
+}
+
+#rb-gip-root .rb-gip-word::selection {
+  background: rgba(88, 166, 255, 0.38);
+  color: transparent;
 }
 
 #rb-gip-root .rb-gip-textbtn.is-active {
@@ -520,48 +525,34 @@ html.rb-gip-on .markdown-body img.rb-gip-zoomable {
   cursor: progress;
 }
 
-#rb-gip-root .rb-gip-ocrbar {
-  position: absolute;
-  left: 50%;
-  bottom: 118px;
-  z-index: 5;
+/* 选中文字后浮在选区上方的操作条，位置由脚本按选区实时算 */
+#rb-gip-root .rb-gip-selbar {
+  position: fixed;
+  z-index: 7;
   display: flex;
   align-items: center;
-  gap: 10px;
-  max-width: min(720px, calc(100vw - 32px));
-  padding: 8px 10px 8px 14px;
+  gap: 6px;
+  max-width: calc(100vw - 16px);
+  padding: 6px 8px;
   border: 1px solid var(--rb-gip-line);
-  border-radius: 10px;
-  background: rgba(22, 26, 30, 0.95);
-  transform: translateX(-50%);
+  border-radius: 9px;
+  background: rgba(22, 26, 30, 0.96);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
 }
 
-#rb-gip-root .rb-gip-ocrbar[hidden] {
+#rb-gip-root .rb-gip-selbar[hidden] {
   display: none;
 }
 
-#rb-gip-root .rb-gip-ocr-status {
+#rb-gip-root .rb-gip-sel-status {
   min-width: 0;
+  flex: 0 1 auto;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
   font-size: 12px;
   line-height: 18px;
   color: var(--rb-gip-muted);
-}
-
-#rb-gip-root .rb-gip-ocr-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex: none;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-}
-
-#rb-gip-root .rb-gip-ocr-actions .rb-gip-action:disabled {
-  opacity: 0.4;
-  cursor: default;
 }
 
 #rb-gip-root .rb-gip-trans {
@@ -616,43 +607,7 @@ html.rb-gip-on .markdown-body img.rb-gip-zoomable {
   justify-content: flex-end;
 }
 
-/* 文字层开着时底部多了一条操作条，提示条整体上移，避免压在按钮上 */
-#rb-gip-root.is-textmode .rb-gip-toast {
-  bottom: 186px;
-}
-
 @media (max-width: 640px) {
-  /* 绝对定位 + left:50% 会让可用宽度只剩半屏，窄屏改成左右贴边，按钮才能排成一行 */
-  #rb-gip-root .rb-gip-ocrbar {
-    left: 8px;
-    right: 8px;
-    bottom: 150px;
-    max-width: none;
-    transform: none;
-    flex-wrap: wrap;
-    gap: 6px;
-    padding: 8px;
-  }
-
-  #rb-gip-root .rb-gip-ocr-status {
-    width: 100%;
-  }
-
-  #rb-gip-root .rb-gip-ocr-actions {
-    width: 100%;
-    gap: 4px;
-  }
-
-  #rb-gip-root .rb-gip-ocr-actions .rb-gip-action {
-    padding: 0 8px;
-    font-size: 11px;
-  }
-
-  /* 文字层开着时操作条在底部两行，提示条要往上让位，别互相压住 */
-  #rb-gip-root.is-textmode .rb-gip-toast {
-    bottom: 262px;
-  }
-
   #rb-gip-root .rb-gip-trans {
     right: 8px;
     left: 8px;
@@ -663,14 +618,6 @@ html.rb-gip-on .markdown-body img.rb-gip-zoomable {
 }
 
 @media (max-height: 520px) {
-  #rb-gip-root .rb-gip-ocrbar {
-    bottom: 92px;
-  }
-
-  #rb-gip-root.is-textmode .rb-gip-toast {
-    bottom: 196px;
-  }
-
   #rb-gip-root .rb-gip-trans {
     bottom: 148px;
     max-height: 32vh;
