@@ -36,12 +36,14 @@
 
   /** 抠下来的块留下的空位用什么颜色垫：白色最接近「拿走一块」的直觉 */
   const HOLE_COLOR = '#ffffff';
+  /** 片段快照四周多留的像素：边缘过渡用，也避免压在白底上露白 */
+  const SNAP_PAD = 2;
 
   /** P 图类工具单独排一组：先抠、再填、随时取色 */
   const PAINT_TOOLS = ['cut', 'fill', 'pick'];
 
   const TOOLS = [
-    { id: 'cut', label: '抠图：框住一块就抠下来，原位留白；按住抠下来的块可以拖到别处，可复制多份' },
+    { id: 'cut', label: '抠图：拖一个框把画面抠下来，原位留白；点一下抠过的块可选中，按住就能拖走、可复制多份' },
     { id: 'fill', label: '填充：框住一块填上当前颜色；点一下已有的底色可以换成当前颜色' },
     { id: 'pick', label: '吸管：点图上任意位置取色，之后文字和填充都用这个颜色' },
     { id: 'pen', label: '画笔：按住拖动即可涂鸦' },
@@ -470,30 +472,20 @@
     }
 
     /**
-     * 抠下来的片段：从原图同一块取像素，画到当前落点，可以横向纵向拉伸。
-     * 四周多取一像素：片段压在白底上时，边缘那半格抗锯齿会和白底混成一道浅线，
-     * 往外多画一像素，混的就是旁边的原图，看上去才是一整块。
+     * 抠下来的片段：自带一份取下来的画面快照，画到当前落点。
+     * 快照四周多留两像素：一是片段压在白底上时边缘那半格抗锯齿不会露白；
+     * 二是从已经抠出来的块上再抠时，取到的是眼下看到的画面，而不是底下的原图。
      */
-    function paintPatch(g, op, source) {
-      if (!source) return;
+    function paintPatch(g, op) {
+      const snap = op.snap;
       const w = Number(op.w);
       const h = Number(op.h);
-      if (!(w > 0) || !(h > 0)) return;
-      const pad = 1;
-      const padX = (Number(op.sw) / w) * pad;
-      const padY = (Number(op.sh) / h) * pad;
+      if (!snap || !snap.width || !(w > 0) || !(h > 0)) return;
+      const pad = Number(op.pad) || 0;
+      const padX = pad * (w / Math.max(1, Number(op.sw) || w));
+      const padY = pad * (h / Math.max(1, Number(op.sh) || h));
       g.save();
-      g.drawImage(
-        source,
-        op.sx - padX,
-        op.sy - padY,
-        op.sw + padX * 2,
-        op.sh + padY * 2,
-        op.x - pad,
-        op.y - pad,
-        w + pad * 2,
-        h + pad * 2
-      );
+      g.drawImage(snap, op.x - padX, op.y - padY, w + padX * 2, h + padY * 2);
       g.restore();
     }
 
@@ -604,12 +596,12 @@
       else if (op.tool === 'text') paintText(g, op);
       else if (op.tool === 'mosaic') paintMosaic(g, op, source);
       else if (op.tool === 'fill') paintFill(g, op);
-      else if (op.tool === 'patch') paintPatch(g, op, source);
+      else if (op.tool === 'patch') paintPatch(g, op);
     }
 
-    /** 有操作要读原图像素时才去合成底图：马赛克与抠图都需要 */
+    /** 有操作要读原图像素时才去合成底图：目前只有马赛克需要 */
     function needsSource() {
-      return ops.some((op) => op.tool === 'mosaic' || op.tool === 'patch') || draft?.tool === 'mosaic';
+      return ops.some((op) => op.tool === 'mosaic') || draft?.tool === 'mosaic';
     }
 
     /* ------------------------------ 文字的选择与调整 ------------------------------ */
@@ -756,6 +748,12 @@
       return op && op.tool === 'patch' ? op : null;
     }
 
+    function hitInside(op, point) {
+      return Boolean(op)
+        && point.x >= op.x && point.x <= op.x + op.w
+        && point.y >= op.y && point.y <= op.y + op.h;
+    }
+
     /** 从后往前找按到的片段：后放的压在上面 */
     function pickPatchAt(point) {
       for (let at = ops.length - 1; at >= 0; at -= 1) {
@@ -792,9 +790,44 @@
       g.restore();
     }
 
-    /** 抠图：原位垫一块白底，再盖一块从原图取来的画面，松手就能拖走 */
+    /**
+     * 把眼下看到的画面（原图 + 已有操作）合成一份。
+     * 吸管取色、抠图取样都用它：从已经抠出来的块上再抠时，取到的才是看到的内容。
+     */
+    function compositeBoard() {
+      const base = displaySource();
+      if (!base) return null;
+      if (!pickBoard) pickBoard = document.createElement('canvas');
+      if (pickBoard.width !== Math.max(1, width) || pickBoard.height !== Math.max(1, height)) {
+        pickBoard.width = Math.max(1, width);
+        pickBoard.height = Math.max(1, height);
+      }
+      const g = pickBoard.getContext('2d');
+      if (!g) return null;
+      g.setTransform(1, 0, 0, 1, 0, 0);
+      g.clearRect(0, 0, pickBoard.width, pickBoard.height);
+      g.drawImage(base, 0, 0, width, height);
+      for (const op of ops) paintOp(g, op, base);
+      return pickBoard;
+    }
+
+    /** 从合成画面里裁一块当片段，四周多留一点余量，边缘过渡才自然 */
+    function snapshotOf(source, box) {
+      const pad = SNAP_PAD;
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, box.w + pad * 2);
+      canvas.height = Math.max(1, box.h + pad * 2);
+      const g = canvas.getContext('2d');
+      if (!g) return null;
+      // 超出画布的部分会被自动裁掉，留下的透明边只在移动后露出几像素
+      g.drawImage(source, box.x - pad, box.y - pad, canvas.width, canvas.height, 0, 0, canvas.width, canvas.height);
+      return canvas;
+    }
+
+    /** 抠图：从当前画面取一块下来，原位垫白底；松手就能拖走 */
     function commitCut(rect) {
-      if (!displaySource()) {
+      const source = compositeBoard();
+      if (!source) {
         onToast('图片还没加载好，稍等一下再抠');
         return;
       }
@@ -805,14 +838,33 @@
         w: Math.max(1, Math.round(rect.w)),
         h: Math.max(1, Math.round(rect.h))
       };
-      ops.push({ tool: 'fill', color: HOLE_COLOR, ...box });
-      ops.push({ tool: 'patch', ...box, sx: box.x, sy: box.y, sw: box.w, sh: box.h });
+      const snap = snapshotOf(source, box);
+      if (!snap) return;
+      // 框在已经抠出来的块里面：这是从那块上「复印」一份，不挖白底，原块保持完整
+      const insidePatch = ops.some((op) =>
+        op.tool === 'patch'
+        && box.x >= op.x && box.y >= op.y
+        && box.x + box.w <= op.x + op.w && box.y + box.h <= op.y + op.h
+      );
+      if (!insidePatch) ops.push({ tool: 'fill', color: HOLE_COLOR, ...box });
+      ops.push({
+        tool: 'patch',
+        ...box,
+        sx: box.x,
+        sy: box.y,
+        sw: box.w,
+        sh: box.h,
+        snap,
+        pad: SNAP_PAD
+      });
       redoOps = [];
       selectedText = null;
       selectedPatch = ops.length - 1;
       render();
       changed();
-      onToast('抠下来了：按住可拖走，白色空位用填充点一下补色');
+      onToast(insidePatch
+        ? '复印了一块：按住可拖走，浮条里可再复制'
+        : '抠下来了：按住可拖走，白色空位用填充点一下补色');
     }
 
     /** 复制一块同样的画面，默认往右挨着放，拼数字时不用再对半天 */
@@ -867,25 +919,15 @@
       return `#${hex(r)}${hex(g)}${hex(b)}`;
     }
 
-    /** 吸管：把看到的画面（原图 + 已有操作）合成一份，读那一点的像素 */
+    /** 吸管：点哪取哪，读的是当前画面合成后的像素 */
     function pickColorAt(point) {
-      const source = displaySource();
-      if (!source) {
+      const board = compositeBoard();
+      if (!board) {
         onToast('图片还没加载好，稍等一下再取色');
         return;
       }
-      // 取色是连着点的操作，画布留一份反复用，不每次都新申请一大块内存
-      if (!pickBoard) pickBoard = document.createElement('canvas');
-      if (pickBoard.width !== Math.max(1, width) || pickBoard.height !== Math.max(1, height)) {
-        pickBoard.width = Math.max(1, width);
-        pickBoard.height = Math.max(1, height);
-      }
-      const g = pickBoard.getContext('2d');
+      const g = board.getContext('2d');
       if (!g) return;
-      g.setTransform(1, 0, 0, 1, 0, 0);
-      g.clearRect(0, 0, pickBoard.width, pickBoard.height);
-      g.drawImage(source, 0, 0, width, height);
-      for (const op of ops) paintOp(g, op, source);
       let data;
       try {
         data = g.getImageData(
@@ -1024,12 +1066,11 @@
         return;
       }
       if (tool === 'cut') {
-        // 已经抠下来的块：按住就拖走，不用再换工具
-        const hit = pickPatchAt(point);
-        if (hit >= 0) {
+        // 只拖「选中的」那一块：没选中的块不拦手，才能直接在它上面重新框选
+        // （比如把放回去的 100 里的后两个 0 框出来复印）
+        const op = activePatch();
+        if (op && hitInside(op, point)) {
           selectedText = null;
-          selectedPatch = bringToFront(hit);
-          const op = ops[selectedPatch];
           patchDrag = {
             index: selectedPatch,
             startX: op.x,
@@ -1066,7 +1107,7 @@
         if (active && tool === 'text' && selectedText != null) {
           const handle = pickHandle(point);
           canvas.style.cursor = handle ? cursorForHandle(handle) : '';
-        } else if (active && tool === 'cut' && pickPatchAt(point) >= 0) {
+        } else if (active && tool === 'cut' && hitInside(activePatch(), point)) {
           canvas.style.cursor = 'move';
         } else if (canvas) {
           canvas.style.cursor = '';
@@ -1177,6 +1218,14 @@
           } else if (op.tool === 'fill') {
             // 填充工具点一下就松手：把点到的底色换成当前颜色
             recolorFillAt({ x: op.x1, y: op.y1 });
+          } else if (op.tool === 'cut') {
+            // 抠图工具点一下（没拖出框）：选中这块，之后才能拖动、复制或删除
+            const hit = pickPatchAt({ x: op.x1, y: op.y1 });
+            if (hit >= 0) {
+              selectedText = null;
+              selectedPatch = bringToFront(hit);
+              onToast('选中了这块：按住可拖动，浮条里可复制或删除');
+            }
           }
         }
       }
@@ -1535,7 +1584,7 @@
       }
       if (!source) throw new Error('取不到原图');
       g.drawImage(source, 0, 0, width, height);
-      const needsPixels = ops.some((op) => op.tool === 'mosaic' || op.tool === 'patch');
+      const needsPixels = ops.some((op) => op.tool === 'mosaic');
       const sourceBoard = needsPixels ? makeCanvas(source) : null;
       drawAll(g, sourceBoard);
       return new Promise((resolve, reject) => {
