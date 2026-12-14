@@ -214,7 +214,7 @@ export function createNotebook() {
       markDirty();
       syncToolbarState();
       if (blockTag === 'PRE') {
-        toast('代码块已插入：点击下方空白行继续写正文，Esc 或 Ctrl+Enter 也能退出代码块', 'info', 3800);
+        toast('代码块已插入：在空行上再按一次回车，或按 Esc / Ctrl+Enter，就能回到正文', 'info', 3800);
       }
     });
     return button;
@@ -269,6 +269,26 @@ export function createNotebook() {
       block.before(previous);
     }
     return previous;
+  }
+
+  /** 代码块后面是否缺一行普通段落（键盘、粘贴、点击留白都靠这行落光标） */
+  function needsParagraphAfter(pre) {
+    const block = topLevelBlock(pre);
+    return Boolean(block) && !isPlainParagraph(block.nextElementSibling);
+  }
+
+  /**
+   * 正文末尾补一行普通段落。
+   * 笔记以代码块 / 列表 / 标题 / 图片收尾时，编辑器下方的留白点下去会把光标塞回最后一个块里，
+   * 用户会以为“出不去、只能继续当代码写”。补一行空段落，留白就永远有落点。
+   */
+  function ensureTrailingParagraph() {
+    const last = editor.lastElementChild;
+    if (!last || isPlainParagraph(last)) return last;
+    const paragraph = document.createElement('div');
+    paragraph.appendChild(document.createElement('br'));
+    last.after(paragraph);
+    return paragraph;
   }
 
   /** 代码块内只承载代码：列表、标题等块级标签属于外面的正文结构 */
@@ -332,7 +352,7 @@ export function createNotebook() {
    * 把一个块里的内容按“行”取出来：文本里的换行、<br>、列表项、嵌套块都算换行。
    * 转换格式时用行来重建结构，避免把多行代码揉成一行，也避免把列表项粘在一起。
    */
-  function blockTextLines(block) {
+  function blockTextLines(block, { trimTrailing = true } = {}) {
     let out = '';
     const walk = (node) => {
       for (const child of Array.from(node.childNodes)) {
@@ -359,8 +379,62 @@ export function createNotebook() {
 
     const lines = out.replace(/\r\n?/g, '\n').split('\n');
     // 结构标签会在末尾留下额外换行，去掉尾部空行，避免转换后多一行空白
-    while (lines.length > 1 && !lines[lines.length - 1].trim()) lines.pop();
+    if (trimTrailing) {
+      while (lines.length > 1 && !lines[lines.length - 1].trim()) lines.pop();
+    }
     return lines.length ? lines : [''];
+  }
+
+  /**
+   * 光标是否停在代码块最后一行、且这一行是空行。
+   * Chrome 在 <pre> 里按回车生成的是 <br>，所以不能只看 textContent；
+   * 空行要靠“按行展开”的结果判断，再保留最后一行空行时按回车才算“退出代码块”。
+   */
+  function isCaretOnBlankLastLine(pre) {
+    const lines = blockTextLines(pre, { trimTrailing: false });
+    if (lines.length < 2) return false;
+    if (lines[lines.length - 1].trim()) return false;
+    return lines.slice(0, -1).some((line) => line.trim());
+  }
+
+  /** 退出代码块时去掉末尾空行，避免每按一次回车就在代码块里留下一条空白代码行 */
+  function trimTrailingBlankLines(pre) {
+    let changed = false;
+    for (let guard = 0; guard < 200; guard += 1) {
+      const last = pre.lastChild;
+      if (!last) break;
+      if (last.nodeType === Node.TEXT_NODE) {
+        const value = last.nodeValue;
+        const trimmed = value.replace(/[ \t\u00a0]+$/, '');
+        if (trimmed.endsWith('\n')) {
+          const stripped = trimmed.slice(0, -1);
+          if (stripped) last.nodeValue = stripped;
+          else last.remove();
+          changed = true;
+          continue;
+        }
+        if (trimmed !== value) {
+          last.nodeValue = trimmed;
+          changed = true;
+        }
+        break;
+      }
+      if (last.nodeType !== Node.ELEMENT_NODE) break;
+      if (last.tagName === 'BR') {
+        last.remove();
+        changed = true;
+        continue;
+      }
+      if (last.tagName === 'IMG') break;
+      // 空的行块（Chrome 稍微不同的结构下会生成 div/p）一起清掉，有文字就停下
+      if (CODE_BLOCK_TAGS.has(last.tagName) && !last.textContent.trim() && !last.querySelector('img')) {
+        last.remove();
+        changed = true;
+        continue;
+      }
+      break;
+    }
+    return changed;
   }
 
   /**
@@ -416,11 +490,24 @@ export function createNotebook() {
     syncToolbarState();
   }
 
-  /** 打开笔记时给每个代码块补上可点击的普通段落，避免“看起来在外面、光标其实在 pre 里” */
+  /**
+   * 给每个代码块补上可点击的普通段落，并保证正文末尾也是普通段落。
+   * 打开笔记、粘贴、恢复草稿、点击正文留白后都要跑一次，
+   * 否则用户会遇到“看起来外面有位置、光标却还在代码块里”的情况。
+   * 返回是否补出过节点，便于调用方同步内存中的 HTML。
+   */
   function ensureCodeBlockNeighbors() {
+    let changed = false;
     for (const pre of Array.from(editor.querySelectorAll('pre'))) {
+      if (needsParagraphAfter(pre)) changed = true;
       ensureParagraphAfter(pre);
     }
+    const last = editor.lastElementChild;
+    if (last && !isPlainParagraph(last)) {
+      ensureTrailingParagraph();
+      changed = true;
+    }
+    return changed;
   }
 
   /** 把光标放到某个块的开始或结尾，并同步缓存选区，工具栏状态随之一致 */
@@ -472,13 +559,14 @@ export function createNotebook() {
   function exitCodeBlock(pre) {
     // 空代码块没有任何保留价值，退出时一并删掉，避免留下点不进去的空块
     const empty = !pre.textContent.trim() && !pre.querySelector('img');
+    const trimmed = empty ? false : trimTrailingBlankLines(pre);
     const nextBefore = topLevelBlock(pre)?.nextElementSibling || null;
     const paragraph = ensureParagraphAfter(pre);
     if (empty) pre.remove();
     if (paragraph) placeCaretIn(paragraph, true);
-    // 只有真正删掉空代码块或补出新段落才算内容变化；
+    // 只有真正删掉空代码块、补出新段落或清掉末尾空行才算内容变化；
     // 单纯把光标移出代码块不应该把笔记标记成未保存
-    if (empty || nextBefore !== paragraph) markDirty();
+    if (empty || trimmed || nextBefore !== paragraph) markDirty();
     syncToolbarState();
   }
 
@@ -499,30 +587,51 @@ export function createNotebook() {
   }
 
   /**
-   * 编辑器内的键盘处理：
-   * - Ctrl / Cmd + Enter 随时退出代码块；
-   * - 代码块最后一行按向下键、第一行按向上键，光标直接回到普通段落。
-   * 这三条路径解决“进了代码块就出不来、没法在代码块外面写正文”的问题。
+   * 编辑器内的键盘处理，目标是“随时能离开代码块去写正文”：
+   * - 最后一行空行再按一次回车：退出代码块（和常见的代码块编辑器一致）；
+   * - Ctrl / Cmd + Enter：随时退出；
+   * - 最后一行按向下 / 向右、第一行按向上 / 向左：光标回到普通段落；
+   * - Tab：代码块内缩进两个空格，方便贴缩进代码。
    */
   function handleEditorKeydown(event) {
     if (!editing || event.isComposing || event.altKey) return;
-    const pre = closestBlock(window.getSelection()?.anchorNode, new Set(['PRE']));
-    if (!pre) return;
-
-    if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
-      event.preventDefault();
-      exitCodeBlock(pre);
-      return;
-    }
-
-    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
     const selection = window.getSelection();
     if (!selection || !selection.rangeCount) return;
     const range = selection.getRangeAt(0);
+    const pre = closestBlock(range.startContainer, new Set(['PRE']));
+    if (!pre) return;
+
+    if (event.key === 'Tab' && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+      // 拦在本编辑器内：否则会冒泡到面板的 Tab 焦点循环，光标直接被甩到工具栏
+      event.preventDefault();
+      event.stopPropagation();
+      document.execCommand('insertText', false, '  ');
+      markDirty();
+      return;
+    }
+
+    if (event.key === 'Enter') {
+      if (event.ctrlKey || event.metaKey) {
+        event.preventDefault();
+        exitCodeBlock(pre);
+        return;
+      }
+      // 普通回车：最后一行是空行时退出代码块，否则保持换行（Shift+Enter 永远只换行）
+      if (!event.shiftKey && !event.repeat && range.collapsed &&
+        isCaretAtBlockEdge(range, pre, 'end') && isCaretOnBlankLastLine(pre)) {
+        event.preventDefault();
+        exitCodeBlock(pre);
+      }
+      return;
+    }
+
+    const forwardKey = event.key === 'ArrowDown' || event.key === 'ArrowRight';
+    const backwardKey = event.key === 'ArrowUp' || event.key === 'ArrowLeft';
+    if (!forwardKey && !backwardKey) return;
     if (!range.collapsed) return;
 
-    const atEnd = event.key === 'ArrowDown' && isCaretAtBlockEdge(range, pre, 'end');
-    const atStart = event.key === 'ArrowUp' && isCaretAtBlockEdge(range, pre, 'start');
+    const atEnd = forwardKey && isCaretAtBlockEdge(range, pre, 'end');
+    const atStart = backwardKey && isCaretAtBlockEdge(range, pre, 'start');
     if (!atEnd && !atStart) return;
 
     event.preventDefault();
@@ -692,7 +801,7 @@ export function createNotebook() {
       toolButton('H', '小标题（按 Esc 恢复正文）', 'formatBlock', '<h2>'),
       toolButton('•', '无序列表', 'insertUnorderedList'),
       toolButton('1.', '有序列表', 'insertOrderedList'),
-      toolButton('</>', '代码块（按 Esc、Ctrl+Enter 或再次点击退出；也可点代码块下方空白行继续写正文）', 'formatBlock', '<pre>', 'rb-note-tool--wide'),
+      toolButton('</>', '代码块（空行再按回车、Esc 或 Ctrl+Enter 退出；Tab 缩进两格）', 'formatBlock', '<pre>', 'rb-note-tool--wide'),
       imageButton
     ]);
     toolbar.hidden = true;
@@ -811,6 +920,20 @@ export function createNotebook() {
       openNoteImage(image);
     });
 
+    // 点在正文最下方的留白处：把光标放进末尾的普通段落，而不是留在最后一个代码块里
+    editor.addEventListener('click', (event) => {
+      if (!editing || event.target !== editor) return;
+      const last = editor.lastElementChild;
+      if (!last) return;
+      // 只处理“点在最后一个块下面”的情况，点正文上方的留白仍按浏览器默认落到开头
+      if (event.clientY < last.getBoundingClientRect().bottom) return;
+      const paragraph = ensureTrailingParagraph();
+      if (!paragraph) return;
+      // 空段落把光标放在开头（末尾的占位 <br> 之后输入会多出一行空行）
+      if (paragraph.textContent.trim()) placeCaretAtEnd(paragraph);
+      else placeCaretIn(paragraph, true);
+    });
+
     // 粘贴：图片优先，其次清洗后的 HTML；纯文本交给浏览器默认行为
     editor.addEventListener('paste', (event) => {
       if (!editing) return;
@@ -838,10 +961,13 @@ export function createNotebook() {
           // 立即压平，保证粘贴后块级格式仍然可以正常切换
           const pastePre = closestBlock(window.getSelection()?.anchorNode, new Set(['PRE']));
           if (normalizeCodeBlocks(editor) && pastePre) placeCaretAtEnd(pastePre);
+          // 粘贴进来的代码块同样要补上可点的普通段落，否则光标点不出去
+          ensureCodeBlockNeighbors();
           markDirty();
         } else if (plain) {
           restoreSelection();
           document.execCommand('insertText', false, plain);
+          ensureCodeBlockNeighbors();
           markDirty();
         }
       }
@@ -1134,6 +1260,8 @@ export function createNotebook() {
         };
         titleInput.value = current.title;
         editor.innerHTML = current.html;
+        // 草稿没走 loadNote，这里同样要补足代码块内外的普通段落，保证光标能点出去
+        if (ensureCodeBlockNeighbors()) current.html = editor.innerHTML;
         dirty = true;
         deleteButton.hidden = !current.id;
         showDetail(true);
@@ -1195,8 +1323,9 @@ export function createNotebook() {
     editor.innerHTML = current.html;
     // 历史笔记里可能残留 <pre><ul> 这类嵌套结构，先拆平再展示，
     // 否则阅读态也会被代码块边框包住列表，编辑时块级命令还会继续往 pre 里塞
-    if (normalizeCodeBlocks(editor)) current.html = editor.innerHTML;
-    ensureCodeBlockNeighbors();
+    let normalized = normalizeCodeBlocks(editor);
+    if (ensureCodeBlockNeighbors()) normalized = true;
+    if (normalized) current.html = editor.innerHTML;
     dirty = false;
     deleteButton.hidden = !current.id;
     refreshStatus();

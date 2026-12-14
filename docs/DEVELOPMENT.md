@@ -388,6 +388,7 @@ app.js bindAi → sendAi → requestAI（ai-client.js）
 31. **条目的 `vars` 必须与 `code` 里的 `{{占位符}}` 一一对应**：替换只认 `{{name}}`（`template.js` 的 `VAR_PATTERN`），`applyVars()` / `missingVars()` / `extractVars()` 都不识别 `<xxx>`、`{xxx}`、`$xxx` 等其它写法。声明了 `vars` 却把 `code` 写成 `<域名>` 字面量，用户填的值会被**静默丢弃**，复制出去仍是占位文本；反过来 `code` 里有 `{{}}` 而 `vars` 没声明，`normalizeVars()` 会自动补一个无名变量（无标签、无示例），体验同样差。另：`desc` 不参与变量替换，**禁止在 `desc` 里写 `{{}}`**。
 32. **数据规范化是白名单式的**：`normalizeSnippet()` / `normalizePayload()`（`src/core/data.js`）只复制显式列出的字段，任何新字段（如 `file`、`filePrefix`）不同时加进这两个函数就会被静默丢弃，表现为「数据里明明有、UI 上就是不出现」。自定义条目也走同一套规范化，所以设置页表单新字段也要在这条链路上打通。新增字段时同步补 3.x schema 与本表。
 33. **二进制文件头不能用纯文本凑**：有些格式的文件头恰好是纯 ASCII，可以直接写成文本；而带签名与 CRC 校验的二进制格式（如 PNG）用纯文本拼接只会得到损坏文件。这类样本必须用 `filePrefix`（Base64 真实字节）承载，且 `code` 只放可读的代码片段——不要把整段 Base64 塞进 `code`，否则复制出去是一串乱码，卡片预览也不可读。
+34. **笔记本代码块的“行”是 `<br>` 不是 `\n`**：Chrome 在 `<pre contenteditable>` 里按回车生成的是 `<br>`，`textContent` / `Range.toString()` 都不含换行，所以判断“光标是否在空行”必须按行展开（`blockTextLines()` 把 `<br>` 与块级子元素都算换行），导出 Word 时也不能直接读 `textContent`（用 `notebook-export.js` 的 `prePlainText()`）。另外代码块结构必须始终满足“后面跟着一行普通段落”：插入代码块、粘贴、恢复草稿、打开笔记后都要跑 `ensureCodeBlockNeighbors()`，否则编辑器下方留白点下去会把光标塞回 `pre` 里，用户会觉得“出不去、只能继续当代码写”。退出代码块的入口共有五条，改动键盘逻辑时不要漏：空行再回车、Esc、Ctrl/Cmd+Enter、末尾方向键、点击下方留白。
 
 ## 8. 扩展指南
 

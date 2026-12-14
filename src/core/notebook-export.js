@@ -422,6 +422,31 @@ function hasBlockChild(node) {
 }
 
 /**
+ * 代码块转纯文本：Chrome 在 <pre> 里按回车生成的是 <br>，
+ * 直接读 textContent 会把多行代码粘成一行，导出的 Word 里就只剩一整段。
+ */
+function prePlainText(node) {
+  let out = '';
+  const walk = (parent) => {
+    for (const child of Array.from(parent.childNodes)) {
+      if (child.nodeType === Node.TEXT_NODE) {
+        out += child.nodeValue;
+        continue;
+      }
+      if (child.nodeType !== Node.ELEMENT_NODE) continue;
+      if (child.tagName === 'BR') {
+        out += '\n';
+        continue;
+      }
+      walk(child);
+      if (BLOCK_TAGS.has(child.tagName)) out += '\n';
+    }
+  };
+  walk(node);
+  return out.replace(/\u00a0/g, ' ').replace(/\n+$/, '');
+}
+
+/**
  * 按文档顺序收集行内内容。
  * 不能只把图片塞进单独的数组最后统一输出：笔记里的截图常常夹在步骤文字中间，
  * 那样会让所有截图堆到段落末尾，正文和图片的先后关系全乱。
@@ -548,8 +573,7 @@ function walkBlocks(parent, output, context) {
       continue;
     }
     if (tag === 'PRE') {
-      const text = node.textContent.replace(/\u00a0/g, ' ').replace(/\n+$/, '');
-      output.push(paragraph([run(text, { code: true })], { spacingAfter: 160 }));
+      output.push(paragraph([run(prePlainText(node), { code: true })], { spacingAfter: 160 }));
       continue;
     }
     if (tag === 'TABLE') {
