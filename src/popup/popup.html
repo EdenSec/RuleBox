@@ -7,6 +7,8 @@
   <link rel="stylesheet" href="../shared/tokens.css">
   <link rel="stylesheet" href="../shared/base.css">
   <link rel="stylesheet" href="../shared/components.css">
+  <!-- 笔记里的图片查看器与 GitHub 页内查看器共用同一套灯箱样式，避免两处观感不一致 -->
+  <link rel="stylesheet" href="../content/github-image-preview.css">
   <link rel="stylesheet" href="popup.css">
 </head>
 <body>
@@ -330,6 +332,8 @@
     </footer>
   </div>
 
+  <!-- 图片查看器复用的几何计算与文字层判定，必须先于模块脚本加载 -->
+  <script src="../content/image-preview-core.js"></script>
   <script type="module" src="../ui/app.js"></script>
 </body>
 </html>

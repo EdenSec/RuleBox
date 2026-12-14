@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 笔记本面板
  *
  * 定位：浏览网页时随手记知识点，内容只保存在本机 IndexedDB，不发起任何网络请求。
@@ -14,8 +14,9 @@
  * - 不读取、不写入任何设备、账号、路径信息；导出元数据只包含用户正文。
  */
 
-import { el, uid, debounce, formatTime, truncate, copyText } from '../core/utils.js';
+import { el, uid, debounce, formatTime, truncate } from '../core/utils.js';
 import { icon } from './icons.js';
+import { openImageViewer } from './image-viewer.js';
 import { toast, confirmDialog } from './components.js';
 import {
   listNotes,
@@ -75,14 +76,6 @@ export function createNotebook() {
   let editorWrap = null;
   let restoreInput = null;
   let searchDebounce = null;
-  /** 图片上的「识别文字」浮动入口与结果面板 */
-  let ocrTrigger = null;
-  let ocrPanel = null;
-  let ocrTextArea = null;
-  let ocrCountEl = null;
-  let ocrInsertButton = null;
-  let ocrTarget = null;
-  let ocrBusy = false;
 
   let notes = [];
   let current = emptyNote();
@@ -774,19 +767,6 @@ export function createNotebook() {
 
     editorWrap = el('div', { className: 'rb-note-editor-wrap' }, [editor, placeholderEl, fileInput]);
 
-    // 点图片时就地浮出「识别文字」，不常驻工具栏，避免编辑区按钮越堆越多
-    ocrTrigger = el('button', {
-      className: 'rb-note-ocr-trigger',
-      text: '识别文字',
-      attrs: { type: 'button', title: '识别这张图片里的文字', hidden: 'true' }
-    });
-    ocrTrigger.addEventListener('click', (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      if (ocrTarget) void recognizeImage(ocrTarget);
-    });
-    editorWrap.append(ocrTrigger);
-
     const main = el('section', { className: 'rb-note-main' }, [
       head,
       toolbar,
@@ -795,7 +775,6 @@ export function createNotebook() {
     ]);
 
     shell = el('div', { className: 'rb-note-shell is-read' }, [sidebar, main]);
-    shell.append(buildOcrPanel());
     overlay = el('div', {
       className: 'rb-note-overlay',
       attrs: { role: 'dialog', 'aria-modal': 'true', 'aria-label': '笔记本', hidden: 'true' }
@@ -822,14 +801,15 @@ export function createNotebook() {
     // 代码块边界的方向键与 Ctrl+Enter 需要单独处理，否则光标会被困在代码块里
     editor.addEventListener('keydown', handleEditorKeydown);
 
-    // 点图片浮出「识别文字」，点正文别处收起；滚动后原来的位置就不对了，直接收起
+    // 点图片就地打开查看器：缩放、旋转、同篇笔记内翻图、划词复制与翻译都在里面
     editor.addEventListener('click', (event) => {
       const target = event.target;
       const image = target instanceof Element ? target.closest('img') : null;
-      if (image) showOcrTrigger(image);
-      else hideOcrTrigger();
+      if (!image || !editor.contains(image)) return;
+      // 编辑模式下保留原生行为：先选中这张图，关掉查看器后按 Delete 仍可删掉它
+      if (!editing) event.preventDefault();
+      openNoteImage(image);
     });
-    editor.addEventListener('scroll', hideOcrTrigger, { passive: true });
 
     // 粘贴：图片优先，其次清洗后的 HTML；纯文本交给浏览器默认行为
     editor.addEventListener('paste', (event) => {
@@ -1246,12 +1226,6 @@ export function createNotebook() {
     if (focus && editing) focusEditorEnd();
     if (editing) syncToolbarState();
     refreshStatus();
-    hideOcrTrigger();
-    // 阅读模式插不进正文：识别面板留在原位，但把插入按钮置灰
-    if (ocrInsertButton && ocrPanel && !ocrPanel.hidden) {
-      ocrInsertButton.disabled = !editing;
-      ocrInsertButton.title = editing ? '把识别结果插入到光标位置' : '切到编辑模式后才能插入笔记';
-    }
   }
 
   function startEditing() {
@@ -1708,155 +1682,41 @@ export function createNotebook() {
   }
 
   /* ------------------------------------------------------------------ */
-  /* 图片文字识别                                                        */
+  /* 图片查看器                                                          */
   /* ------------------------------------------------------------------ */
 
-  /**
-   * 送识别的图片：统一缩到长边 1800 以内再转成 data URL。
-   * 笔记里的原图可能有好几 MB，直接塞进消息体又慢又容易超限；
-   * 缩到这个尺寸对小字识别几乎没有损失，消息体也控制在几百 KB。
-   */
-  async function imageOcrSource(img) {
-    const src = img.currentSrc || img.src || '';
-    if (!src) throw new Error('取不到这张图片');
-    const image = await loadImage(src);
-    const width = image.naturalWidth || image.width || 0;
-    const height = image.naturalHeight || image.height || 0;
-    if (!width || !height) throw new Error('图片尺寸异常，无法识别');
-
-    const scale = Math.min(1, 1800 / Math.max(width, height));
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.round(width * scale));
-    canvas.height = Math.max(1, Math.round(height * scale));
-    const context = canvas.getContext('2d');
-    if (!context) throw new Error('图片处理失败');
-    context.fillStyle = '#ffffff';
-    context.fillRect(0, 0, canvas.width, canvas.height);
-    context.drawImage(image, 0, 0, canvas.width, canvas.height);
-
-    // 截图类图片优先保留 PNG，避免压缩噪点影响识别；体积过大再转 JPEG
-    const png = canvas.toDataURL('image/png');
-    return png.length > 4 * 1024 * 1024 ? canvas.toDataURL('image/jpeg', 0.92) : png;
+  /** 收集当前笔记里的全部图片，灯箱里可以左右翻看 */
+  function noteImages() {
+    return [...editor.querySelectorAll('img')]
+      .map((node, at) => ({
+        node,
+        src: node.currentSrc || node.src || '',
+        label: node.alt || `第 ${at + 1} 张图片`
+      }))
+      .filter((item) => item.src);
   }
 
-  async function recognizeImage(img) {
-    if (ocrBusy) return;
-    hideOcrTrigger();
-    ocrBusy = true;
-    toast('正在识别图片文字，首次使用需要几秒…', 'info', 6000);
-    try {
-      const source = await imageOcrSource(img);
-      const response = await chrome.runtime.sendMessage({ type: 'rb:ocr-image', source });
-      if (!response?.ok) throw new Error(response?.error || '文字识别失败');
-      const text = String(response.text || '').trim();
-      if (!text) {
-        toast('这张图片里没有识别到文字', 'warn', 2600);
-        return;
+  function openNoteImage(image) {
+    const list = noteImages();
+    if (!list.length) return;
+    const at = list.findIndex((item) => item.node === image);
+    openImageViewer({
+      items: list.map((item) => ({ src: item.src, label: item.label })),
+      index: at < 0 ? 0 : at,
+      // 阅读模式不提供插入：正文是只读的，插进去也留不下
+      onInsert: editing
+        ? (value) => {
+            editor.focus({ preventScroll: true });
+            restoreSelection();
+            document.execCommand('insertText', false, value);
+            markDirty();
+            toast('已插入识别出的文字', 'success');
+          }
+        : null,
+      onClose: () => {
+        if (editing) editor.focus({ preventScroll: true });
       }
-      openOcrPanel(text);
-    } catch (error) {
-      toast(error?.message || '文字识别失败，请稍后重试', 'warn', 3000);
-    } finally {
-      ocrBusy = false;
-    }
-  }
-
-  function buildOcrPanel() {
-    ocrTextArea = el('textarea', {
-      className: 'rb-note-ocr-text',
-      attrs: { readonly: 'true', spellcheck: 'false', 'aria-label': '识别出的文字' }
     });
-    ocrCountEl = el('span', { className: 'rb-note-ocr-count', text: '0 字' });
-    ocrInsertButton = el('button', {
-      className: 'rb-btn rb-btn--ghost rb-btn--sm',
-      attrs: { type: 'button', title: '把识别结果插入到光标位置' }
-    }, [icon('edit'), el('span', { className: 'rb-note-btn-label', text: '插入到笔记' })]);
-    ocrInsertButton.addEventListener('click', () => insertOcrText());
-
-    const copyButton = el('button', {
-      className: 'rb-btn rb-btn--primary rb-btn--sm',
-      attrs: { type: 'button', title: '复制识别结果' }
-    }, [icon('copy'), el('span', { className: 'rb-note-btn-label', text: '复制' })]);
-    copyButton.addEventListener('click', () => void copyOcrResult());
-
-    const closeButton = el('button', {
-      className: 'rb-btn rb-btn--ghost rb-btn--icon',
-      attrs: { type: 'button', title: '关闭识别结果', 'aria-label': '关闭识别结果' }
-    }, [icon('close')]);
-    closeButton.addEventListener('click', () => hideOcrPanel());
-
-    ocrPanel = el('div', {
-      className: 'rb-note-ocr-panel',
-      attrs: { role: 'dialog', 'aria-modal': 'true', 'aria-label': '图片文字识别结果', hidden: 'true' }
-    }, [
-      el('div', { className: 'rb-note-ocr-card' }, [
-        el('div', { className: 'rb-note-ocr-head' }, [
-          el('span', { className: 'rb-note-ocr-title', text: '识别结果' }),
-          closeButton
-        ]),
-        ocrTextArea,
-        el('div', { className: 'rb-note-ocr-foot' }, [ocrCountEl, ocrInsertButton, copyButton])
-      ])
-    ]);
-    return ocrPanel;
-  }
-
-  function openOcrPanel(text) {
-    if (!ocrPanel) return;
-    ocrTextArea.value = text;
-    ocrTextArea.scrollTop = 0;
-    ocrCountEl.textContent = `共 ${text.length} 字`;
-    // 阅读模式插不进正文，按钮直接禁用并说明原因
-    ocrInsertButton.disabled = !editing;
-    ocrInsertButton.title = editing ? '把识别结果插入到光标位置' : '切到编辑模式后才能插入笔记';
-    ocrPanel.hidden = false;
-    ocrTextArea.focus();
-    ocrTextArea.select();
-  }
-
-  function hideOcrPanel() {
-    if (!ocrPanel || ocrPanel.hidden) return;
-    ocrPanel.hidden = true;
-  }
-
-  async function copyOcrResult() {
-    const value = ocrTextArea?.value || '';
-    if (!value) return;
-    const ok = await copyText(value);
-    toast(ok ? '已复制识别结果' : '复制失败，请手动选择复制', ok ? 'success' : 'warn');
-  }
-
-  function insertOcrText() {
-    const value = ocrTextArea?.value || '';
-    if (!editing || !value) return;
-    hideOcrPanel();
-    editor.focus();
-    restoreSelection();
-    document.execCommand('insertText', false, value);
-    markDirty();
-  }
-
-  function showOcrTrigger(img) {
-    if (!ocrTrigger) return;
-    const wrapRect = editorWrap.getBoundingClientRect();
-    const rect = img.getBoundingClientRect();
-    // 太小的图标类图片识别意义不大，还会挡住正文
-    if (rect.width < 48 || rect.height < 28) {
-      hideOcrTrigger();
-      return;
-    }
-    ocrTarget = img;
-    ocrTrigger.hidden = false;
-    const width = ocrTrigger.offsetWidth || 76;
-    const top = rect.top - wrapRect.top + 8;
-    const left = rect.right - wrapRect.left - width - 8;
-    ocrTrigger.style.top = `${Math.max(8, top)}px`;
-    ocrTrigger.style.left = `${Math.max(8, Math.min(left, wrapRect.width - width - 8))}px`;
-  }
-
-  function hideOcrTrigger() {
-    ocrTarget = null;
-    if (ocrTrigger) ocrTrigger.hidden = true;
   }
 
   /* ------------------------------------------------------------------ */

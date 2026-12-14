@@ -1,0 +1,1120 @@
+/**
+ * 笔记内的图片查看器（灯箱）
+ *
+ * 与 GitHub 页内查看器共用 image-preview-core.js 的几何计算与文字层判定，
+ * 样式复用 github-image-preview.css 的 .rb-gip-* 类，两处手感保持一致。
+ * 与内容脚本那份的区别：
+ * 1. 图片来自笔记里的 data URL，不是页面上的链接，所以没有下载与「打开原图」；
+ * 2. 识别结果可以直接「插入到笔记」，由调用方传回调，查看器不碰编辑器；
+ * 3. 用 ES module 编写，只在扩展页面里跑，不需要考虑站点 CSP。
+ */
+
+import { el, copyText } from '../core/utils.js';
+
+const core = globalThis.RuleBoxImagePreviewCore;
+
+const MIN_SCALE = 0.05;
+const MAX_SCALE = 12;
+const SWIPE_DISTANCE = 80;
+const DOUBLE_TAP_MS = 320;
+const ANIMATION_MS = 220;
+const DEFAULT_HINT = '滚轮缩放 · 双击切换 · ← → 换图 · Esc 关闭';
+const TEXT_HINT = '拖选文字复制 · Ctrl+A 全选 · Esc 退出文字层';
+/** 送识别的图片长边上限，控制消息体大小 */
+const OCR_MAX_SIDE = 1800;
+
+let refs = null;
+let items = [];
+let index = 0;
+let onInsert = null;
+let onClose = null;
+
+let naturalWidth = 0;
+let naturalHeight = 0;
+let fit = 1;
+let scale = 1;
+let tx = 0;
+let ty = 0;
+let rotation = 0;
+
+let pointers = new Map();
+let drag = null;
+let pinch = null;
+let lastTap = 0;
+let lastDragEnd = 0;
+let loadToken = 0;
+let animationTimer = 0;
+let toastTimer = 0;
+
+const textCache = new Map();
+let text = { active: false, loading: false, lines: [], picks: [], drag: null };
+let wordNodes = new Map();
+let builtinTranslator = null;
+let lastTranslation = '';
+
+/* ------------------------------ 小工具 ------------------------------ */
+
+function round(value, digits = 2) {
+  const factor = 10 ** digits;
+  return Math.round((Number(value) || 0) * factor) / factor;
+}
+
+function toast(value, duration = 2200) {
+  if (!refs) return;
+  refs.toast.textContent = value;
+  refs.toast.hidden = false;
+  refs.toast.classList.add('is-visible');
+  window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => {
+    refs?.toast.classList.remove('is-visible');
+    window.setTimeout(() => {
+      if (refs) refs.toast.hidden = true;
+    }, 180);
+  }, Math.max(1200, Number(duration) || 2200));
+}
+
+function loadImage(src) {
+  return new Promise((resolve, reject) => {
+    const node = new Image();
+    node.onload = () => resolve(node);
+    node.onerror = () => reject(new Error('图片解码失败'));
+    node.src = src;
+  });
+}
+
+/**
+ * 把图片压成适合送识别的 data URL：长边不超过 1800，透明底铺白。
+ * 笔记里的原图可能有好几 MB，直接塞进消息体又慢又容易超限。
+ */
+export async function toOcrSource(node) {
+  const src = (node && (node.currentSrc || node.src)) || '';
+  if (!src) throw new Error('取不到这张图片');
+  const image = await loadImage(src);
+  const width = image.naturalWidth || image.width || 0;
+  const height = image.naturalHeight || image.height || 0;
+  if (!width || !height) throw new Error('图片尺寸异常，无法识别');
+
+  const ratio = Math.min(1, OCR_MAX_SIDE / Math.max(width, height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(width * ratio));
+  canvas.height = Math.max(1, Math.round(height * ratio));
+  const context = canvas.getContext('2d');
+  if (!context) throw new Error('图片处理失败');
+  context.fillStyle = '#ffffff';
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  context.drawImage(image, 0, 0, canvas.width, canvas.height);
+
+  // 截图类图片优先保留 PNG；体积过大再转 JPEG，避免消息体过大
+  const png = canvas.toDataURL('image/png');
+  return png.length > 4 * 1024 * 1024 ? canvas.toDataURL('image/jpeg', 0.92) : png;
+}
+
+/* ------------------------------ 界面 ------------------------------ */
+
+function toolButton(role, title, paths) {
+  const node = el('button', {
+    className: role === 'text' ? 'rb-gip-btn rb-gip-textbtn' : 'rb-gip-btn',
+    attrs: { type: 'button', title, 'aria-label': title, 'data-role': role }
+  });
+  node.append(icon2(paths));
+  return node;
+}
+
+/** 画一个 20 网格的线性图标，与 GitHub 页内查看器保持同一套线条 */
+function icon2(paths) {
+  const list = Array.isArray(paths) ? paths : [paths];
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 20 20');
+  svg.setAttribute('width', '18');
+  svg.setAttribute('height', '18');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '1.6');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  list.forEach((d) => {
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', d);
+    svg.append(path);
+  });
+  return svg;
+}
+
+const ICONS = {
+  fit: ['M4 7V4h3', 'M16 7V4h-3', 'M4 13v3h3', 'M16 13v3h-3', 'M7 10h6'],
+  rotate: ['M15.5 6.5A6 6 0 1 0 16 12', 'M16 3.5V7h-3.5'],
+  text: ['M4 6h12', 'M4 10h12', 'M4 14h7'],
+  close: ['M5.5 5.5l9 9', 'M14.5 5.5l-9 9'],
+  zoomIn: ['M9 4v10', 'M4 9h10', 'M15.5 15.5L13 13'],
+  zoomOut: ['M4 9h10', 'M15.5 15.5L13 13'],
+  prev: ['M12.5 4.5L7 10l5.5 5.5'],
+  next: ['M7.5 4.5L13 10l-5.5 5.5']
+};
+
+function buildUi() {
+  const title = el('span', { className: 'rb-gip-title', attrs: { 'data-role': 'title' } });
+  const count = el('span', { className: 'rb-gip-count', attrs: { 'data-role': 'count' } });
+  const zoom = el('button', {
+    className: 'rb-gip-btn rb-gip-zoom',
+    attrs: { type: 'button', 'data-role': 'zoom', title: '在适应窗口与 100% 之间切换' }
+  });
+
+  const topbar = el('div', { className: 'rb-gip-topbar' }, [
+    el('div', { className: 'rb-gip-meta' }, [title, count]),
+    el('div', { className: 'rb-gip-tools' }, [
+      toolButton('zoomOut', '缩小（-）', ICONS.zoomOut),
+      zoom,
+      toolButton('zoomIn', '放大（+）', ICONS.zoomIn),
+      toolButton('fit', '适应窗口（0）', ICONS.fit),
+      toolButton('rotate', '旋转（R）', ICONS.rotate),
+      toolButton('text', '识别图片文字，可直接划选复制（T）', ICONS.text),
+      toolButton('close', '关闭（Esc）', ICONS.close)
+    ])
+  ]);
+
+  const img = el('img', {
+    className: 'rb-gip-img',
+    attrs: { alt: '', draggable: 'false', 'data-role': 'img' }
+  });
+  const textlayer = el('div', { className: 'rb-gip-textlayer', attrs: { 'data-role': 'textlayer', hidden: 'true' } });
+  const spinner = el('div', { className: 'rb-gip-spinner', attrs: { 'data-role': 'spinner' } });
+  const errorText = el('span', { className: 'rb-gip-error-text', text: '这张图片打不开，可能数据已损坏' });
+  const error = el('div', { className: 'rb-gip-error', attrs: { 'data-role': 'error', hidden: 'true' } }, [errorText]);
+  const stage = el('div', { className: 'rb-gip-stage', attrs: { 'data-role': 'stage' } }, [
+    img,
+    textlayer,
+    spinner,
+    error
+  ]);
+
+  const prev = el('button', {
+    className: 'rb-gip-nav rb-gip-prev',
+    attrs: { type: 'button', 'data-role': 'prev', title: '上一张（←）', 'aria-label': '上一张' }
+  }, [icon2(ICONS.prev)]);
+  const next = el('button', {
+    className: 'rb-gip-nav rb-gip-next',
+    attrs: { type: 'button', 'data-role': 'next', title: '下一张（→）', 'aria-label': '下一张' }
+  }, [icon2(ICONS.next)]);
+
+  const info = el('span', { className: 'rb-gip-info', attrs: { 'data-role': 'info' } });
+  const hint = el('span', { className: 'rb-gip-hint', attrs: { 'data-role': 'hint', text: DEFAULT_HINT } });
+  const footer = el('div', { className: 'rb-gip-footer' }, [
+    el('div', { className: 'rb-gip-footer-main' }, [info]),
+    hint
+  ]);
+
+  const ocrStatus = el('span', {
+    className: 'rb-gip-ocr-status',
+    attrs: { 'data-role': 'ocr-status', text: '拖选文字，或点一下整行' }
+  });
+  const ocrCopy = el('button', { className: 'rb-gip-action', attrs: { type: 'button', disabled: true } }, '复制');
+  const ocrInsert = el('button', { className: 'rb-gip-action', attrs: { type: 'button', disabled: true, hidden: true } }, '插入到笔记');
+  const ocrTrans = el('button', { className: 'rb-gip-action', attrs: { type: 'button', disabled: true } }, '翻译');
+  const ocrAll = el('button', { className: 'rb-gip-action', attrs: { type: 'button', disabled: true } }, '全选');
+  const ocrExit = el('button', { className: 'rb-gip-action', attrs: { type: 'button' } }, '退出文字层');
+  const ocrbar = el('div', { className: 'rb-gip-ocrbar', attrs: { 'data-role': 'ocrbar', hidden: 'true' } }, [
+    ocrStatus,
+    el('div', { className: 'rb-gip-ocr-actions' }, [ocrCopy, ocrInsert, ocrTrans, ocrAll, ocrExit])
+  ]);
+
+  const transText = el('p', { className: 'rb-gip-trans-text', attrs: { 'data-role': 'trans-text' } });
+  const transCopy = el('button', { className: 'rb-gip-action', attrs: { type: 'button' } }, '复制译文');
+  const transClose = el('button', {
+    className: 'rb-gip-btn',
+    attrs: { type: 'button', title: '关闭译文', 'aria-label': '关闭译文' }
+  }, [icon2(ICONS.close)]);
+  const trans = el('div', { className: 'rb-gip-trans', attrs: { 'data-role': 'trans', hidden: 'true' } }, [
+    el('div', { className: 'rb-gip-trans-head' }, [
+      el('span', { className: 'rb-gip-trans-title', text: '译文' }),
+      transClose
+    ]),
+    transText,
+    el('div', { className: 'rb-gip-trans-foot' }, [transCopy])
+  ]);
+
+  const backdrop = el('div', { className: 'rb-gip-backdrop', attrs: { 'aria-hidden': 'true' } });
+  const toastNode = el('div', { className: 'rb-gip-toast', attrs: { role: 'status', 'aria-live': 'polite', hidden: 'true' } });
+
+  const root = el('div', {
+    className: 'rb-gip-root',
+    attrs: { id: 'rb-gip-root', role: 'dialog', 'aria-modal': 'true', 'aria-label': '图片查看器' }
+  }, [backdrop, stage, topbar, prev, next, footer, ocrbar, trans, toastNode]);
+
+  refs = {
+    root,
+    backdrop,
+    stage,
+    img,
+    textlayer,
+    spinner,
+    error,
+    title,
+    count,
+    zoom,
+    zoomIn: root.querySelector('[data-role="zoomIn"]'),
+    zoomOut: root.querySelector('[data-role="zoomOut"]'),
+    fit: root.querySelector('[data-role="fit"]'),
+    rotate: root.querySelector('[data-role="rotate"]'),
+    text: root.querySelector('[data-role="text"]'),
+    close: root.querySelector('[data-role="close"]'),
+    prev,
+    next,
+    info,
+    hint,
+    ocrbar,
+    ocrStatus,
+    ocrCopy,
+    ocrInsert,
+    ocrTrans,
+    ocrAll,
+    ocrExit,
+    trans,
+    transText,
+    transCopy,
+    transClose,
+    toast: toastNode
+  };
+  return root;
+}
+
+/* ------------------------------ 视图 ------------------------------ */
+
+function viewportSize() {
+  const rect = refs?.stage?.getBoundingClientRect();
+  const width = rect ? rect.width : window.innerWidth;
+  const height = rect ? rect.height : window.innerHeight * 0.7;
+  return { width: Math.max(80, width - 24), height: Math.max(80, height - 24) };
+}
+
+function minScale() {
+  return Math.min(fit, MIN_SCALE);
+}
+
+function computeFit() {
+  const size = viewportSize();
+  fit = core.fitScale({
+    imageWidth: naturalWidth,
+    imageHeight: naturalHeight,
+    viewportWidth: size.width,
+    viewportHeight: size.height,
+    rotation,
+    maxUpscale: 2
+  });
+  scale = fit;
+  tx = 0;
+  ty = 0;
+}
+
+function clampPan() {
+  const size = viewportSize();
+  const clamped = core.clampTranslate({
+    scale,
+    tx,
+    ty,
+    imageWidth: naturalWidth,
+    imageHeight: naturalHeight,
+    viewportWidth: size.width,
+    viewportHeight: size.height,
+    rotation
+  });
+  tx = clamped.tx;
+  ty = clamped.ty;
+}
+
+function applyTransform(animate) {
+  if (!refs) return;
+  const next = `translate(-50%, -50%) translate(${round(tx)}px, ${round(ty)}px) scale(${round(scale, 4)}) rotate(${rotation}deg)`;
+  refs.img.classList.toggle('is-animating', Boolean(animate));
+  refs.img.style.transform = next;
+  if (text.active && refs.textlayer) {
+    refs.textlayer.classList.toggle('is-animating', Boolean(animate));
+    refs.textlayer.style.transform = next;
+  }
+  if (animate) {
+    window.clearTimeout(animationTimer);
+    animationTimer = window.setTimeout(() => {
+      refs?.img.classList.remove('is-animating');
+    }, ANIMATION_MS);
+  }
+  updateZoomState();
+}
+
+function updateZoomState() {
+  if (!refs) return;
+  refs.zoom.textContent = core.formatPercent(scale);
+  refs.zoomOut.disabled = scale <= minScale() + 0.0001;
+  refs.zoomIn.disabled = scale >= MAX_SCALE - 0.0001;
+}
+
+function updateInfo() {
+  if (!refs) return;
+  const item = items[index];
+  const parts = [];
+  if (naturalWidth && naturalHeight) parts.push(`${naturalWidth} × ${naturalHeight}`);
+  if (rotation) parts.push(`旋转 ${rotation}°`);
+  if (item?.label) parts.push(item.label);
+  refs.info.textContent = parts.join(' · ');
+  updateZoomState();
+}
+
+function renderItem() {
+  if (!refs) return;
+  exitTextMode();
+  hideTranslate();
+
+  rotation = 0;
+  scale = 1;
+  tx = 0;
+  ty = 0;
+  naturalWidth = 0;
+  naturalHeight = 0;
+  pointers = new Map();
+  drag = null;
+  pinch = null;
+  lastTap = 0;
+  loadToken += 1;
+
+  const item = items[index];
+  if (!item) return;
+
+  refs.error.hidden = true;
+  refs.img.hidden = false;
+  refs.img.style.opacity = '0';
+  refs.spinner.hidden = false;
+  refs.title.textContent = item.label || '图片';
+  refs.count.textContent = items.length > 1 ? `${index + 1} / ${items.length}` : '';
+  refs.prev.hidden = items.length <= 1;
+  refs.next.hidden = items.length <= 1;
+  refs.prev.disabled = index <= 0;
+  refs.next.disabled = index >= items.length - 1;
+  refs.img.src = item.src;
+  updateInfo();
+}
+
+function handleLoad() {
+  if (!refs) return;
+  naturalWidth = refs.img.naturalWidth || 0;
+  naturalHeight = refs.img.naturalHeight || 0;
+  if (!naturalWidth || !naturalHeight) return;
+  refs.spinner.hidden = true;
+  refs.error.hidden = true;
+  refs.img.hidden = false;
+  // 直接以适应比例出现，不做放大入场
+  computeFit();
+  applyTransform(false);
+  refs.img.style.opacity = '1';
+  updateInfo();
+}
+
+function handleError() {
+  if (!refs) return;
+  refs.spinner.hidden = true;
+  refs.img.hidden = true;
+  refs.error.hidden = false;
+}
+
+function zoomTo(nextScale, anchorX, anchorY, animate) {
+  if (!refs || !naturalWidth) return;
+  const stageRect = refs.stage.getBoundingClientRect();
+  const centerX = stageRect.left + stageRect.width / 2;
+  const centerY = stageRect.top + stageRect.height / 2;
+  const result = core.zoomAtPoint({
+    scale,
+    tx,
+    ty,
+    nextScale: core.clampScale(nextScale, minScale(), MAX_SCALE),
+    pointX: (anchorX == null ? centerX : anchorX) - centerX,
+    pointY: (anchorY == null ? centerY : anchorY) - centerY,
+    rotation
+  });
+  scale = result.scale;
+  tx = result.tx;
+  ty = result.ty;
+  clampPan();
+  applyTransform(animate);
+}
+
+function toggleActualSize() {
+  if (!naturalWidth) return;
+  const next = scale > fit * 1.05 ? fit : 1;
+  zoomTo(next, null, null, true);
+}
+
+function rotate() {
+  if (!naturalWidth) return;
+  rotation = core.normalizeRotation(rotation + 90);
+  computeFit();
+  applyTransform(true);
+  updateInfo();
+}
+
+function step(delta) {
+  if (items.length <= 1) return;
+  const next = core.nextIndex(index, items.length, delta);
+  if (next === index) return;
+  index = next;
+  renderItem();
+}
+
+/* ------------------------------ 指针交互 ------------------------------ */
+
+function startPinch() {
+  const [a, b] = [...pointers.values()];
+  if (!a || !b) return;
+  pinch = {
+    startDistance: Math.hypot(a.x - b.x, a.y - b.y) || 1,
+    startScale: scale,
+    startCenterX: (a.x + b.x) / 2,
+    startCenterY: (a.y + b.y) / 2,
+    startTx: tx,
+    startTy: ty
+  };
+}
+
+function updatePinch() {
+  const [a, b] = [...pointers.values()];
+  if (!pinch || !a || !b) return;
+  const distance = Math.hypot(a.x - b.x, a.y - b.y) || 1;
+  const centerX = (a.x + b.x) / 2;
+  const centerY = (a.y + b.y) / 2;
+  scale = core.clampScale(pinch.startScale * (distance / pinch.startDistance), minScale(), MAX_SCALE);
+  tx = pinch.startTx + (centerX - pinch.startCenterX);
+  ty = pinch.startTy + (centerY - pinch.startCenterY);
+  clampPan();
+  applyTransform(false);
+}
+
+function onWheel(event) {
+  if (!refs || !naturalWidth) return;
+  event.preventDefault();
+  const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? window.innerHeight : 1;
+  const delta = event.deltaY * unit;
+  if (!delta) return;
+  zoomTo(scale * Math.exp(-delta * 0.0016), event.clientX, event.clientY, false);
+}
+
+function onPointerDown(event) {
+  if (!refs || !naturalWidth) return;
+  if (event.pointerType === 'mouse' && event.button !== 0) return;
+  const target = event.target;
+  if (target instanceof Element && target.closest('.rb-gip-btn, .rb-gip-nav, .rb-gip-ocrbar, .rb-gip-trans')) return;
+
+  if (text.active) {
+    startTextDrag(event);
+    return;
+  }
+
+  pointers.set(event.pointerId, { x: event.clientX, y: event.clientY, type: event.pointerType });
+  try {
+    refs.stage.setPointerCapture(event.pointerId);
+  } catch {
+    /* 不支持指针捕获时退化为普通拖动 */
+  }
+
+  if (pointers.size === 1) {
+    drag = {
+      startX: event.clientX,
+      startY: event.clientY,
+      originX: tx,
+      originY: ty,
+      moved: false,
+      swiping: scale <= fit * 1.01
+    };
+  } else if (pointers.size === 2) {
+    startPinch();
+  }
+  event.preventDefault();
+}
+
+function onPointerMove(event) {
+  if (!refs) return;
+  if (text.drag && text.drag.pointerId === event.pointerId) {
+    updateTextDrag(event);
+    return;
+  }
+  if (!pointers.has(event.pointerId)) return;
+  pointers.set(event.pointerId, { x: event.clientX, y: event.clientY, type: event.pointerType });
+
+  if (pointers.size >= 2 && pinch) {
+    updatePinch();
+    return;
+  }
+  if (!drag) return;
+
+  const dx = event.clientX - drag.startX;
+  const dy = event.clientY - drag.startY;
+  if (Math.abs(dx) > 3 || Math.abs(dy) > 3) drag.moved = true;
+  // 适应比例下先不跟手，横向拖动留给换图
+  if (drag.swiping && scale <= fit * 1.01) return;
+
+  tx = drag.originX + dx;
+  ty = drag.originY + dy;
+  clampPan();
+  refs.stage.classList.add('is-grabbing');
+  applyTransform(false);
+  event.preventDefault();
+}
+
+function onPointerUp(event) {
+  if (text.drag && text.drag.pointerId === event.pointerId) {
+    finishTextDrag(event);
+    return;
+  }
+  const point = pointers.get(event.pointerId);
+  pointers.delete(event.pointerId);
+  try {
+    refs?.stage.releasePointerCapture(event.pointerId);
+  } catch {
+    /* 指针已释放 */
+  }
+  if (pointers.size < 2) pinch = null;
+  if (pointers.size === 0) refs?.stage.classList.remove('is-grabbing');
+
+  if (!drag) return;
+  const record = drag;
+  drag = null;
+  if (!point) return;
+
+  const dx = event.clientX - record.startX;
+  const dy = event.clientY - record.startY;
+
+  // 适应比例下的横向滑动换图
+  if (record.swiping && Math.abs(dx) > SWIPE_DISTANCE && Math.abs(dy) < Math.abs(dx) * 0.7) {
+    lastDragEnd = Date.now();
+    step(dx < 0 ? 1 : -1);
+    return;
+  }
+
+  if (record.moved) {
+    lastDragEnd = Date.now();
+    return;
+  }
+
+  // 双击在适应窗口与 100% 之间切换
+  const now = Date.now();
+  if (now - lastTap < DOUBLE_TAP_MS) {
+    lastTap = 0;
+    toggleActualSize();
+    return;
+  }
+  lastTap = now;
+}
+
+/* ------------------------------ 文字层 ------------------------------ */
+
+function renderTextLayer() {
+  const layer = refs?.textlayer;
+  if (!layer) return;
+  wordNodes = new Map();
+  layer.replaceChildren();
+  if (!naturalWidth || !naturalHeight) return;
+  layer.style.width = `${naturalWidth}px`;
+  layer.style.height = `${naturalHeight}px`;
+
+  const fragment = document.createDocumentFragment();
+  text.lines.forEach((line, li) => {
+    const words = Array.isArray(line?.words) ? line.words : [];
+    words.forEach((word, wi) => {
+      const node = el('span', { className: 'rb-gip-word' });
+      node.style.left = `${round((Number(word.x) || 0) * naturalWidth)}px`;
+      node.style.top = `${round((Number(word.y) || 0) * naturalHeight)}px`;
+      node.style.width = `${round((Number(word.w) || 0) * naturalWidth)}px`;
+      node.style.height = `${round((Number(word.h) || 0) * naturalHeight)}px`;
+      wordNodes.set(`${li}:${wi}`, node);
+      fragment.append(node);
+    });
+  });
+  layer.append(fragment);
+}
+
+function enterTextMode(result) {
+  if (!refs) return;
+  text.active = true;
+  text.lines = Array.isArray(result?.lines) ? result.lines : [];
+  text.picks = [];
+  text.drag = null;
+  renderTextLayer();
+  refs.textlayer.hidden = false;
+  refs.ocrbar.hidden = false;
+  refs.text.classList.add('is-active');
+  refs.text.setAttribute('aria-pressed', 'true');
+  refs.hint.textContent = TEXT_HINT;
+  refs.root.classList.add('is-textmode');
+  applyTransform(false);
+  updateTextStatus();
+}
+
+function exitTextMode() {
+  if (!text.active) {
+    if (refs) refs.textlayer.hidden = true;
+    return;
+  }
+  text.active = false;
+  text.lines = [];
+  text.picks = [];
+  text.drag = null;
+  wordNodes = new Map();
+  if (refs) {
+    refs.textlayer.replaceChildren();
+    refs.textlayer.hidden = true;
+    refs.textlayer.style.transform = '';
+    refs.textlayer.style.width = '';
+    refs.textlayer.style.height = '';
+    refs.ocrbar.hidden = true;
+    refs.text.classList.remove('is-active');
+    refs.text.setAttribute('aria-pressed', 'false');
+    refs.hint.textContent = DEFAULT_HINT;
+    refs.root.classList.remove('is-textmode');
+  }
+}
+
+/** 屏幕坐标 → 图片本地坐标（0~1），需要考虑缩放、平移与旋转 */
+function screenToImage(clientX, clientY) {
+  const rect = refs.stage.getBoundingClientRect();
+  const centerX = rect.left + rect.width / 2 + tx;
+  const centerY = rect.top + rect.height / 2 + ty;
+  const rad = (rotation * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const dx = clientX - centerX;
+  const dy = clientY - centerY;
+  const ratio = scale > 0 ? scale : 1;
+  const localX = (dx * cos + dy * sin) / ratio + naturalWidth / 2;
+  const localY = (-dx * sin + dy * cos) / ratio + naturalHeight / 2;
+  return {
+    x: naturalWidth ? localX / naturalWidth : 0,
+    y: naturalHeight ? localY / naturalHeight : 0
+  };
+}
+
+function paintSelection() {
+  const selected = new Set(text.picks.map((pick) => `${pick.line}:${pick.word}`));
+  wordNodes.forEach((node, key) => {
+    node.classList.toggle('is-selected', selected.has(key));
+  });
+  updateTextStatus();
+}
+
+function updateTextStatus() {
+  if (!refs) return;
+  const composed = core.ocrComposeText(text.lines, text.picks);
+  refs.ocrStatus.textContent = composed ? `已选 ${composed.length} 字` : '拖选文字，或点一下整行';
+  refs.ocrCopy.disabled = !composed;
+  refs.ocrInsert.disabled = !composed;
+  refs.ocrTrans.disabled = !composed;
+  refs.ocrAll.disabled = !text.lines.length;
+}
+
+function clearTextSelection() {
+  text.picks = [];
+  paintSelection();
+}
+
+function selectAllText() {
+  if (!text.active) return;
+  text.picks = core.ocrAllPicks(text.lines);
+  paintSelection();
+}
+
+function startTextDrag(event) {
+  if (!wordNodes.size) return;
+  text.drag = {
+    pointerId: event.pointerId,
+    from: screenToImage(event.clientX, event.clientY),
+    moved: false
+  };
+  pointers = new Map();
+  drag = null;
+  pinch = null;
+  try {
+    refs.stage.setPointerCapture(event.pointerId);
+  } catch {
+    /* 忽略 */
+  }
+  refs.stage.classList.add('is-selecting');
+  event.preventDefault();
+}
+
+function updateTextDrag(event) {
+  const record = text.drag;
+  if (!record) return;
+  const point = screenToImage(event.clientX, event.clientY);
+  const rect = core.ocrRectFromPoints(record.from, point);
+  if (rect.w > 0.002 || rect.h > 0.002) record.moved = true;
+  text.picks = core.ocrPicksInRect(text.lines, rect);
+  paintSelection();
+  event.preventDefault();
+}
+
+function finishTextDrag(event) {
+  const record = text.drag;
+  text.drag = null;
+  refs?.stage.classList.remove('is-selecting');
+  try {
+    refs?.stage.releasePointerCapture(event.pointerId);
+  } catch {
+    /* 忽略 */
+  }
+  if (!record) return;
+  if (record.moved) {
+    lastDragEnd = Date.now();
+    return;
+  }
+  const pick = core.ocrPickAt(text.lines, screenToImage(event.clientX, event.clientY));
+  text.picks = pick ? core.ocrLinePicks(text.lines, pick.line) : [];
+  paintSelection();
+}
+
+/* ------------------------------ 识别与翻译 ------------------------------ */
+
+async function toggleTextMode() {
+  if (!refs || !naturalWidth || text.loading) return;
+  if (text.active) {
+    exitTextMode();
+    return;
+  }
+
+  const cached = textCache.get(index);
+  if (cached) {
+    enterTextMode(cached);
+    return;
+  }
+
+  text.loading = true;
+  refs.text.classList.add('is-busy');
+  refs.text.disabled = true;
+  toast('正在识别文字，首次使用需要几秒…', 6000);
+  try {
+    const source = await toOcrSource(refs.img);
+    const response = await chrome.runtime.sendMessage({ type: 'rb:ocr-image', source });
+    if (!response?.ok) throw new Error(response?.error || '文字识别失败，请稍后重试');
+    if (!refs) return;
+
+    const result = {
+      lines: Array.isArray(response.lines) ? response.lines : [],
+      text: String(response.text || '')
+    };
+    if (!result.lines.length) {
+      if (result.text) {
+        const ok = await copyText(result.text);
+        toast(ok ? '识别完成，已复制全部文字' : '识别完成，但没有可框选的文字');
+      } else {
+        toast('这张图片里没有识别到文字');
+      }
+      return;
+    }
+    textCache.set(index, result);
+    enterTextMode(result);
+  } catch (error) {
+    toast(error?.message || '文字识别失败，请稍后重试', 3200);
+  } finally {
+    text.loading = false;
+    if (refs) {
+      refs.text.classList.remove('is-busy');
+      refs.text.disabled = false;
+    }
+  }
+}
+
+async function copySelection() {
+  const composed = core.ocrComposeText(text.lines, text.picks);
+  if (!composed) return;
+  const ok = await copyText(composed);
+  toast(ok ? `已复制 ${composed.length} 字` : '复制失败，请手动选择复制');
+}
+
+function insertSelection() {
+  const composed = core.ocrComposeText(text.lines, text.picks);
+  if (!composed || typeof onInsert !== 'function') return;
+  onInsert(composed);
+  closeViewer();
+}
+
+function looksChinese(value) {
+  const source = String(value || '');
+  if (!source) return false;
+  const cjk = (source.match(/[\u3400-\u9fff]/g) || []).length;
+  return cjk / source.length > 0.3;
+}
+
+/** 内置翻译可用但不一定装了模型，迟迟不回就转 AI，避免一直停在「正在翻译…」 */
+function withTimeout(promise, ms) {
+  return new Promise((resolve, reject) => {
+    const timer = window.setTimeout(() => resolve(''), ms);
+    promise.then(
+      (value) => {
+        window.clearTimeout(timer);
+        resolve(value);
+      },
+      (error) => {
+        window.clearTimeout(timer);
+        reject(error);
+      }
+    );
+  });
+}
+
+async function builtinTranslate(value) {
+  if (typeof Translator === 'undefined') return '';
+  const availability = await Translator.availability({ sourceLanguage: 'en', targetLanguage: 'zh' });
+  if (availability !== 'available' && availability !== 'readily') return '';
+  if (!builtinTranslator) {
+    builtinTranslator = await Translator.create({ sourceLanguage: 'en', targetLanguage: 'zh' });
+  }
+  const output = await builtinTranslator.translate(value);
+  return output ? String(output).trim() : '';
+}
+
+async function translateText(value) {
+  // 内置翻译走本机模型，离线、不把选中内容发出去
+  try {
+    const local = await withTimeout(builtinTranslate(value), 8000);
+    if (local) return local;
+  } catch {
+    /* 内置模型不可用就退回 AI 精翻 */
+  }
+
+  const response = await chrome.runtime.sendMessage({ type: 'rb:page-translate', texts: [value] });
+  if (!response?.ok) throw new Error(response?.error || '翻译失败，请稍后重试');
+  const output = Array.isArray(response.texts) ? String(response.texts[0] || '') : '';
+  if (!output.trim()) throw new Error('没有拿到译文');
+  return output.trim();
+}
+
+async function translateSelection() {
+  const composed = core.ocrComposeText(text.lines, text.picks);
+  if (!composed) return;
+  if (looksChinese(composed)) {
+    toast('选中的内容已经是中文，无需翻译');
+    return;
+  }
+  lastTranslation = '';
+  showTranslate('正在翻译…', true);
+  try {
+    const result = await translateText(composed);
+    lastTranslation = result;
+    showTranslate(result);
+  } catch (error) {
+    showTranslate(error?.message || '翻译失败，请稍后重试');
+  }
+}
+
+function showTranslate(value, pending = false) {
+  if (!refs) return;
+  refs.transText.textContent = value;
+  refs.transText.classList.toggle('is-pending', Boolean(pending));
+  refs.transCopy.disabled = Boolean(pending) || !value;
+  refs.trans.hidden = false;
+}
+
+function hideTranslate() {
+  lastTranslation = '';
+  if (!refs) return;
+  refs.trans.hidden = true;
+  refs.transText.textContent = '';
+  refs.transText.classList.remove('is-pending');
+}
+
+async function copyTranslation() {
+  if (!lastTranslation) return;
+  const ok = await copyText(lastTranslation);
+  toast(ok ? '已复制译文' : '复制失败，请手动复制');
+}
+
+/* ------------------------------ 事件绑定 ------------------------------ */
+
+function onKeyDown(event) {
+  if (!refs) return;
+
+  if (text.active && (event.ctrlKey || event.metaKey)) {
+    const key = event.key.toLowerCase();
+    if (key === 'a') {
+      event.preventDefault();
+      selectAllText();
+      return;
+    }
+    if (key === 'c') {
+      event.preventDefault();
+      void copySelection();
+      return;
+    }
+  }
+
+  const handled = new Set([
+    'Escape', 'ArrowLeft', 'ArrowRight', '+', '=', '-', '_', '0', '1', 'r', 'R', 't', 'T', 'Home', 'End'
+  ]);
+  if (!handled.has(event.key)) return;
+
+  event.preventDefault();
+  event.stopPropagation();
+
+  if (event.key === 'Escape') {
+    if (text.active) exitTextMode();
+    else if (refs.trans && !refs.trans.hidden) hideTranslate();
+    else closeViewer();
+    return;
+  }
+
+  switch (event.key) {
+    case 'ArrowLeft':
+      step(-1);
+      break;
+    case 'ArrowRight':
+      step(1);
+      break;
+    case 'Home':
+      step(-index);
+      break;
+    case 'End':
+      step(items.length - 1 - index);
+      break;
+    case '+':
+    case '=':
+      zoomTo(scale * 1.25, null, null, true);
+      break;
+    case '-':
+    case '_':
+      zoomTo(scale / 1.25, null, null, true);
+      break;
+    case '0':
+      computeFit();
+      applyTransform(true);
+      updateInfo();
+      break;
+    case '1':
+      zoomTo(1, null, null, true);
+      break;
+    case 'r':
+    case 'R':
+      rotate();
+      break;
+    case 't':
+    case 'T':
+      void toggleTextMode();
+      break;
+    default:
+      break;
+  }
+}
+
+function onStageClick(event) {
+  if (event.target !== refs?.stage) return;
+  if (Date.now() - lastDragEnd < 300) return;
+  if (text.active) {
+    clearTextSelection();
+    return;
+  }
+  closeViewer();
+}
+
+function onResize() {
+  if (!refs || !naturalWidth) return;
+  // 只有还停在适应比例时才跟着重排，用户自己放过大的图不打断
+  if (scale > fit * 1.02) return;
+  computeFit();
+  applyTransform(false);
+  updateInfo();
+}
+
+function bind() {
+  const { root, stage } = refs;
+  root.addEventListener('wheel', onWheel, { passive: false });
+  stage.addEventListener('pointerdown', onPointerDown);
+  stage.addEventListener('pointermove', onPointerMove);
+  stage.addEventListener('pointerup', onPointerUp);
+  stage.addEventListener('pointercancel', onPointerUp);
+  stage.addEventListener('click', onStageClick);
+  refs.img.addEventListener('load', handleLoad);
+  refs.img.addEventListener('error', handleError);
+  refs.prev.addEventListener('click', () => step(-1));
+  refs.next.addEventListener('click', () => step(1));
+  refs.zoomIn.addEventListener('click', () => zoomTo(scale * 1.25, null, null, true));
+  refs.zoomOut.addEventListener('click', () => zoomTo(scale / 1.25, null, null, true));
+  refs.zoom.addEventListener('click', () => toggleActualSize());
+  refs.fit.addEventListener('click', () => {
+    computeFit();
+    applyTransform(true);
+    updateInfo();
+  });
+  refs.rotate.addEventListener('click', rotate);
+  refs.text.addEventListener('click', () => void toggleTextMode());
+  refs.close.addEventListener('click', () => closeViewer());
+  refs.ocrCopy.addEventListener('click', () => void copySelection());
+  refs.ocrInsert.addEventListener('click', insertSelection);
+  refs.ocrTrans.addEventListener('click', () => void translateSelection());
+  refs.ocrAll.addEventListener('click', selectAllText);
+  refs.ocrExit.addEventListener('click', exitTextMode);
+  refs.transClose.addEventListener('click', hideTranslate);
+  refs.transCopy.addEventListener('click', () => void copyTranslation());
+  window.addEventListener('keydown', onKeyDown, true);
+  window.addEventListener('resize', onResize);
+}
+
+/* ------------------------------ 对外入口 ------------------------------ */
+
+/**
+ * 打开图片查看器。
+ * @param {object} options
+ * @param {Array<{src: string, label?: string}>} options.items 同一篇笔记里的图片
+ * @param {number} [options.index] 从第几张开始
+ * @param {(text: string) => void} [options.onInsert] 提供后才会出现「插入到笔记」
+ * @param {() => void} [options.onClose] 关闭后的回调，用于把焦点还给编辑器
+ * @returns {{ close: () => void } | null}
+ */
+export function openImageViewer(options) {
+  if (!core) throw new Error('图片查看器依赖未加载');
+  const list = Array.isArray(options?.items) ? options.items.filter((item) => item?.src) : [];
+  if (!list.length) return null;
+
+  if (refs) closeViewer();
+  textCache.clear();
+
+  items = list;
+  index = Math.min(Math.max(0, Math.floor(Number(options.index) || 0)), list.length - 1);
+  onInsert = typeof options.onInsert === 'function' ? options.onInsert : null;
+  onClose = typeof options.onClose === 'function' ? options.onClose : null;
+
+  const root = buildUi();
+  refs.ocrInsert.hidden = typeof onInsert !== 'function';
+  document.body.append(root);
+  renderItem();
+  bind();
+  // 首帧后再加 is-open，遮罩才有淡入
+  requestAnimationFrame(() => refs?.root.classList.add('is-open'));
+  refs.close.focus({ preventScroll: true });
+
+  return { close: closeViewer };
+}
+
+export function closeViewer() {
+  if (!refs) return;
+  exitTextMode();
+  hideTranslate();
+
+  window.removeEventListener('keydown', onKeyDown, true);
+  window.removeEventListener('resize', onResize);
+  window.clearTimeout(animationTimer);
+  window.clearTimeout(toastTimer);
+
+  const root = refs.root;
+  refs = null;
+  root.classList.remove('is-open');
+  window.setTimeout(() => root.remove(), 200);
+
+  items = [];
+  index = 0;
+  naturalWidth = 0;
+  naturalHeight = 0;
+  textCache.clear();
+  wordNodes = new Map();
+  text = { active: false, loading: false, lines: [], picks: [], drag: null };
+  pointers = new Map();
+  drag = null;
+  pinch = null;
+
+  const done = onClose;
+  onInsert = null;
+  onClose = null;
+  if (typeof done === 'function') done();
+}

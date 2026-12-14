@@ -1287,21 +1287,41 @@
 
   /* ------------------------------ 划词翻译 ------------------------------ */
 
+  /** 内置翻译可用但不一定装了模型，迟迟不回就转 AI，避免一直停在「正在翻译…」 */
+  function withTimeout(promise, ms) {
+    return new Promise((resolve, reject) => {
+      const timer = window.setTimeout(() => resolve(''), ms);
+      promise.then(
+        (value) => {
+          window.clearTimeout(timer);
+          resolve(value);
+        },
+        (error) => {
+          window.clearTimeout(timer);
+          reject(error);
+        }
+      );
+    });
+  }
+
+  async function builtinTranslate(value) {
+    if (typeof Translator === 'undefined') return '';
+    const availability = await Translator.availability({ sourceLanguage: 'en', targetLanguage: 'zh' });
+    if (availability !== 'available' && availability !== 'readily') return '';
+    if (!builtinTranslator) {
+      builtinTranslator = await Translator.create({ sourceLanguage: 'en', targetLanguage: 'zh' });
+    }
+    const output = await builtinTranslator.translate(value);
+    return output ? String(output).trim() : '';
+  }
+
   async function translateText(value) {
     // 内置翻译走本机模型，离线、不把选中内容发出去
-    if (typeof Translator !== 'undefined') {
-      try {
-        const availability = await Translator.availability({ sourceLanguage: 'en', targetLanguage: 'zh' });
-        if (availability === 'available' || availability === 'readily') {
-          if (!builtinTranslator) {
-            builtinTranslator = await Translator.create({ sourceLanguage: 'en', targetLanguage: 'zh' });
-          }
-          const output = await builtinTranslator.translate(value);
-          if (output) return String(output).trim();
-        }
-      } catch {
-        /* 内置模型不可用就退回 AI 精翻 */
-      }
+    try {
+      const local = await withTimeout(builtinTranslate(value), 8000);
+      if (local) return local;
+    } catch {
+      /* 内置模型不可用就退回 AI 精翻 */
     }
 
     const response = await chrome.runtime.sendMessage({ type: 'rb:page-translate', texts: [value] });
