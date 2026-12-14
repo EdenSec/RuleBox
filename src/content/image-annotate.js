@@ -639,13 +639,14 @@
       return 'move';
     }
 
-    /** 命中已有文字：从后往前找，后画的压在上面 */
-    function pickTextAt(point) {
+    /** 命中已有文字：从后往前找，后画的压在上面；extraScreenPad 用来放宽双击的命中范围 */
+    function pickTextAt(point, extraScreenPad) {
+      const extra = extraScreenPad ? extraScreenPad / viewScale() : 0;
       for (let at = ops.length - 1; at >= 0; at -= 1) {
         const op = ops[at];
         if (op.tool !== 'text') continue;
         const box = textBoxOf(op);
-        const pad = Math.max(4, strokeSize());
+        const pad = Math.max(4, strokeSize()) + extra;
         if (
           point.x >= box.x - pad && point.x <= box.x + box.w + pad &&
           point.y >= box.y - pad && point.y <= box.y + box.h + pad
@@ -873,7 +874,8 @@
       event.preventDefault();
       event.stopPropagation();
       if (tool !== 'text') return;
-      const hit = pickTextAt(toImagePoint(event));
+      // 双击是"改字"的入口，命中范围放宽 10 屏幕像素，小字也点得中
+      const hit = pickTextAt(toImagePoint(event), 10);
       if (hit >= 0) openTextInput(null, hit);
     }
 
@@ -1285,6 +1287,7 @@
         h('button', { type: 'button', class: 'rb-gip-anno-tbtn', 'data-action': 'fontMinus', title: '字号调小（[）' }, 'A−'),
         label,
         h('button', { type: 'button', class: 'rb-gip-anno-tbtn', 'data-action': 'fontPlus', title: '字号调大（]）' }, 'A+'),
+        h('button', { type: 'button', class: 'rb-gip-anno-tbtn', 'data-action': 'textEdit', title: '改这段文字（双击文字同效）' }, '编辑'),
         h('button', { type: 'button', class: 'rb-gip-anno-tbtn', 'data-action': 'textRemove', title: '删除这段文字（Delete）' }, '删除')
       ]);
       // 按住这条工具条不能把输入框顶掉：阻止默认行为就不会失焦
@@ -1326,6 +1329,9 @@
       const size = input ? inputSize : op.size;
       const label = textBar.querySelector('[data-role="anno-size"]');
       if (label) label.textContent = String(Math.round(size));
+      // 已经在输入框里时不需要"编辑"按钮
+      const editBtn = textBar.querySelector('[data-action="textEdit"]');
+      if (editBtn) editBtn.hidden = Boolean(input);
       let anchor = null;
       if (input && inputBox) {
         const rect = inputBox.getBoundingClientRect();
@@ -1382,7 +1388,9 @@
       const action = target.getAttribute('data-action');
       if (action === 'fontPlus') changeTextSize(Math.max(2, Math.round((input ? inputSize : activeTextOp()?.size || 20) * 0.15)));
       else if (action === 'fontMinus') changeTextSize(-Math.max(2, Math.round((input ? inputSize : activeTextOp()?.size || 20) * 0.15)));
-      else if (action === 'textRemove') removeActiveText();
+      else if (action === 'textEdit') {
+        if (selectedText != null) openTextInput(null, selectedText);
+      } else if (action === 'textRemove') removeActiveText();
     }
 
     /* ------------------------------ 对外接口 ------------------------------ */
@@ -1529,7 +1537,14 @@
       }
       if ((event.key === '[' || event.key === ']') && !input && selectedText != null) {
         event.preventDefault();
-        changeTextSize(event.key === ']' ? Math.max(2, Math.round((activeTextOp()?.size || 20) * 0.15)) : -Math.max(2, Math.round((activeTextOp()?.size || 20) * 0.15)));
+        const step = Math.max(2, Math.round((activeTextOp()?.size || 20) * 0.15));
+        changeTextSize(event.key === ']' ? step : -step);
+        return true;
+      }
+      // 选中文字按回车直接改字，不用去双击找位置
+      if (event.key === 'Enter' && !input && selectedText != null) {
+        event.preventDefault();
+        openTextInput(null, selectedText);
         return true;
       }
       if ((event.key === 'Delete' || event.key === 'Backspace') && selectedText != null) {

@@ -982,7 +982,7 @@ html.rb-gip-on .markdown-body img.rb-gip-zoomable {
   padding: 0;
   border: 0;
   border-radius: 2px;
-  background: rgba(11, 13, 16, 0.62);
+  background: rgba(11, 13, 16, 0.16);
   font-family: "HarmonyOS Sans SC", "MiSans", "PingFang SC", "Noto Sans SC", "Source Han Sans SC", "Microsoft YaHei", "Segoe UI", Arial, sans-serif;
   font-weight: 600;
   resize: none;
