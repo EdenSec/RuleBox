@@ -744,7 +744,7 @@ function selectionToText(range) {
 }
 
 function hideSelbar() {
-  if (refs) refs.selbar.hidden = true;
+  if (refs?.selbar) refs.selbar.hidden = true;
   selectionText = '';
 }
 
@@ -765,7 +765,7 @@ function readSelection() {
 
 /** 选区一变就跟着摆位置；靠近视口边缘时夹回来，避免浮条跑出屏幕 */
 function onSelectionChange() {
-  if (!refs) return;
+  if (!refs?.selbar || !refs.selStatus) return;
   const picked = readSelection();
   if (!picked) {
     hideSelbar();
