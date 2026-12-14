@@ -385,6 +385,8 @@ body:not(.is-bilingual) .rb-para-src {
   font-size: 11px;
   line-height: 1.5;
   color: var(--rb-warn);
+  /* 这是给人看的提示，不是正文：划选复制译文时不要把它一起带走 */
+  user-select: none;
 }
 
 /* 公式、表格碎片这类不翻译的内容，用等宽字形保留原样 */

@@ -147,7 +147,22 @@ export function htmlToPlainText(html) {
 /** 生成导出用的文件名（不含扩展名） */
 function noteBaseName(note) {
   const fallback = '未命名笔记';
-  return sanitizeFilename(note?.title || fallback, fallback);
+  return sanitizeFilename(exportTitle(note) || fallback, fallback);
+}
+
+/** 自动取的标题会带省略号，导出时去掉，免得标题和文件名看着像被截断 */
+function exportTitle(note) {
+  return String(note?.title || '').trim().replace(/…+$/, '').trim();
+}
+
+/** 标题本来就是正文首行时，导出的正文前面不要再重复一遍 */
+function titleEchoesBody(title, plainText) {
+  if (!title) return false;
+  const first = String(plainText || '')
+    .split('\n')
+    .map((line) => line.trim())
+    .find(Boolean) || '';
+  return Boolean(first) && (first === title || first.startsWith(title));
 }
 
 /** 打开系统保存对话框；不支持或被策略拒绝时退回浏览器下载 */
@@ -187,10 +202,12 @@ async function writeTarget(target, data, filename, mime) {
 /* ------------------------------------------------------------------ */
 
 function buildTxt(note) {
-  const title = String(note?.title || '').trim();
+  const title = exportTitle(note);
   // 先清洗再转文本：避免脚本内容被当作正文导出，远程图片也不会混进 TXT
   const body = htmlToPlainText(sanitizeNoteHtml(note?.html || ''));
-  return `${title ? `${title}\n\n` : ''}${body}\n`;
+  const heading = title && !titleEchoesBody(title, body) ? `${title}\n\n` : '';
+  // 开头写 BOM：Windows 记事本、Excel 这类老工具不会把中文认成乱码
+  return `\uFEFF${heading}${body}\n`;
 }
 
 export async function exportNoteAsTxt(note) {
@@ -599,8 +616,11 @@ async function buildDocx(note) {
   const context = { images, imageId: 0 };
   const blocks = [];
 
-  const title = String(note?.title || '').trim();
-  if (title) blocks.push(paragraph([run(title, { bold: true, size: 32 })], { spacingAfter: 240 }));
+  const title = exportTitle(note);
+  const plain = htmlToPlainText(container.innerHTML);
+  if (title && !titleEchoesBody(title, plain)) {
+    blocks.push(paragraph([run(title, { bold: true, size: 32 })], { spacingAfter: 240 }));
+  }
   walkBlocks(container, blocks, context);
   if (!blocks.length) blocks.push(paragraph([run('（无正文）', { italic: true })]));
 
@@ -623,6 +643,7 @@ async function buildDocx(note) {
     `<Default Extension="gif" ContentType="image/gif"/>` +
     `<Default Extension="webp" ContentType="image/webp"/>` +
     `<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>` +
+    `<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>` +
     `</Types>`;
 
   const rootRels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
@@ -633,16 +654,30 @@ async function buildDocx(note) {
   const imageList = Array.from(images.values());
   const documentRels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
     `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+    `<Relationship Id="rIdStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>` +
     imageList
       .map((info) => `<Relationship Id="${info.relId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/${info.fileName}"/>`)
       .join('') +
     `</Relationships>`;
+
+  // 带上默认样式：中文按等线、西文按 Calibri，公式里的数学斜体也能落到有字形的字体上
+  const stylesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+    `<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">` +
+    `<w:docDefaults><w:rPrDefault><w:rPr>` +
+    `<w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="等线" w:cs="Calibri"/>` +
+    `<w:sz w:val="22"/><w:szCs w:val="22"/>` +
+    `</w:rPr></w:rPrDefault>` +
+    `<w:pPrDefault><w:pPr><w:spacing w:line="300" w:lineRule="auto"/></w:pPr></w:pPrDefault>` +
+    `</w:docDefaults>` +
+    `<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style>` +
+    `</w:styles>`;
 
   const encoder = new TextEncoder();
   const files = [
     { name: '[Content_Types].xml', data: encoder.encode(contentTypes) },
     { name: '_rels/.rels', data: encoder.encode(rootRels) },
     { name: 'word/document.xml', data: encoder.encode(documentXml) },
+    { name: 'word/styles.xml', data: encoder.encode(stylesXml) },
     { name: 'word/_rels/document.xml.rels', data: encoder.encode(documentRels) },
     ...imageList.map((info) => ({ name: `word/media/${info.fileName}`, data: info.bytes }))
   ];
@@ -693,12 +728,13 @@ const PRINT_CSS =
 
 /** 打印文档的标题、样式与正文；标签页打印与隐藏 iframe 打印共用同一份结构 */
 export function buildPrintDocument(note) {
-  const title = String(note?.title || '').trim() || '未命名笔记';
+  const title = exportTitle(note) || '未命名笔记';
   const body = sanitizeNoteHtml(note?.html || '');
+  const echo = titleEchoesBody(exportTitle(note), htmlToPlainText(body));
   return {
     title,
     css: PRINT_CSS,
-    bodyHtml: (note?.title ? `<h1 class="doc-title">${escapeXml(title)}</h1>` : '') + `<article>${body}</article>`
+    bodyHtml: (note?.title && !echo ? `<h1 class="doc-title">${escapeXml(title)}</h1>` : '') + `<article>${body}</article>`
   };
 }
 
