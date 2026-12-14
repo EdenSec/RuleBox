@@ -6,7 +6,8 @@
  * 2. Node 单元测试用 vm 运行同一份文件并取 module.exports，
  *    避免把判定逻辑复制两份、改一处漏一处。
  *
- * 只放与 DOM 无关的计算：地址判定、文件名、适应比例、缩放锚点、平移边界。
+ * 只放与 DOM 无关的计算：地址判定、文件名、适应比例、缩放锚点、平移边界、
+ * 文字层的框选命中与文本拼接。
  */
 
 (function (root) {
@@ -222,6 +223,153 @@
     return `${Math.round(value * 100)}%`;
   }
 
+  /* ------------------------------------------------------------------ */
+  /* 图片文字层                                                          */
+  /* 文字框、坐标统一用相对整张图的 0~1 比例，与图片显示尺寸、缩放无关。      */
+  /* ------------------------------------------------------------------ */
+
+  const CJK_RE = /[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef\u3000-\u303f]/;
+  /** 这些标点前面不加空格，否则中文里会出现「你好 ，世界」 */
+  const NO_SPACE_HEAD = /^[，。、；：！？）》」』】…—·%]/;
+  /** 这些标点后面不加空格 */
+  const NO_SPACE_TAIL = /[（《「『【]$/;
+
+  function clamp01(value) {
+    const number = Number(value);
+    if (!Number.isFinite(number)) return 0;
+    return Math.min(1, Math.max(0, number));
+  }
+
+  /** 两个点围成的选区，允许反向拖拽，结果夹在图片范围内 */
+  function ocrRectFromPoints(from, to) {
+    const x1 = clamp01(from?.x);
+    const y1 = clamp01(from?.y);
+    const x2 = clamp01(to?.x);
+    const y2 = clamp01(to?.y);
+    return {
+      x: Math.min(x1, x2),
+      y: Math.min(y1, y2),
+      w: Math.abs(x2 - x1),
+      h: Math.abs(y2 - y1)
+    };
+  }
+
+  function boxOf(word) {
+    return {
+      x: Number(word?.x) || 0,
+      y: Number(word?.y) || 0,
+      w: Math.max(0, Number(word?.w) || 0),
+      h: Math.max(0, Number(word?.h) || 0)
+    };
+  }
+
+  /** 点是否落在某个词上；pad 是相对整图的比例，手指点选时留一点容错 */
+  function ocrPickAt(lines, point, pad = 0.004) {
+    const list = Array.isArray(lines) ? lines : [];
+    const px = clamp01(point?.x);
+    const py = clamp01(point?.y);
+    const margin = Math.max(0, Number(pad) || 0);
+    for (let li = 0; li < list.length; li += 1) {
+      const words = Array.isArray(list[li]?.words) ? list[li].words : [];
+      for (let wi = 0; wi < words.length; wi += 1) {
+        const box = boxOf(words[wi]);
+        if (
+          px >= box.x - margin && px <= box.x + box.w + margin &&
+          py >= box.y - margin && py <= box.y + box.h + margin
+        ) {
+          return { line: li, word: wi };
+        }
+      }
+    }
+    return null;
+  }
+
+  function ocrLinePicks(lines, lineIndex) {
+    const index = Math.floor(Number(lineIndex));
+    const words = Array.isArray(lines?.[index]?.words) ? lines[index].words : [];
+    return words.map((_, wi) => ({ line: index, word: wi }));
+  }
+
+  function ocrAllPicks(lines) {
+    const picks = [];
+    const list = Array.isArray(lines) ? lines : [];
+    list.forEach((line, li) => {
+      const words = Array.isArray(line?.words) ? line.words : [];
+      words.forEach((_, wi) => picks.push({ line: li, word: wi }));
+    });
+    return picks;
+  }
+
+  /** 选区内覆盖到一定比例的词才算选中，避免只擦到边就算进去 */
+  function ocrPicksInRect(lines, rect, minOverlap = 0.4) {
+    const list = Array.isArray(lines) ? lines : [];
+    const area = ocrRectFromPoints(
+      { x: rect?.x, y: rect?.y },
+      { x: (Number(rect?.x) || 0) + (Number(rect?.w) || 0), y: (Number(rect?.y) || 0) + (Number(rect?.h) || 0) }
+    );
+    const threshold = Math.min(0.95, Math.max(0.05, Number(minOverlap) || 0.4));
+    const picks = [];
+    if (area.w <= 0 || area.h <= 0) return picks;
+
+    list.forEach((line, li) => {
+      const words = Array.isArray(line?.words) ? line.words : [];
+      words.forEach((word, wi) => {
+        const box = boxOf(word);
+        const own = box.w * box.h;
+        if (own <= 0) return;
+        const overlapW = Math.min(area.x + area.w, box.x + box.w) - Math.max(area.x, box.x);
+        const overlapH = Math.min(area.y + area.h, box.y + box.h) - Math.max(area.y, box.y);
+        if (overlapW <= 0 || overlapH <= 0) return;
+        if ((overlapW * overlapH) / own >= threshold) picks.push({ line: li, word: wi });
+      });
+    });
+    return picks;
+  }
+
+  function shouldJoinWithSpace(previous, next) {
+    if (!previous || !next) return false;
+    const tail = previous.slice(-1);
+    const head = next.slice(0, 1);
+    if (NO_SPACE_TAIL.test(previous) || NO_SPACE_HEAD.test(next)) return false;
+    // 中英文混排：两侧都是中文就不加空格，都是西文才加
+    if (CJK_RE.test(tail) || CJK_RE.test(head)) return false;
+    return true;
+  }
+
+  function pickKey(pick) {
+    return `${Number(pick?.line)}:${Number(pick?.word)}`;
+  }
+
+  /**
+   * 把选中的词拼成可直接粘贴的文本：
+   * 按行分组、组内按横坐标排序，中文不加空格，西文单词之间补空格。
+   */
+  function ocrComposeText(lines, picks) {
+    const list = Array.isArray(lines) ? lines : [];
+    const selected = new Set((Array.isArray(picks) ? picks : []).map(pickKey));
+    if (!selected.size) return '';
+
+    const output = [];
+    list.forEach((line, li) => {
+      const words = Array.isArray(line?.words) ? line.words : [];
+      const chosen = words
+        .map((word, wi) => ({ word, wi }))
+        .filter(({ wi }) => selected.has(`${li}:${wi}`))
+        .sort((a, b) => (Number(a.word?.x) || 0) - (Number(b.word?.x) || 0))
+        .map(({ word }) => String(word?.text || '').trim())
+        .filter(Boolean);
+      if (!chosen.length) return;
+
+      let text = chosen[0];
+      for (let i = 1; i < chosen.length; i += 1) {
+        text += shouldJoinWithSpace(chosen[i - 1], chosen[i]) ? ` ${chosen[i]}` : chosen[i];
+      }
+      output.push(text);
+    });
+
+    return output.join('\n').trim();
+  }
+
   const api = {
     isImageUrl,
     isDirectImageUrl,
@@ -237,7 +385,13 @@
     nextIndex,
     stepScale,
     normalizeRotation,
-    formatPercent
+    formatPercent,
+    ocrRectFromPoints,
+    ocrPickAt,
+    ocrLinePicks,
+    ocrAllPicks,
+    ocrPicksInRect,
+    ocrComposeText
   };
 
   root.RuleBoxImagePreviewCore = api;

@@ -158,3 +158,81 @@ test('设置里默认开启，只有显式关闭才生效', () => {
   assert.equal(mergeSettings({ features: {} }).features.githubImagePreview, true);
   assert.equal(mergeSettings({ features: { githubImagePreview: false } }).features.githubImagePreview, false);
 });
+
+/* ------------------------------ 文字层 ------------------------------ */
+
+// 相对坐标：三行文字，坐标与识别服务返回的口径一致
+const OCR_LINES = [
+  {
+    text: 'hello world',
+    words: [
+      { text: 'hello', x: 0.10, y: 0.10, w: 0.10, h: 0.04 },
+      { text: 'world', x: 0.21, y: 0.10, w: 0.10, h: 0.04 }
+    ]
+  },
+  {
+    text: '你好世界',
+    words: [
+      { text: '你', x: 0.10, y: 0.20, w: 0.05, h: 0.05 },
+      { text: '好', x: 0.15, y: 0.20, w: 0.05, h: 0.05 },
+      { text: '，', x: 0.20, y: 0.21, w: 0.02, h: 0.03 },
+      { text: '世界', x: 0.22, y: 0.20, w: 0.10, h: 0.05 }
+    ]
+  }
+];
+
+test('框选区域允许反向拖拽，并夹在图片范围内', () => {
+  const forward = core.ocrRectFromPoints({ x: 0.2, y: 0.3 }, { x: 0.6, y: 0.5 });
+  assert.equal(forward.x, 0.2);
+  assert.equal(forward.y, 0.3);
+  assert.ok(Math.abs(forward.w - 0.4) < 1e-9);
+  assert.ok(Math.abs(forward.h - 0.2) < 1e-9);
+
+  const backward = core.ocrRectFromPoints({ x: 0.9, y: 0.8 }, { x: -0.2, y: 0.4 });
+  assert.equal(backward.x, 0);
+  assert.equal(backward.y, 0.4);
+  assert.equal(backward.w, 0.9);
+
+  const empty = core.ocrRectFromPoints({}, {});
+  assert.equal(empty.w, 0);
+  assert.equal(empty.h, 0);
+});
+
+test('点选命中最近的词，点空白不选中', () => {
+  const hit = core.ocrPickAt(OCR_LINES, { x: 0.12, y: 0.11 });
+  assert.equal(hit.line, 0);
+  assert.equal(hit.word, 0);
+  assert.equal(core.ocrPickAt(OCR_LINES, { x: 0.5, y: 0.9 }), null);
+  // 手指点偏一点也能命中
+  assert.equal(core.ocrPickAt(OCR_LINES, { x: 0.098, y: 0.125 })?.line, 0);
+  assert.deepEqual(core.ocrLinePicks(OCR_LINES, 1).length, 4);
+  assert.deepEqual(core.ocrAllPicks(OCR_LINES).length, 6);
+});
+
+test('框选按覆盖比例挑选词', () => {
+  // 只压住第一行左半边的 hello
+  const picks = core.ocrPicksInRect(OCR_LINES, { x: 0.10, y: 0.095, w: 0.11, h: 0.05 });
+  assert.equal(picks.length, 1);
+  assert.equal(picks[0].line, 0);
+  assert.equal(picks[0].word, 0);
+
+  // 只擦到词的一角不算选中
+  assert.equal(core.ocrPicksInRect(OCR_LINES, { x: 0.195, y: 0.135, w: 0.01, h: 0.005 }).length, 0);
+  // 空选区不选中任何词
+  assert.equal(core.ocrPicksInRect(OCR_LINES, { x: 0, y: 0, w: 0, h: 0 }).length, 0);
+});
+
+test('选中文本按行拼接：西文补空格、中文与标点不补', () => {
+  assert.equal(core.ocrComposeText(OCR_LINES, core.ocrAllPicks(OCR_LINES)), 'hello world\n你好，世界');
+  assert.equal(
+    core.ocrComposeText(OCR_LINES, [{ line: 0, word: 1 }]),
+    'world'
+  );
+  // 只选中文行，标点两侧也不出现空格
+  assert.equal(
+    core.ocrComposeText(OCR_LINES, core.ocrLinePicks(OCR_LINES, 1)),
+    '你好，世界'
+  );
+  assert.equal(core.ocrComposeText(OCR_LINES, []), '');
+  assert.equal(core.ocrComposeText([], [{ line: 0, word: 0 }]), '');
+});

@@ -34,6 +34,10 @@
   const SWIPE_DISTANCE = 80;
   const DOUBLE_TAP_MS = 320;
   const ANIMATION_MS = 220;
+  const DEFAULT_HINT = '滚轮缩放 · 双击切换 · ← → 换图 · Esc 关闭';
+  const TEXT_HINT = '拖选文字复制 · Ctrl+A 全选 · Esc 退出文字层';
+  /** 文字层缓存上限：翻很多图时不至于一直占内存 */
+  const TEXT_CACHE_MAX = 12;
 
   let enabled = false;
   let host = null;
@@ -71,6 +75,19 @@
 
   let previousFocus = null;
   let scrollLock = null;
+
+  // 文字层：识别结果按图片地址缓存，切回来不用重新识别
+  const textCache = new Map();
+  let text = {
+    active: false,
+    loading: false,
+    lines: [],
+    picks: [],
+    drag: null
+  };
+  let wordNodes = new Map();
+  let builtinTranslator = null;
+  let lastTranslation = '';
 
   void boot();
 
@@ -255,7 +272,8 @@
     rotate: ['M16 10a6 6 0 1 1-2.2-4.6', 'M16 3.5V7h-3.5'],
     download: ['M10 3v9', 'M6.5 8.5 10 12l3.5-3.5', 'M4 16h12'],
     link: ['M8.5 11.5l3-3', 'M7.5 6.5 9 5a3 3 0 0 1 4.2 4.2l-1.5 1.5', 'M12.5 13.5 11 15a3 3 0 0 1-4.2-4.2l1.5-1.5'],
-    external: ['M11.5 4H16v4.5', 'M16 4l-6.5 6.5', 'M14 12.5V15a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h2.5']
+    external: ['M11.5 4H16v4.5', 'M16 4l-6.5 6.5', 'M14 12.5V15a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h2.5'],
+    text: ['M4 6h12', 'M4 10h12', 'M4 14h7']
   };
 
   function toolButton(role, label, paths) {
@@ -287,6 +305,14 @@
       toolButton('zoom-in', '放大（+）', ICONS.plus),
       toolButton('fit', '适应窗口（0）', ICONS.fit),
       toolButton('rotate', '旋转（R）', ICONS.rotate),
+      h('button', {
+        type: 'button',
+        class: 'rb-gip-btn rb-gip-textbtn',
+        'data-role': 'text',
+        title: '识别图片文字，可直接划选复制（T）',
+        'aria-label': '识别图片文字',
+        'aria-pressed': 'false'
+      }, icon(ICONS.text)),
       toolButton('download', '下载图片（D）', ICONS.download),
       toolButton('copy', '复制图片地址', ICONS.link),
       toolButton('open', '在新标签打开原图', ICONS.external)
@@ -316,7 +342,9 @@
       'data-role': 'error-open'
     }, '打开原图');
     const error = h('div', { class: 'rb-gip-error', 'data-role': 'error', hidden: true }, [errorText, errorOpen]);
-    const stage = h('div', { class: 'rb-gip-stage', 'data-role': 'stage' }, [img, spinner, error]);
+    // 文字层与图片共用同一套变换，识别出的词框直接按原图像素定位
+    const textlayer = h('div', { class: 'rb-gip-textlayer', 'data-role': 'textlayer', hidden: true });
+    const stage = h('div', { class: 'rb-gip-stage', 'data-role': 'stage' }, [img, textlayer, spinner, error]);
 
     const prev = h('button', {
       type: 'button',
@@ -335,11 +363,39 @@
 
     const info = h('span', { class: 'rb-gip-info', 'data-role': 'info' });
     const thumbs = h('div', { class: 'rb-gip-thumbs', 'data-role': 'thumbs' });
-    const hint = h('span', { class: 'rb-gip-hint', text: '滚轮缩放 · 双击切换 · ← → 换图 · Esc 关闭' });
+    const hint = h('span', { class: 'rb-gip-hint', 'data-role': 'hint', text: DEFAULT_HINT });
     const footer = h('div', { class: 'rb-gip-footer' }, [
       h('div', { class: 'rb-gip-footer-main' }, [info]),
       thumbs,
       hint
+    ]);
+
+    const ocrStatus = h('span', { class: 'rb-gip-ocr-status', 'data-role': 'ocr-status', text: '拖选文字，或点一下整行' });
+    const ocrCopy = h('button', { type: 'button', class: 'rb-gip-action', 'data-role': 'ocr-copy', disabled: true }, '复制');
+    const ocrTrans = h('button', { type: 'button', class: 'rb-gip-action', 'data-role': 'ocr-trans', disabled: true }, '翻译');
+    const ocrAll = h('button', { type: 'button', class: 'rb-gip-action', 'data-role': 'ocr-all', disabled: true }, '全选');
+    const ocrExit = h('button', { type: 'button', class: 'rb-gip-action', 'data-role': 'ocr-exit' }, '退出文字层');
+    const ocrBar = h('div', { class: 'rb-gip-ocrbar', 'data-role': 'ocrbar', hidden: true }, [
+      ocrStatus,
+      h('div', { class: 'rb-gip-ocr-actions' }, [ocrCopy, ocrTrans, ocrAll, ocrExit])
+    ]);
+
+    const transText = h('p', { class: 'rb-gip-trans-text', 'data-role': 'trans-text' });
+    const transCopy = h('button', { type: 'button', class: 'rb-gip-action', 'data-role': 'trans-copy' }, '复制译文');
+    const transClose = h('button', {
+      type: 'button',
+      class: 'rb-gip-btn',
+      'data-role': 'trans-close',
+      title: '关闭译文',
+      'aria-label': '关闭译文'
+    }, icon(ICONS.close));
+    const trans = h('div', { class: 'rb-gip-trans', 'data-role': 'trans', hidden: true }, [
+      h('div', { class: 'rb-gip-trans-head' }, [
+        h('span', { class: 'rb-gip-trans-title', text: '译文' }),
+        transClose
+      ]),
+      transText,
+      h('div', { class: 'rb-gip-trans-foot' }, [transCopy])
     ]);
 
     const toast = h('div', { class: 'rb-gip-toast', 'data-role': 'toast', role: 'status', hidden: true });
@@ -352,7 +408,7 @@
       'aria-modal': 'true',
       'aria-label': '图片预览',
       hidden: true
-    }, [backdrop, stage, topbar, prev, next, footer, toast]);
+    }, [backdrop, stage, topbar, prev, next, footer, ocrBar, trans, toast]);
 
     (document.body || document.documentElement).append(host);
 
@@ -379,6 +435,19 @@
       next,
       info,
       thumbs,
+      hint,
+      text: host.querySelector('[data-role="text"]'),
+      textlayer,
+      ocrbar: ocrBar,
+      ocrStatus,
+      ocrCopy,
+      ocrTrans,
+      ocrAll,
+      ocrExit,
+      trans,
+      transText,
+      transCopy,
+      transClose,
       toast
     };
 
@@ -412,8 +481,21 @@
     refs.stage.addEventListener('click', (event) => {
       if (event.target !== refs.stage) return;
       if (Date.now() - lastDragEnd < 300) return;
+      // 文字层开着时，点空白只取消选区，不关灯箱
+      if (text.active) {
+        clearTextSelection();
+        return;
+      }
       closePreview();
     });
+
+    refs.text.addEventListener('click', () => void toggleTextMode());
+    refs.ocrCopy.addEventListener('click', () => void copySelection());
+    refs.ocrTrans.addEventListener('click', () => void translateSelection());
+    refs.ocrAll.addEventListener('click', selectAllText);
+    refs.ocrExit.addEventListener('click', exitTextMode);
+    refs.transClose.addEventListener('click', hideTranslate);
+    refs.transCopy.addEventListener('click', () => void copyTranslation());
 
     refs.thumbs.addEventListener('click', (event) => {
       const target = event.target;
@@ -462,6 +544,10 @@
   function renderItem() {
     const item = gallery[index];
     if (!item) return;
+
+    // 换图时文字层必须清掉，否则会把上一张的框留在新图上
+    exitTextMode();
+    hideTranslate();
 
     rotation = 0;
     naturalWidth = 0;
@@ -607,6 +693,11 @@
     const next = `translate(-50%, -50%) translate(${round(tx)}px, ${round(ty)}px) scale(${round(scale, 4)}) rotate(${rotation}deg)`;
     img.classList.toggle('is-animating', Boolean(animate));
     img.style.transform = next;
+    // 文字层与图片用同一串变换，缩放、平移、旋转时词框才会一直贴着原文字
+    if (text.active && refs.textlayer) {
+      refs.textlayer.classList.toggle('is-animating', Boolean(animate));
+      refs.textlayer.style.transform = next;
+    }
     if (animate) {
       window.clearTimeout(animationTimer);
       animationTimer = window.setTimeout(() => {
@@ -703,7 +794,12 @@
     if (!open || !naturalWidth) return;
     if (event.pointerType === 'mouse' && event.button !== 0) return;
     const target = event.target;
-    if (target instanceof Element && target.closest('.rb-gip-btn, .rb-gip-nav')) return;
+    if (target instanceof Element && target.closest('.rb-gip-btn, .rb-gip-nav, .rb-gip-ocrbar')) return;
+
+    if (text.active) {
+      startTextDrag(event);
+      return;
+    }
 
     pointers.set(event.pointerId, { x: event.clientX, y: event.clientY, type: event.pointerType });
     try {
@@ -728,7 +824,12 @@
   }
 
   function onPointerMove(event) {
-    if (!open || !pointers.has(event.pointerId)) return;
+    if (!open) return;
+    if (text.drag && text.drag.pointerId === event.pointerId) {
+      updateTextDrag(event);
+      return;
+    }
+    if (!pointers.has(event.pointerId)) return;
     pointers.set(event.pointerId, { x: event.clientX, y: event.clientY, type: event.pointerType });
 
     if (pointers.size >= 2 && pinch) {
@@ -751,6 +852,10 @@
   }
 
   function onPointerUp(event) {
+    if (text.drag && text.drag.pointerId === event.pointerId) {
+      finishTextDrag(event);
+      return;
+    }
     if (!pointers.has(event.pointerId)) return;
     const moved = Boolean(drag?.moved) || Boolean(pinch);
     const point = pointers.get(event.pointerId) || { x: event.clientX, y: event.clientY, type: event.pointerType };
@@ -913,9 +1018,9 @@
     if (!opened) toast('浏览器拦截了新标签，请手动打开原图');
   }
 
-  function toast(text) {
+  function toast(value, duration = 2200) {
     if (!refs) return;
-    refs.toast.textContent = text;
+    refs.toast.textContent = value;
     refs.toast.hidden = false;
     refs.toast.classList.add('is-visible');
     window.clearTimeout(toastTimer);
@@ -924,7 +1029,326 @@
       window.setTimeout(() => {
         if (refs) refs.toast.hidden = true;
       }, 180);
-    }, 2200);
+    }, Math.max(1200, Number(duration) || 2200));
+  }
+
+  /* ------------------------------ 文字层 ------------------------------ */
+
+  /** 送识别的地址：优先原图，回退到当前显示的地址 */
+  function ocrSourceFor(item) {
+    if (!item) return '';
+    const candidate = String(item.originalUrl || item.previewUrl || '').trim();
+    if (!candidate) return '';
+    try {
+      return new URL(candidate, location.href).href;
+    } catch {
+      return '';
+    }
+  }
+
+  function looksChinese(value) {
+    const source = String(value || '');
+    if (!source) return false;
+    const cjk = (source.match(/[\u3400-\u9fff]/g) || []).length;
+    return cjk / source.length > 0.3;
+  }
+
+  async function toggleTextMode() {
+    if (!open || !naturalWidth) return;
+    if (text.active) {
+      exitTextMode();
+      return;
+    }
+    if (text.loading) return;
+
+    const source = ocrSourceFor(gallery[index]);
+    if (!source) {
+      toast('取不到图片地址，这张图暂不支持识别');
+      return;
+    }
+
+    // 同一张图识别过一次就直接复用，来回切图不会反复跑引擎
+    const cached = textCache.get(source);
+    if (cached) {
+      enterTextMode(cached);
+      return;
+    }
+
+    text.loading = true;
+    refs.text.classList.add('is-busy');
+    refs.text.disabled = true;
+    toast('正在识别文字，首次使用需要几秒…', 6000);
+    try {
+      const response = await chrome.runtime.sendMessage({ type: 'rb:ocr-image', source });
+      if (!response?.ok) throw new Error(response?.error || '文字识别失败，请稍后重试');
+      if (!open) return;
+
+      const result = {
+        lines: Array.isArray(response.lines) ? response.lines : [],
+        text: String(response.text || '')
+      };
+      if (!result.lines.length) {
+        // 拿不到文字框（例如纯竖排、手写体）时退化成整段复制，不让用户白等
+        if (result.text) {
+          const ok = await copyText(result.text);
+          toast(ok ? '识别完成，已复制全部文字' : '识别完成，但没有可框选的文字');
+        } else {
+          toast('这张图片里没有识别到文字');
+        }
+        return;
+      }
+      if (textCache.size >= TEXT_CACHE_MAX) {
+        textCache.delete(textCache.keys().next().value);
+      }
+      textCache.set(source, result);
+      enterTextMode(result);
+    } catch (error) {
+      toast(error?.message || '文字识别失败，请稍后重试', 3200);
+    } finally {
+      text.loading = false;
+      if (refs?.text) {
+        refs.text.classList.remove('is-busy');
+        refs.text.disabled = false;
+      }
+    }
+  }
+
+  function enterTextMode(result) {
+    if (!open || !refs) return;
+    text.active = true;
+    text.lines = Array.isArray(result?.lines) ? result.lines : [];
+    text.picks = [];
+    text.drag = null;
+    renderTextLayer();
+    refs.textlayer.hidden = false;
+    refs.ocrbar.hidden = false;
+    refs.text.classList.add('is-active');
+    refs.text.setAttribute('aria-pressed', 'true');
+    refs.hint.textContent = TEXT_HINT;
+    host.classList.add('is-textmode');
+    // 立即同步一次变换，文字层与图片从第一帧就重合
+    applyTransform(false);
+    updateTextStatus();
+  }
+
+  function renderTextLayer() {
+    const layer = refs?.textlayer;
+    if (!layer) return;
+    wordNodes = new Map();
+    layer.replaceChildren();
+    if (!naturalWidth || !naturalHeight) return;
+    layer.style.width = `${naturalWidth}px`;
+    layer.style.height = `${naturalHeight}px`;
+
+    const fragment = document.createDocumentFragment();
+    text.lines.forEach((line, li) => {
+      const words = Array.isArray(line?.words) ? line.words : [];
+      words.forEach((word, wi) => {
+        const node = h('span', { class: 'rb-gip-word', 'data-line': li, 'data-word': wi });
+        node.style.left = `${round((Number(word.x) || 0) * naturalWidth)}px`;
+        node.style.top = `${round((Number(word.y) || 0) * naturalHeight)}px`;
+        node.style.width = `${round((Number(word.w) || 0) * naturalWidth)}px`;
+        node.style.height = `${round((Number(word.h) || 0) * naturalHeight)}px`;
+        wordNodes.set(`${li}:${wi}`, node);
+        fragment.append(node);
+      });
+    });
+    layer.append(fragment);
+  }
+
+  /** 屏幕坐标 → 图片本地坐标（0~1），需要考虑缩放、平移与旋转 */
+  function screenToImage(clientX, clientY) {
+    const rect = refs.stage.getBoundingClientRect();
+    const centerX = rect.left + rect.width / 2 + tx;
+    const centerY = rect.top + rect.height / 2 + ty;
+    const rad = (rotation * Math.PI) / 180;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    const dx = clientX - centerX;
+    const dy = clientY - centerY;
+    const ratio = scale > 0 ? scale : 1;
+    const localX = (dx * cos + dy * sin) / ratio + naturalWidth / 2;
+    const localY = (-dx * sin + dy * cos) / ratio + naturalHeight / 2;
+    return {
+      x: naturalWidth ? localX / naturalWidth : 0,
+      y: naturalHeight ? localY / naturalHeight : 0
+    };
+  }
+
+  function paintSelection() {
+    const selected = new Set(text.picks.map((pick) => `${pick.line}:${pick.word}`));
+    wordNodes.forEach((node, key) => {
+      node.classList.toggle('is-selected', selected.has(key));
+    });
+    updateTextStatus();
+  }
+
+  function updateTextStatus() {
+    if (!refs) return;
+    const composed = core.ocrComposeText(text.lines, text.picks);
+    refs.ocrStatus.textContent = composed ? `已选 ${composed.length} 字` : '拖选文字，或点一下整行';
+    refs.ocrCopy.disabled = !composed;
+    refs.ocrTrans.disabled = !composed;
+    refs.ocrAll.disabled = !text.lines.length;
+  }
+
+  function clearTextSelection() {
+    text.picks = [];
+    paintSelection();
+  }
+
+  function selectAllText() {
+    if (!text.active) return;
+    text.picks = core.ocrAllPicks(text.lines);
+    paintSelection();
+  }
+
+  function exitTextMode() {
+    if (!text.active) {
+      if (refs) refs.textlayer.hidden = true;
+      return;
+    }
+    text.active = false;
+    text.lines = [];
+    text.picks = [];
+    text.drag = null;
+    wordNodes = new Map();
+    if (refs) {
+      refs.textlayer.replaceChildren();
+      refs.textlayer.hidden = true;
+      refs.textlayer.style.transform = '';
+      refs.textlayer.style.width = '';
+      refs.textlayer.style.height = '';
+      refs.ocrbar.hidden = true;
+      refs.text.classList.remove('is-active');
+      refs.text.setAttribute('aria-pressed', 'false');
+      refs.hint.textContent = DEFAULT_HINT;
+    }
+    host?.classList.remove('is-textmode');
+  }
+
+  function startTextDrag(event) {
+    if (!wordNodes.size) return;
+    text.drag = {
+      pointerId: event.pointerId,
+      from: screenToImage(event.clientX, event.clientY),
+      moved: false
+    };
+    // 文字层里的拖动只做框选，不参与平移 / 捏合
+    pointers = new Map();
+    drag = null;
+    pinch = null;
+    try {
+      refs.stage.setPointerCapture(event.pointerId);
+    } catch {
+      /* 不支持指针捕获时仍可用，只是滑出舞台会断 */
+    }
+    refs.stage.classList.add('is-selecting');
+    event.preventDefault();
+  }
+
+  function updateTextDrag(event) {
+    const record = text.drag;
+    if (!record) return;
+    const point = screenToImage(event.clientX, event.clientY);
+    const rect = core.ocrRectFromPoints(record.from, point);
+    if (rect.w > 0.002 || rect.h > 0.002) record.moved = true;
+    text.picks = core.ocrPicksInRect(text.lines, rect);
+    paintSelection();
+    event.preventDefault();
+  }
+
+  function finishTextDrag(event) {
+    const record = text.drag;
+    text.drag = null;
+    refs.stage.classList.remove('is-selecting');
+    try {
+      refs.stage.releasePointerCapture(event.pointerId);
+    } catch {
+      /* 指针已经释放时忽略 */
+    }
+    if (!record) return;
+    if (record.moved) {
+      lastDragEnd = Date.now();
+      return;
+    }
+    // 单击：选中点到的整行，和微信里点一下选中一整句的手感一致
+    const pick = core.ocrPickAt(text.lines, screenToImage(event.clientX, event.clientY));
+    text.picks = pick ? core.ocrLinePicks(text.lines, pick.line) : [];
+    paintSelection();
+  }
+
+  async function copySelection() {
+    const composed = core.ocrComposeText(text.lines, text.picks);
+    if (!composed) return;
+    const ok = await copyText(composed);
+    toast(ok ? `已复制 ${composed.length} 字` : '复制失败，请手动选择复制');
+  }
+
+  /* ------------------------------ 划词翻译 ------------------------------ */
+
+  async function translateText(value) {
+    // 内置翻译走本机模型，离线、不把选中内容发出去
+    if (typeof Translator !== 'undefined') {
+      try {
+        const availability = await Translator.availability({ sourceLanguage: 'en', targetLanguage: 'zh' });
+        if (availability === 'available' || availability === 'readily') {
+          if (!builtinTranslator) {
+            builtinTranslator = await Translator.create({ sourceLanguage: 'en', targetLanguage: 'zh' });
+          }
+          const output = await builtinTranslator.translate(value);
+          if (output) return String(output).trim();
+        }
+      } catch {
+        /* 内置模型不可用就退回 AI 精翻 */
+      }
+    }
+
+    const response = await chrome.runtime.sendMessage({ type: 'rb:page-translate', texts: [value] });
+    if (!response?.ok) throw new Error(response?.error || '翻译失败，请稍后重试');
+    const output = Array.isArray(response.texts) ? String(response.texts[0] || '') : '';
+    if (!output.trim()) throw new Error('没有拿到译文');
+    return output.trim();
+  }
+
+  async function translateSelection() {
+    const composed = core.ocrComposeText(text.lines, text.picks);
+    if (!composed) return;
+    if (looksChinese(composed)) {
+      toast('选中的内容已经是中文，无需翻译');
+      return;
+    }
+    lastTranslation = '';
+    showTranslate('正在翻译…', true);
+    try {
+      const result = await translateText(composed);
+      lastTranslation = result;
+      showTranslate(result);
+    } catch (error) {
+      showTranslate(error?.message || '翻译失败，请稍后重试');
+    }
+  }
+
+  function showTranslate(value, pending = false) {
+    if (!refs) return;
+    refs.transText.textContent = value;
+    refs.transText.classList.toggle('is-pending', Boolean(pending));
+    refs.transCopy.disabled = Boolean(pending) || !value;
+    refs.trans.hidden = false;
+  }
+
+  function hideTranslate() {
+    lastTranslation = '';
+    if (!refs) return;
+    refs.trans.hidden = true;
+    refs.transText.textContent = '';
+    refs.transText.classList.remove('is-pending');
+  }
+
+  async function copyTranslation() {
+    if (!lastTranslation) return;
+    const ok = await copyText(lastTranslation);
+    toast(ok ? '已复制译文' : '复制失败，请手动复制');
   }
 
   /* ------------------------------ 键盘与关闭 ------------------------------ */
@@ -936,9 +1360,26 @@
       return;
     }
 
+    // 文字层的快捷键：Ctrl/Cmd + A 全选、Ctrl/Cmd + C 复制
+    if (text.active && (event.ctrlKey || event.metaKey)) {
+      const key = event.key.toLowerCase();
+      if (key === 'a') {
+        event.preventDefault();
+        event.stopPropagation();
+        selectAllText();
+        return;
+      }
+      if (key === 'c') {
+        event.preventDefault();
+        event.stopPropagation();
+        void copySelection();
+        return;
+      }
+    }
+
     const handled = new Set([
       'Escape', 'ArrowLeft', 'ArrowRight', '+', '=', '-', '_', '0', '1',
-      'r', 'R', 'Home', 'End', 'd', 'D'
+      'r', 'R', 'd', 'D', 't', 'T', 'Home', 'End'
     ]);
     // 灯箱打开时挡住 GitHub 的全局快捷键，避免按 t / ? 之类跳走
     event.stopPropagation();
@@ -947,7 +1388,9 @@
     switch (event.key) {
       case 'Escape':
         event.preventDefault();
-        closePreview();
+        if (text.active) exitTextMode();
+        else if (refs.trans && !refs.trans.hidden) hideTranslate();
+        else closePreview();
         break;
       case 'ArrowLeft':
         event.preventDefault();
@@ -984,6 +1427,11 @@
       case 'D':
         event.preventDefault();
         void downloadCurrent();
+        break;
+      case 't':
+      case 'T':
+        event.preventDefault();
+        void toggleTextMode();
         break;
       case 'Home':
         event.preventDefault();
@@ -1058,6 +1506,8 @@
     drag = null;
     pinch = null;
     lastTap = 0;
+    exitTextMode();
+    hideTranslate();
     window.clearTimeout(animationTimer);
     refs.stage.classList.remove('is-grabbing');
 

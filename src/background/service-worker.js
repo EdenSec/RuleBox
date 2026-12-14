@@ -693,6 +693,149 @@ async function handlePageTranslate(message, sender) {
   }
 }
 
+/* ---------------- 图片文字识别（离线 OCR） ---------------- */
+
+const OCR_DOCUMENT_PATH = 'src/offscreen/ocr.html';
+const OCR_TIMEOUT_MS = 90000;
+const OCR_IDLE_ALARM = 'rb:ocr-idle';
+const OCR_IDLE_MINUTES = 5;
+/** 图片源长度上限：本地图片以 data URL 传入，超长直接拒绝，避免消息体过大 */
+const OCR_SOURCE_MAX = 24 * 1024 * 1024;
+
+let ocrDocumentPromise = null;
+let ocrBusy = 0;
+
+/** 识别页是否已经在运行（Chrome 116+ 提供 hasDocument） */
+async function hasOcrDocument() {
+  try {
+    if (typeof chrome.offscreen?.hasDocument === 'function') return Boolean(await chrome.offscreen.hasDocument());
+  } catch {
+    /* 查不到就按未创建处理，创建时会再兜一次 */
+  }
+  return false;
+}
+
+/** 按需创建离屏识别页；并发调用共用同一次创建，避免“只允许一个离屏页”的报错 */
+async function ensureOcrDocument() {
+  if (!chrome.offscreen?.createDocument) throw new Error('当前浏览器版本不支持离线文字识别');
+  if (await hasOcrDocument()) return;
+  if (!ocrDocumentPromise) {
+    ocrDocumentPromise = chrome.offscreen
+      .createDocument({
+        url: OCR_DOCUMENT_PATH,
+        reasons: ['WORKERS'],
+        justification: '在本机离线识别图片中的文字，图片不离开本机'
+      })
+      .catch(async (error) => {
+        // 并发创建时第二次会报“已存在”，复查一次即可放行
+        if (await hasOcrDocument()) return;
+        throw error;
+      })
+      .finally(() => {
+        ocrDocumentPromise = null;
+      });
+  }
+  await ocrDocumentPromise;
+}
+
+/** 识别引擎占用内存较多，闲置一段时间后关闭识别页，下次用到再按需创建 */
+function scheduleOcrIdleClose() {
+  if (!chrome.alarms?.create) return;
+  chrome.alarms.create(OCR_IDLE_ALARM, { when: Date.now() + OCR_IDLE_MINUTES * 60 * 1000 });
+}
+
+if (chrome.alarms?.onAlarm) {
+  chrome.alarms.onAlarm.addListener((alarm) => {
+    if (alarm?.name !== OCR_IDLE_ALARM) return;
+    if (ocrBusy > 0) return;
+    void (async () => {
+      if (await hasOcrDocument()) await chrome.offscreen.closeDocument().catch(() => {});
+    })();
+  });
+}
+
+function withTimeout(promise, timeoutMs, message) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error) => {
+        clearTimeout(timer);
+        reject(error);
+      }
+    );
+  });
+}
+
+/** 只允许网络图片与本地图片数据；其他协议一律拒绝，避免被用来探测本机资源 */
+function normalizeOcrSource(value) {
+  const text = String(value || '').trim();
+  if (!text) return null;
+  if (text.length > OCR_SOURCE_MAX) return null;
+  if (/^data:image\/[a-z0-9.+-]+;base64,/i.test(text)) return text;
+  if (/^https?:\/\//i.test(text)) return text;
+  return null;
+}
+
+/**
+ * 把识别请求转给离屏页。
+ * 刚创建离屏页时脚本可能还没注册好监听，消息会报“接收端不存在”，
+ * 这里短暂重试几次，避免用户第一次点识别就失败。
+ */
+async function sendOcrRun(source) {
+  let lastError = null;
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    try {
+      const result = await chrome.runtime.sendMessage({ type: 'rb:ocr-run', source });
+      if (result) return result;
+    } catch (error) {
+      lastError = error;
+      if (!/Receiving end does not exist|Could not establish connection/i.test(String(error?.message || ''))) {
+        throw error;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+  }
+  if (lastError) throw lastError;
+  return null;
+}
+
+/**
+ * 图片文字识别。
+ * 真正的识别在离屏页里跑（页面 CSP 管不到、不怕面板关闭），
+ * 这里只做校验、转发与超时兜底；图片与识别结果都不落盘。
+ */
+async function handleOcrImage(message, sender) {
+  try {
+    if (!sender || sender.id !== chrome.runtime.id) {
+      return { ok: false, error: '请求来源校验失败' };
+    }
+    const source = normalizeOcrSource(message?.source);
+    if (!source) return { ok: false, error: '图片地址不合法，或图片体积过大' };
+
+    await ensureOcrDocument();
+    ocrBusy += 1;
+    scheduleOcrIdleClose();
+    try {
+      const result = await withTimeout(sendOcrRun(source), OCR_TIMEOUT_MS, '文字识别超时，请稍后重试');
+      if (!result) return { ok: false, error: '识别没有返回结果，请稍后重试' };
+      return result;
+    } finally {
+      ocrBusy -= 1;
+    }
+  } catch (error) {
+    const text = String(error?.message || '');
+    if (/Receiving end does not exist|Could not establish connection/i.test(text)) {
+      return { ok: false, error: '识别服务未就绪，请重试' };
+    }
+    if (/超时/.test(text)) return { ok: false, error: text };
+    return { ok: false, error: '文字识别失败，请稍后重试' };
+  }
+}
+
 /* ------------------------------------------------------------------ */
 /* 当前标签是不是 PDF                                                   */
 /* ------------------------------------------------------------------ */
@@ -816,6 +959,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
   if (message?.type === 'rb:page-translate') {
     void handlePageTranslate(message, sender).then(sendResponse);
+    return true;
+  }
+  if (message?.type === 'rb:ocr-image') {
+    void handleOcrImage(message, sender).then(sendResponse);
     return true;
   }
 });

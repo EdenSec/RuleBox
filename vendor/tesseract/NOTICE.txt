@@ -1,0 +1,19 @@
+RuleBox 随扩展分发以下第三方组件，用于本机离线图片文字识别。
+图片只在本机解码与识别，不会上传到任何服务器。
+
+Tesseract.js 6.0.1 — Apache License 2.0
+  https://github.com/naptha/tesseract.js
+  tesseract.min.js
+  worker.min.js
+
+tesseract.js-core 6.0.0 — Apache License 2.0
+  https://github.com/naptha/tesseract.js-core
+  core/tesseract-core-simd-lstm.wasm.js
+  core/tesseract-core-simd-lstm.wasm
+
+语言训练数据（chi_sim / eng，4.0.0_best_int）— Apache License 2.0
+  https://github.com/naptha/tessdata
+  lang/chi_sim.traineddata.gz
+  lang/eng.traineddata.gz
+
+Tesseract OCR 引擎与其训练数据的版权归原作者所有，均按 Apache License 2.0 授权分发。

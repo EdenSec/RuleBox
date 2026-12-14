@@ -460,6 +460,190 @@ html.rb-gip-on .markdown-body img.rb-gip-zoomable {
   pointer-events: none;
 }
 
+/* ------------------------------ 文字层 ------------------------------ */
+
+#rb-gip-root .rb-gip-textlayer {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  z-index: 2;
+  transform: translate(-50%, -50%);
+  transform-origin: center center;
+  cursor: text;
+  will-change: transform;
+}
+
+#rb-gip-root .rb-gip-textlayer.is-animating {
+  transition: transform 0.22s cubic-bezier(0.2, 0.7, 0.3, 1);
+}
+
+#rb-gip-root .rb-gip-textlayer[hidden] {
+  display: none;
+}
+
+#rb-gip-root .rb-gip-word {
+  position: absolute;
+  display: block;
+  border-radius: 2px;
+  background: transparent;
+  transition: background 0.12s ease;
+}
+
+#rb-gip-root .rb-gip-word.is-selected {
+  background: rgba(88, 166, 255, 0.34);
+  box-shadow: inset 0 0 0 1px rgba(88, 166, 255, 0.5);
+}
+
+#rb-gip-root.is-textmode .rb-gip-img {
+  cursor: default;
+}
+
+#rb-gip-root .rb-gip-stage.is-selecting {
+  cursor: text;
+}
+
+#rb-gip-root .rb-gip-textbtn.is-active {
+  border-color: rgba(88, 166, 255, 0.45);
+  background: rgba(88, 166, 255, 0.18);
+  color: #ffffff;
+}
+
+#rb-gip-root .rb-gip-textbtn.is-busy {
+  opacity: 0.5;
+  cursor: progress;
+}
+
+#rb-gip-root .rb-gip-ocrbar {
+  position: absolute;
+  left: 50%;
+  bottom: 118px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(720px, calc(100vw - 32px));
+  padding: 8px 10px 8px 14px;
+  border: 1px solid var(--rb-gip-line);
+  border-radius: 10px;
+  background: rgba(22, 26, 30, 0.95);
+  transform: translateX(-50%);
+}
+
+#rb-gip-root .rb-gip-ocrbar[hidden] {
+  display: none;
+}
+
+#rb-gip-root .rb-gip-ocr-status {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--rb-gip-muted);
+}
+
+#rb-gip-root .rb-gip-ocr-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+#rb-gip-root .rb-gip-ocr-actions .rb-gip-action:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+#rb-gip-root .rb-gip-trans {
+  position: absolute;
+  right: 12px;
+  bottom: 172px;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(380px, calc(100vw - 24px));
+  max-height: 42vh;
+  padding: 12px;
+  border: 1px solid var(--rb-gip-line);
+  border-radius: 10px;
+  background: rgba(22, 26, 30, 0.96);
+}
+
+#rb-gip-root .rb-gip-trans[hidden] {
+  display: none;
+}
+
+#rb-gip-root .rb-gip-trans-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+#rb-gip-root .rb-gip-trans-title {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--rb-gip-muted);
+}
+
+#rb-gip-root .rb-gip-trans-text {
+  margin: 0;
+  overflow-y: auto;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--rb-gip-text);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+#rb-gip-root .rb-gip-trans-text.is-pending {
+  color: var(--rb-gip-faint);
+}
+
+#rb-gip-root .rb-gip-trans-foot {
+  display: flex;
+  justify-content: flex-end;
+}
+
+@media (max-width: 640px) {
+  #rb-gip-root .rb-gip-ocrbar {
+    bottom: 150px;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 8px;
+  }
+
+  #rb-gip-root .rb-gip-ocr-status {
+    width: 100%;
+  }
+
+  #rb-gip-root .rb-gip-ocr-actions {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  #rb-gip-root .rb-gip-trans {
+    right: 8px;
+    left: 8px;
+    bottom: 196px;
+    width: auto;
+    max-height: 36vh;
+  }
+}
+
+@media (max-height: 520px) {
+  #rb-gip-root .rb-gip-ocrbar {
+    bottom: 92px;
+  }
+
+  #rb-gip-root .rb-gip-trans {
+    bottom: 132px;
+    max-height: 34vh;
+  }
+}
+
 /* ------------------------------ 响应式 ------------------------------ */
 
 @media (max-width: 640px) {
