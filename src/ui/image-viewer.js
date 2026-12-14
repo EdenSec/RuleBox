@@ -21,7 +21,7 @@ const ANIMATION_MS = 220;
 const DEFAULT_HINT = '滚轮缩放 · 双击切换 · ← → 换图 · Esc 关闭';
 const TEXT_HINT = '直接划选图中文字即可复制 · Ctrl+A 全选';
 /** 送识别的图片长边上限，控制消息体大小 */
-const OCR_MAX_SIDE = 1800;
+const OCR_MAX_SIDE = 2600;
 
 let refs = null;
 let items = [];
@@ -50,6 +50,8 @@ const textCache = new Map();
 let text = { enabled: false, loading: false, lines: [] };
 /** 当前原生选区里的文字，供复制 / 翻译 / 插入使用 */
 let selectionText = '';
+/** 最近一次出现划选的时间：松手时浏览器会补一个 click，别把它当成“点空白” */
+let lastSelectAt = 0;
 /** 一次查看里只在第一次识别出文字时提示，翻图不反复弹 */
 let textHintShown = false;
 let builtinTranslator = null;
@@ -527,7 +529,10 @@ function onPointerDown(event) {
   if (target instanceof Element) {
     if (target.closest('.rb-gip-btn, .rb-gip-nav, .rb-gip-selbar, .rb-gip-trans')) return;
     // 点在识别出来的词上就交给浏览器原生选区，既不拦事件也不拖图
-    if (target.closest('.rb-gip-word')) return;
+    if (target.closest('.rb-gip-word')) {
+      lastSelectAt = Date.now();
+      return;
+    }
   }
 
   pointers.set(event.pointerId, { x: event.clientX, y: event.clientY, type: event.pointerType });
@@ -796,6 +801,7 @@ function onSelectionChange() {
     return;
   }
   selectionText = picked.value;
+  lastSelectAt = Date.now();
   refs.selStatus.textContent = `已选 ${picked.value.length} 字`;
   refs.selbar.hidden = false;
 
@@ -1059,6 +1065,9 @@ function onKeyDown(event) {
 function onStageClick(event) {
   if (event.target !== refs?.stage) return;
   if (Date.now() - lastDragEnd < 300) return;
+  // 划词松手时浏览器会按“按下与松开位置的共同祖先”补一个 click，这里不当成点空白，
+  // 否则一松手选区就被清掉，复制 / 翻译按钮根本点不到
+  if (Date.now() - lastSelectAt < 800) return;
   // 有选区时点空白只取消选区，不关灯箱
   if (refs.selbar && !refs.selbar.hidden) {
     clearSelection();

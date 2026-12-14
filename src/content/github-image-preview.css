@@ -533,11 +533,11 @@ html.rb-gip-on .markdown-body img.rb-gip-zoomable {
   color: transparent;
 }
 
-/* 词框往外放一点，字缩得很小时也划得中；只扩命中区，不影响排版 */
+/* 词框往外放一点，字缩得很小时也划得中；上下收窄些，免得贴着上一行起划选错行 */
 #rb-gip-root .rb-gip-word::before {
   content: '';
   position: absolute;
-  inset: -3px -4px;
+  inset: -2px -4px;
 }
 
 #rb-gip-root .rb-gip-textbtn.is-active {
