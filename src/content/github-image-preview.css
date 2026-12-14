@@ -544,6 +544,14 @@ html.rb-gip-on .markdown-body img.rb-gip-zoomable {
   pointer-events: none;
 }
 
+/* 自绘拖选期间关掉浏览器原生选区，避免两边同时跟鼠标导致跳字；
+   松手后移除这个类，再把最终的 Range 落一次，复制与翻译照旧 */
+#rb-gip-root .rb-gip-textlayer.is-dragging,
+#rb-gip-root .rb-gip-textlayer.is-dragging * {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
 /* 词框往外放一点，字缩得很小时也划得中；留白由脚本按当前缩放实时算，
    上下不超过相邻行间隙的一半，免得贴着上一行起划选错行 */
 #rb-gip-root .rb-gip-word::before {

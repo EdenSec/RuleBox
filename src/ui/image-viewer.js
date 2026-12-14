@@ -52,6 +52,10 @@ let text = { enabled: false, loading: false, lines: [] };
 let selectionText = '';
 /** 正在按下拖选：这期间只画高亮，不弹浮条，避免浮条跟着鼠标乱跳 */
 let selectingDrag = false;
+/** 自己驱动选区：按下起点、起点字符、当前选中的词段 */
+let dragSelect = null;
+/** 自绘拖选落成 Range 时算好的文字，保证复制字数和高亮完全一致 */
+let dragCommit = null;
 /** selectionchange 合并到每帧一次：拖动时浏览器会连续触发，逐次扫全部词会卡 */
 let selectionFrame = 0;
 /** 最近一次出现划选的时间：松手时浏览器会补一个 click，别把它当成“点空白” */
@@ -541,8 +545,26 @@ function onPointerDown(event) {
     if (target.closest('.rb-gip-btn, .rb-gip-nav, .rb-gip-selbar, .rb-gip-trans')) return;
     // 开始新的划选 / 拖动前先把浮条收起来，别压着图挡手，松手后按新选区再出现
     if (refs.selbar && !refs.selbar.hidden) hideSelbar();
-    // 点在识别出来的词上就交给浏览器原生选区，既不拦事件也不拖图
-    if (target.closest('.rb-gip-word')) {
+    const word = target.closest('.rb-gip-word');
+    if (word) {
+      const entry = wordNodes.find((item) => item.node === word);
+      // 旋转后按屏幕坐标算字符位置不准，退回浏览器原生选区
+      if (entry && !rotation) {
+        dragSelect = {
+          anchorIdx: wordNodes.indexOf(entry),
+          anchorChar: charOffsetAt(entry, event.clientX),
+          picks: []
+        };
+        selectingDrag = true;
+        lastSelectAt = Date.now();
+        // 拖选期间关掉原生选区，否则浏览器会一边跟鼠标一边自己贴字，手感发跳
+        refs.textlayer.classList.add('is-dragging');
+        clearSelection();
+        const length = (entry.node.textContent || '').length;
+        dragSelect.picks = length ? [{ entry, from: 0, to: length }] : [];
+        paintPicks(dragSelect.picks);
+        return;
+      }
       selectingDrag = true;
       lastSelectAt = Date.now();
       return;
@@ -829,9 +851,13 @@ function hideSelbar() {
 
 /** 高亮画在 canvas 上：圆角、上下收一点，比原生选区贴字 */
 function paintHighlight(range) {
+  paintBoxes(range ? range.getClientRects() : null);
+}
+
+function paintBoxes(input) {
   const canvas = refs?.highlight;
   if (!canvas) return;
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
   const width = Math.max(1, window.innerWidth);
   const height = Math.max(1, window.innerHeight);
   if (canvas.width !== Math.round(width * dpr) || canvas.height !== Math.round(height * dpr)) {
@@ -842,8 +868,7 @@ function paintHighlight(range) {
   if (!context) return;
   context.setTransform(dpr, 0, 0, dpr, 0, 0);
   context.clearRect(0, 0, width, height);
-  if (!range) return;
-  const boxes = core.selectionBoxes(range.getClientRects());
+  const boxes = core.selectionBoxes(input || []);
   if (!boxes.length) return;
   context.fillStyle = 'rgba(88, 166, 255, 0.32)';
   for (const box of boxes) {
@@ -876,19 +901,34 @@ function scheduleSelection() {
 
 /** 松开鼠标 / 手指后浮条才出现，拖选过程中只跟手画高亮 */
 function onSelectEnd() {
-  if (!selectingDrag) return;
+  if (!selectingDrag && !dragSelect) return;
   selectingDrag = false;
+  if (dragSelect) {
+    finishDragSelection();
+    return;
+  }
   scheduleSelection();
 }
 
 /** 取当前原生选区：必须是从文字层里划出来的，才认 */
-function readSelection() {
+/** 只取当前选区，不做任何文字计算 */
+function currentRange() {
   if (!refs?.textlayer || refs.textlayer.hidden) return null;
   const selection = window.getSelection();
   if (!selection || selection.isCollapsed || !selection.rangeCount) return null;
   if (!refs.textlayer.contains(selection.anchorNode)) return null;
-  const range = selection.getRangeAt(0);
-  const value = selectionToText(range);
+  return selection.getRangeAt(0);
+}
+
+function readSelection(range = currentRange()) {
+  if (!range) return null;
+  const commit = dragCommit;
+  const sameAsCommit = commit
+    && range.startContainer === commit.startNode
+    && range.startOffset === commit.startOffset
+    && range.endContainer === commit.endNode
+    && range.endOffset === commit.endOffset;
+  const value = sameAsCommit ? commit.text : selectionToText(range);
   if (!value) return null;
   // 用最后一行的高亮框定位，操作条跟着鼠标松手的位置走
   const rects = range.getClientRects();
@@ -899,7 +939,17 @@ function readSelection() {
 /** 选区一变就跟着摆位置；靠近视口边缘时夹回来，避免浮条跑出屏幕 */
 function onSelectionChange() {
   if (!refs?.selbar || !refs.selStatus) return;
-  const picked = readSelection();
+  const range = currentRange();
+  // 拖选过程中只要高亮：此时既不需要拼接文字，也不需要给浮条定位。
+  // 自绘拖选时原生选区还空着，高亮由 paintPicks 负责，这里不要清掉它
+  if (selectingDrag) {
+    selectionText = '';
+    lastSelectAt = Date.now();
+    refs.selbar.hidden = true;
+    if (range) paintHighlight(range);
+    return;
+  }
+  const picked = readSelection(range);
   paintHighlight(picked?.range || null);
   if (!picked) {
     hideSelbar();
@@ -907,11 +957,6 @@ function onSelectionChange() {
   }
   selectionText = picked.value;
   lastSelectAt = Date.now();
-  // 还在拖选：只画高亮，浮条等松手再出现
-  if (selectingDrag) {
-    refs.selbar.hidden = true;
-    return;
-  }
   refs.selStatus.textContent = `已选 ${picked.value.length} 字`;
   refs.selbar.hidden = false;
 
@@ -998,6 +1043,152 @@ function pickWordNear(clientX, clientY) {
     if (!best || distance < best.distance) best = { entry, distance };
   });
   return best ? best.entry.node : null;
+}
+
+/* ---------------------- 自己驱动拖选：跟手、不跳字 ---------------------- */
+
+/** 指针落在哪个词框上；落在空白处就取最近的一个，保证拖过空白也连续 */
+function pickEntryForDrag(clientX, clientY) {
+  const layer = refs?.textlayer;
+  if (!layer || !wordNodes.length || rotation) return null;
+  const box = layer.getBoundingClientRect();
+  if (!box.width || !box.height) return null;
+  const localX = (clientX - box.left) / scale;
+  const localY = (clientY - box.top) / scale;
+  let best = null;
+  for (const entry of wordNodes) {
+    const dx = Math.max(entry.x - localX, 0, localX - (entry.x + entry.w));
+    const dy = Math.max(entry.y - localY, 0, localY - (entry.y + entry.h));
+    const distance = Math.hypot(dx, dy);
+    if (!best || distance < best.distance) best = { entry, distance };
+  }
+  return best ? best.entry : null;
+}
+
+/** 指针横坐标落在词的哪个字符位置，用来支持只划半个词 */
+function charOffsetAt(entry, clientX) {
+  const layer = refs?.textlayer;
+  const textValue = entry.node.textContent || '';
+  if (!layer || !textValue) return 0;
+  const box = layer.getBoundingClientRect();
+  const localX = (clientX - box.left) / scale;
+  const ratio = (localX - entry.x) / Math.max(1, entry.w);
+  return Math.max(0, Math.min(textValue.length, Math.round(ratio * textValue.length)));
+}
+
+/** 按按下点与当前点，算出应该选中哪些词的哪几个字 */
+function buildDragPicks(clientX, clientY) {
+  if (!dragSelect) return [];
+  const target = pickEntryForDrag(clientX, clientY);
+  if (!target) return [];
+  const targetIdx = wordNodes.indexOf(target);
+  if (targetIdx < 0) return [];
+  const targetChar = charOffsetAt(target, clientX);
+  const forward = dragSelect.anchorIdx <= targetIdx;
+  const lo = forward ? dragSelect.anchorIdx : targetIdx;
+  const hi = forward ? targetIdx : dragSelect.anchorIdx;
+  const startChar = forward ? dragSelect.anchorChar : targetChar;
+  const endChar = forward ? targetChar : dragSelect.anchorChar;
+  const picks = [];
+  for (let i = lo; i <= hi; i += 1) {
+    const entry = wordNodes[i];
+    if (!entry) continue;
+    const length = (entry.node.textContent || '').length;
+    let from = 0;
+    let to = length;
+    if (lo === hi) {
+      from = Math.min(startChar, endChar);
+      to = Math.max(startChar, endChar);
+    } else if (i === lo) {
+      from = startChar;
+    } else if (i === hi) {
+      to = endChar;
+    }
+    from = Math.max(0, Math.min(length, from));
+    to = Math.max(0, Math.min(length, to));
+    if (to > from) picks.push({ entry, from, to });
+  }
+  return picks;
+}
+
+/** 直接把选中的词段画成高亮，不经过浏览器选区，指针到哪就画到哪 */
+function paintPicks(picks) {
+  const layer = refs?.textlayer;
+  if (!layer) return;
+  const box = layer.getBoundingClientRect();
+  if (!box.width) return;
+  const rects = [];
+  picks.forEach(({ entry, from, to }) => {
+    const length = Math.max(1, (entry.node.textContent || '').length);
+    const left = box.left + (entry.x + entry.w * (from / length)) * scale;
+    const right = box.left + (entry.x + entry.w * (to / length)) * scale;
+    if (right - left < 0.5) return;
+    rects.push({ left, top: box.top + entry.y * scale, width: right - left, height: entry.h * scale });
+  });
+  paintBoxes(rects);
+}
+
+function onDragMove(event) {
+  if (!dragSelect || !refs) return;
+  if (event.pointerType === 'mouse' && event.buttons === 0) return;
+  event.preventDefault();
+  const picks = buildDragPicks(event.clientX, event.clientY);
+  if (!picks.length) return;
+  dragSelect.picks = picks;
+  paintPicks(picks);
+}
+
+/** 松手：把自绘的选区落成一次原生 Range，复制、翻译、插入都走原来的逻辑 */
+function finishDragSelection() {
+  const picks = dragSelect?.picks || [];
+  dragSelect = null;
+  refs?.textlayer?.classList.remove('is-dragging');
+  if (!picks.length) {
+    clearSelection();
+    clearHighlight();
+    return;
+  }
+  const first = picks[0];
+  const last = picks[picks.length - 1];
+  const startNode = first.entry.node.firstChild;
+  const endNode = last.entry.node.firstChild;
+  if (!startNode || !endNode) return;
+  const range = document.createRange();
+  const startOffset = Math.min(first.from, startNode.length);
+  const endOffset = Math.min(last.to, endNode.length);
+  range.setStart(startNode, startOffset);
+  range.setEnd(endNode, endOffset);
+  const selection = window.getSelection();
+  if (!selection) return;
+  selection.removeAllRanges();
+  selection.addRange(range);
+  // 用词段原文拼一遍：浏览器按几何裁字，边界上偶尔会多算或少算一个字
+  dragCommit = {
+    text: composePicks(picks),
+    startNode,
+    startOffset,
+    endNode,
+    endOffset
+  };
+  onSelectionChange();
+}
+
+/** 按行拼接自绘选中的词段，空格规则与原生选区保持一致 */
+function composePicks(picks) {
+  let output = '';
+  let previousLine = -1;
+  picks.forEach(({ entry, from, to }) => {
+    const value = String(entry.node.textContent || '').slice(from, to);
+    if (!value) return;
+    if (previousLine >= 0 && entry.line !== previousLine) {
+      output += '\n';
+    } else if (output && core.shouldJoinWithSpace(output, value)) {
+      output += ' ';
+    }
+    output += value;
+    previousLine = entry.line;
+  });
+  return output.trim();
 }
 
 /* ------------------------------ 识别与翻译 ------------------------------ */
@@ -1314,6 +1505,7 @@ function bind() {
   document.addEventListener('copy', onCopy);
   window.addEventListener('pointerup', onSelectEnd);
   window.addEventListener('pointercancel', onSelectEnd);
+  window.addEventListener('pointermove', onDragMove, { passive: false });
   refs.textlayer.addEventListener('click', onWordClick);
   refs.transClose.addEventListener('click', hideTranslate);
   refs.transCopy.addEventListener('click', () => void copyTranslation());
@@ -1369,6 +1561,9 @@ export function closeViewer() {
   document.removeEventListener('copy', onCopy);
   window.removeEventListener('pointerup', onSelectEnd);
   window.removeEventListener('pointercancel', onSelectEnd);
+  window.removeEventListener('pointermove', onDragMove);
+  dragSelect = null;
+  dragCommit = null;
   if (selectionFrame) {
     cancelAnimationFrame(selectionFrame);
     selectionFrame = 0;
