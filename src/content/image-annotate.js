@@ -24,6 +24,8 @@
   const FONT_WEIGHT = 500;
   /** 画布像素上限：整张图超过这个长边时缩小画布，标注坐标仍按原图算 */
   const CANVAS_MAX_SIDE = 4096;
+  /** 画布总像素上限：缩小查看时按需超采样，但别把内存吃穿 */
+  const CANVAS_MAX_PIXELS = 10_000_000;
   const COLORS = [
     { value: '#111111', label: '黑色' },
     { value: '#e5484d', label: '红色' },
@@ -120,6 +122,7 @@
     let width = 0;
     let height = 0;
     let ratio = 1;
+    let resizeRatioTimer = 0;
     let active = false;
     let tool = null;
     let color = COLORS[0].value;
@@ -315,9 +318,22 @@
 
     /* ------------------------------ 坐标与画布 ------------------------------ */
 
+    /**
+     * 标注画布相对图片像素的倍率。
+     * 画布最后会被 CSS 按缩放比例压到屏幕上，倍率小于 1 时文字和细线会被
+     * 降采样磨灰；所以缩小查看时反过来超采样，让落屏的笔画像原生一样实。
+     */
+    function computeRatio() {
+      const scale = viewScale();
+      const wanted = Math.min(2.5, Math.max(1, 1 / Math.max(0.1, scale)));
+      const bySide = CANVAS_MAX_SIDE / Math.max(1, width, height);
+      const byPixels = Math.sqrt(CANVAS_MAX_PIXELS / Math.max(1, width * height));
+      return Math.max(0.2, Math.min(wanted, bySide, byPixels));
+    }
+
     function resizeCanvas() {
       if (!canvas) return;
-      ratio = Math.min(1, CANVAS_MAX_SIDE / Math.max(1, width, height));
+      ratio = computeRatio();
       canvas.width = Math.max(1, Math.round(width * ratio));
       canvas.height = Math.max(1, Math.round(height * ratio));
       canvas.style.width = `${width}px`;
@@ -583,7 +599,7 @@
       g.strokeRect(rect.x, rect.y, rect.w, rect.h);
       g.setLineDash([]);
       // 手柄画成白底蓝边，压在深色图上也能看清边界
-      HANDLES.forEach((id) => {
+      visibleHandles(op).forEach((id) => {
         const point = handlePoint(rect, id);
         g.fillStyle = '#ffffff';
         g.fillRect(point.x - size / 2, point.y - size / 2, size, size);
@@ -594,12 +610,21 @@
       g.restore();
     }
 
+    /** 字很小时只给四角手柄：八个小方块会把字盖得看不清 */
+    function visibleHandles(op) {
+      const box = textBoxOf(op);
+      const screenW = box.w * viewScale();
+      const screenH = box.h * viewScale();
+      return screenW < 96 || screenH < 44 ? ['nw', 'ne', 'se', 'sw'] : HANDLES;
+    }
+
+    /** 命中选中框上的手柄 */
     function pickHandle(point) {
       const op = selectedText == null ? null : ops[selectedText];
       if (!op) return '';
       const rect = selectionRect(op);
       const size = handleSize();
-      for (const id of HANDLES) {
+      for (const id of visibleHandles(op)) {
         const center = handlePoint(rect, id);
         if (Math.abs(point.x - center.x) <= size && Math.abs(point.y - center.y) <= size) return id;
       }
@@ -1415,7 +1440,21 @@
     function setTransform(css) {
       lastTransform = css || '';
       if (layer) layer.style.transform = lastTransform;
+      scheduleCanvasResize();
       syncTextBar();
+    }
+
+    /** 缩放变化后按新倍率重建画布，抖动太多就等它停一下再建 */
+    function scheduleCanvasResize() {
+      if (!canvas || !width) return;
+      window.clearTimeout(resizeRatioTimer);
+      resizeRatioTimer = window.setTimeout(() => {
+        if (!canvas || !width) return;
+        const next = computeRatio();
+        if (Math.abs(next - ratio) / Math.max(0.01, ratio) < 0.15) return;
+        resizeCanvas();
+        render();
+      }, 180);
     }
 
     function undo() {

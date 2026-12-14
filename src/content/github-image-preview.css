@@ -1010,8 +1010,8 @@ html.rb-gip-on .markdown-body img.rb-gip-zoomable {
   z-index: 6;
   display: flex;
   align-items: center;
-  gap: 2px;
-  padding: 4px;
+  gap: 0;
+  padding: 3px;
   border: 1px solid var(--rb-gip-line);
   border-radius: 8px;
   background: rgba(18, 21, 24, 0.96);
@@ -1025,9 +1025,9 @@ html.rb-gip-on .markdown-body img.rb-gip-zoomable {
 }
 
 #rb-gip-root .rb-gip-anno-tbtn {
-  height: 26px;
-  min-width: 30px;
-  padding: 0 8px;
+  height: 24px;
+  min-width: 26px;
+  padding: 0 6px;
   border: 1px solid transparent;
   border-radius: 6px;
   background: transparent;
