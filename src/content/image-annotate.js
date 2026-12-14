@@ -662,7 +662,11 @@
       ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
       ctx.clearRect(0, 0, width, height);
       const source = ops.some((op) => op.tool === 'mosaic') || draft?.tool === 'mosaic' ? displaySource() : null;
-      for (const op of ops) paintOp(ctx, op, source);
+      // 正在改的那条文字画布上先不画：输入框里就是它本身，否则看着像多叠了一层
+      for (let at = 0; at < ops.length; at += 1) {
+        if (input && at === editingIndex) continue;
+        paintOp(ctx, ops[at], source);
+      }
       if (draft) paintOp(ctx, draft, source);
       // 拖马赛克时给一圈虚线，边界看得准一点
       if (draft?.tool === 'mosaic') {
@@ -711,6 +715,8 @@
       event.preventDefault();
       event.stopPropagation();
       const point = toImagePoint(event);
+      // 正在打的字先落地：以前直接开新输入框会把没提交的内容丢掉
+      if (input) commitTextInput();
       if (tool === 'text') {
         // 先看是不是按在八个手柄上：那是拉伸，不是移动
         const handle = pickHandle(point);
@@ -923,6 +929,8 @@
       input.style.fontSize = `${size}px`;
       input.style.lineHeight = '1.35';
       input.style.color = target ? target.color : color;
+      // 改已有文字时不铺底色，让输入框看起来就是原来那行字，而不是新盖的一层
+      if (target) input.style.background = 'transparent';
 
       inputBox = h('div', { class: 'rb-gip-anno-inputbox', 'data-role': 'anno-inputbox' }, [input]);
       // 八个手柄：边上是单向拉伸，角上是双向；拖边框附近整体移动
