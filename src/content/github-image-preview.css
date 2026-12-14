@@ -956,22 +956,52 @@ html.rb-gip-on .markdown-body img.rb-gip-zoomable {
   touch-action: none;
 }
 
-/* 文字工具的输入框放在标注层里面，跟着同一串变换走，字号就是最终字号 */
-#rb-gip-root .rb-gip-anno-input {
+/* 输入框外层：跟着图片变换走，里面八个手柄随时可拉伸、拖边框可移位 */
+#rb-gip-root .rb-gip-anno-inputbox {
   position: absolute;
   z-index: 3;
+  pointer-events: auto;
+  touch-action: none;
+}
+
+#rb-gip-root .rb-gip-anno-inputbox::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 2px dashed rgba(88, 166, 255, 0.95);
+  border-radius: 2px;
+  pointer-events: none;
+}
+
+#rb-gip-root .rb-gip-anno-input {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 3;
   margin: 0;
-  padding: 2px 4px;
-  border: 1px dashed rgba(255, 255, 255, 0.66);
-  border-radius: 4px;
-  background: rgba(11, 13, 16, 0.72);
+  padding: 0;
+  border: 0;
+  border-radius: 2px;
+  background: rgba(11, 13, 16, 0.62);
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", Arial, sans-serif;
   font-weight: 600;
   resize: none;
   overflow: hidden;
+  white-space: pre;
   outline: none;
   pointer-events: auto;
+  /* 拉伸倍数靠 transform，锚点必须在左上，否则位置会跟着漂 */
   transform-origin: left top;
+}
+
+#rb-gip-root .rb-gip-anno-handle {
+  position: absolute;
+  z-index: 4;
+  display: block;
+  border: 1px solid rgba(255, 255, 255, 0.9);
+  border-radius: 2px;
+  background: #58a6ff;
+  touch-action: none;
 }
 
 #rb-gip-root .rb-gip-anno-bar {

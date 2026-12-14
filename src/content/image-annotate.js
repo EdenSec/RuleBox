@@ -129,6 +129,16 @@
     let textDrag = null;
     /** 正在改写第几条文字，-1 表示新增 */
     let editingIndex = -1;
+    /** 输入框外层：带八个拉伸手柄，拖边框可整体移动 */
+    let inputBox = null;
+    /** 输入框里的字号与拉伸倍数，提交时原样写进操作 */
+    let inputSize = 16;
+    let inputScaleX = 1;
+    let inputScaleY = 1;
+    /** 正在拖输入框的手柄或边框 */
+    let inputDrag = null;
+    /** 拖之前输入框有没有焦点，松手后还回去继续打字 */
+    let focusedDuringDrag = false;
     let displaySourceCache = null;
     let displaySourceFor = null;
     /** 最近一次设置过的跟随变换，层晚于变换创建时补上 */
@@ -842,44 +852,204 @@
       const index = Number.isInteger(existing) ? existing : -1;
       const target = index >= 0 ? ops[index] : null;
       const size = target ? target.size : defaultTextSize();
-      const visualSize = size * (target ? clampScaleFactor(target.scaleY) : 1);
       const anchor = target ? { x: target.x, y: target.y } : point;
       if (!anchor) return;
       editingIndex = index;
       selectedText = index >= 0 ? index : null;
       inputPoint = { x: anchor.x, y: anchor.y };
+      inputSize = size;
+      inputScaleX = target ? clampScaleFactor(target.scaleX) : 1;
+      inputScaleY = target ? clampScaleFactor(target.scaleY) : 1;
       input = h('textarea', {
         class: 'rb-gip-anno-input',
         'data-role': 'anno-input',
         spellcheck: 'false',
         rows: '1',
-        placeholder: '输入文字，回车确认'
+        placeholder: '文字'
       });
       if (target) input.value = target.text || '';
-      input.style.left = `${anchor.x}px`;
-      input.style.top = `${anchor.y}px`;
-      input.style.fontSize = `${visualSize}px`;
+      input.style.fontSize = `${size}px`;
       input.style.lineHeight = '1.35';
       input.style.color = target ? target.color : color;
-      input.style.minWidth = `${Math.max(120, Math.min(width - anchor.x, visualSize * 10))}px`;
-      layer.append(input);
-      input.addEventListener('input', autoGrow);
+
+      inputBox = h('div', { class: 'rb-gip-anno-inputbox', 'data-role': 'anno-inputbox' }, [input]);
+      // 八个手柄：边上是单向拉伸，角上是双向；拖边框附近整体移动
+      HANDLES.forEach((id) => {
+        inputBox.append(h('span', {
+          class: 'rb-gip-anno-handle',
+          'data-handle': id,
+          style: handleInlineStyle(id)
+        }));
+      });
+      layer.append(inputBox);
+      inputBox.addEventListener('pointerdown', onInputPointerDown);
+      input.addEventListener('input', syncInputBox);
       input.addEventListener('keydown', onInputKey);
-      input.addEventListener('blur', () => commitTextInput());
+      input.addEventListener('blur', onInputBlur);
+      syncInputBox();
       render();
       requestAnimationFrame(() => {
         if (!input) return;
         input.focus({ preventScroll: true });
-        autoGrow();
         // 改写时全选原有内容，直接打字就替换
         if (target) input.select();
       });
     }
 
-    function autoGrow() {
-      if (!input) return;
-      input.style.height = 'auto';
-      input.style.height = `${input.scrollHeight}px`;
+    /** 手柄尺寸按当前缩放换算成固定屏幕像素，图片缩得再小也抓得住 */
+    function inputHandlePx() {
+      return Math.max(7, 12 / viewScale());
+    }
+
+    function handleInlineStyle(id) {
+      const size = inputHandlePx();
+      const style = [`width:${size}px`, `height:${size}px`];
+      const offset = `-${size / 2}px`;
+      const center = `calc(50% - ${size / 2}px)`;
+      if (id.includes('w')) style.push(`left:${offset}`);
+      else if (id.includes('e')) style.push(`right:${offset}`);
+      else style.push(`left:${center}`);
+      if (id.includes('n')) style.push(`top:${offset}`);
+      else if (id.includes('s')) style.push(`bottom:${offset}`);
+      else style.push(`top:${center}`);
+      style.push(`cursor:${cursorForHandle(id)}`);
+      return style.join(';');
+    }
+
+    /** 量出这段文字在当前字号下的自然尺寸 */
+    function measureText(text, size) {
+      if (!measureCtx) measureCtx = document.createElement('canvas').getContext('2d');
+      const lines = String(text || '').split('\n');
+      let widest = 0;
+      if (measureCtx) {
+        measureCtx.font = `${size}px ${FONT_STACK}`;
+        lines.forEach((line) => {
+          widest = Math.max(widest, measureCtx.measureText(line || ' ').width);
+        });
+      }
+      return {
+        w: Math.max(widest, size * 0.6),
+        h: Math.max(size, lines.length * size * 1.35)
+      };
+    }
+
+    /** 输入框与内容同步：打字只改自然尺寸，拉伸倍数交给手柄 */
+    function syncInputBox() {
+      if (!input || !inputBox) return;
+      const text = input.value || input.placeholder || ' ';
+      const natural = measureText(text, inputSize);
+      const pad = Math.max(2, 4 / viewScale());
+      input.style.width = `${natural.w + pad * 2}px`;
+      input.style.height = `${natural.h + pad * 2}px`;
+      input.style.transform = `scale(${inputScaleX}, ${inputScaleY})`;
+      inputPoint.x = Math.min(width, Math.max(0, inputPoint.x));
+      inputPoint.y = Math.min(height, Math.max(0, inputPoint.y));
+      inputBox.style.left = `${inputPoint.x}px`;
+      inputBox.style.top = `${inputPoint.y}px`;
+      inputBox.style.width = `${(natural.w + pad * 2) * inputScaleX}px`;
+      inputBox.style.height = `${(natural.h + pad * 2) * inputScaleY}px`;
+    }
+
+    function onInputPointerDown(event) {
+      if (!inputBox) return;
+      const handle = event.target instanceof Element ? event.target.getAttribute('data-handle') : null;
+      const natural = measureText(input.value || input.placeholder || ' ', inputSize);
+      const pad = Math.max(2, 4 / viewScale());
+      if (handle) {
+        event.preventDefault();
+        event.stopPropagation();
+        inputDrag = {
+          mode: 'resize',
+          handle,
+          naturalW: natural.w + pad * 2,
+          naturalH: natural.h + pad * 2,
+          startX: inputPoint.x,
+          startY: inputPoint.y,
+          startScaleX: inputScaleX,
+          startScaleY: inputScaleY
+        };
+      } else {
+        // 按在文字上就是正常选字，按在边框附近才整块移动
+        const ring = Math.max(4, 8 / viewScale());
+        const box = inputBox.getBoundingClientRect();
+        const nearEdge =
+          event.clientX - box.left <= ring || box.right - event.clientX <= ring ||
+          event.clientY - box.top <= ring || box.bottom - event.clientY <= ring;
+        if (!nearEdge) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const point = toImagePoint(event);
+        inputDrag = {
+          mode: 'move',
+          originX: point.x,
+          originY: point.y,
+          startX: inputPoint.x,
+          startY: inputPoint.y
+        };
+      }
+      focusedDuringDrag = document.activeElement === input;
+      try {
+        inputBox.setPointerCapture(event.pointerId);
+      } catch {
+        /* 不支持捕获时按普通拖动处理 */
+      }
+      inputBox.addEventListener('pointermove', onInputPointerMove);
+      inputBox.addEventListener('pointerup', onInputPointerUp);
+      inputBox.addEventListener('pointercancel', onInputPointerUp);
+      syncInputBox();
+    }
+
+    function onInputPointerMove(event) {
+      if (!inputDrag) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const point = toImagePoint(event);
+      if (inputDrag.mode === 'move') {
+        inputPoint.x = Math.min(width, Math.max(0, inputDrag.startX + (point.x - inputDrag.originX)));
+        inputPoint.y = Math.min(height, Math.max(0, inputDrag.startY + (point.y - inputDrag.originY)));
+      } else {
+        const baseW = Math.max(1, inputDrag.naturalW);
+        const baseH = Math.max(1, inputDrag.naturalH);
+        const right = inputDrag.startX + baseW * inputDrag.startScaleX;
+        const bottom = inputDrag.startY + baseH * inputDrag.startScaleY;
+        const id = inputDrag.handle;
+        if (id.includes('w')) {
+          inputPoint.x = Math.max(0, Math.min(point.x, right - baseW * 0.15));
+          inputScaleX = clampScaleFactor((right - inputPoint.x) / baseW);
+        } else if (id.includes('e')) {
+          inputScaleX = clampScaleFactor((point.x - inputDrag.startX) / baseW);
+        }
+        if (id.includes('n')) {
+          inputPoint.y = Math.max(0, Math.min(point.y, bottom - baseH * 0.15));
+          inputScaleY = clampScaleFactor((bottom - inputPoint.y) / baseH);
+        } else if (id.includes('s')) {
+          inputScaleY = clampScaleFactor((point.y - inputDrag.startY) / baseH);
+        }
+      }
+      syncInputBox();
+    }
+
+    function onInputPointerUp(event) {
+      if (!inputDrag) return;
+      try {
+        inputBox.releasePointerCapture(event.pointerId);
+      } catch {
+        /* 指针已释放 */
+      }
+      inputBox.removeEventListener('pointermove', onInputPointerMove);
+      inputBox.removeEventListener('pointerup', onInputPointerUp);
+      inputBox.removeEventListener('pointercancel', onInputPointerUp);
+      inputDrag = null;
+      // 拖动期间焦点可能被抢走，松手后还回去继续打字
+      if (focusedDuringDrag && input) input.focus({ preventScroll: true });
+      focusedDuringDrag = false;
+      syncInputBox();
+    }
+
+    function onInputBlur() {
+      // 拖手柄或拖边框时别顺手提交，松手后继续编辑
+      if (inputDrag) return;
+      commitTextInput();
     }
 
     function onInputKey(event) {
@@ -903,14 +1073,27 @@
       const textColor = color;
       const index = editingIndex;
       const target = index >= 0 ? ops[index] : null;
-      const size = target ? target.size : defaultTextSize();
+      const size = inputSize;
+      const scaleX = inputScaleX;
+      const scaleY = inputScaleY;
       removeInput();
       if (!value || !point) return;
       if (target) {
         target.text = value;
+        target.scaleX = scaleX;
+        target.scaleY = scaleY;
         selectedText = index;
       } else {
-        ops.push({ tool: 'text', x: point.x, y: point.y, text: value, size, color: textColor, scaleX: 1, scaleY: 1 });
+        ops.push({
+          tool: 'text',
+          x: point.x,
+          y: point.y,
+          text: value,
+          size,
+          color: textColor,
+          scaleX,
+          scaleY
+        });
         selectedText = ops.length - 1;
       }
       redoOps = [];
@@ -925,12 +1108,21 @@
     }
 
     function removeInput() {
-      if (!input) return;
-      const node = input;
+      if (!inputBox) {
+        input = null;
+        inputPoint = null;
+        inputDrag = null;
+        editingIndex = -1;
+        return;
+      }
+      const box = inputBox;
+      inputBox = null;
       input = null;
       inputPoint = null;
+      inputDrag = null;
       editingIndex = -1;
-      node.remove();
+      box.removeEventListener('pointerdown', onInputPointerDown);
+      box.remove();
     }
 
     /* ------------------------------ 导出 ------------------------------ */
