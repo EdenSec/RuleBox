@@ -40,10 +40,11 @@
   const SNAP_PAD = 2;
 
   /** P 图类工具单独排一组：先抠、再填、随时取色 */
-  const PAINT_TOOLS = ['cut', 'fill', 'pick'];
+  const PAINT_TOOLS = ['cut', 'copy', 'fill', 'pick'];
 
   const TOOLS = [
-    { id: 'cut', label: '抠图：拖一个框把画面抠下来，原位留白；点一下抠过的块可选中，按住就能拖走、可复制多份' },
+    { id: 'cut', label: '抠图：拖一个框把画面抠下来，原位留白；按住抠下来的块可拖走、可复制多份' },
+    { id: 'copy', label: '复印：拖一个框复制一份，原处保持不动；把「00」往后多拼几位用它' },
     { id: 'fill', label: '填充：框住一块填上当前颜色；点一下已有的底色可以换成当前颜色' },
     { id: 'pick', label: '吸管：点图上任意位置取色，之后文字和填充都用这个颜色' },
     { id: 'pen', label: '画笔：按住拖动即可涂鸦' },
@@ -56,6 +57,7 @@
 
   const ICONS = {
     cut: ['M5 10.2h4.2v4.4H5z', 'M11.4 8.4l3.2-3.2', 'M12.2 4.6h2.6v2.6'],
+    copy: ['M7.6 4.6h7.8v7.8', 'M4.6 7.6h7.8v7.8H4.6z'],
     fill: [
       'M8.4 4.6l6.2 6.2-4.2 4.2a1.5 1.5 0 0 1-2.1 0L3.9 11.6a1.5 1.5 0 0 1 0-2.1z',
       'M15.4 12.4c.9 1.2 1.4 2 1.4 2.6a1.4 1.4 0 0 1-2.8 0c0-.6.5-1.4 1.4-2.6z'
@@ -824,11 +826,15 @@
       return canvas;
     }
 
-    /** 抠图：从当前画面取一块下来，原位垫白底；松手就能拖走 */
-    function commitCut(rect) {
+    /**
+     * 框出一块画面做成片段。
+     * withHole 为真时是「抠」：原位垫白底；为假时是「复印」：原处一点都不动。
+     * 两者靠工具区分，不看框到哪里，避免同样的操作一会儿挖白一会儿不挖。
+     */
+    function commitRegion(rect, withHole) {
       const source = compositeBoard();
       if (!source) {
-        onToast('图片还没加载好，稍等一下再抠');
+        onToast('图片还没加载好，稍等一下再试');
         return;
       }
       // 对齐到整像素：片段复制多份往后接时，边缘不会因半像素重采样发虚
@@ -840,13 +846,7 @@
       };
       const snap = snapshotOf(source, box);
       if (!snap) return;
-      // 框在已经抠出来的块里面：这是从那块上「复印」一份，不挖白底，原块保持完整
-      const insidePatch = ops.some((op) =>
-        op.tool === 'patch'
-        && box.x >= op.x && box.y >= op.y
-        && box.x + box.w <= op.x + op.w && box.y + box.h <= op.y + op.h
-      );
-      if (!insidePatch) ops.push({ tool: 'fill', color: HOLE_COLOR, ...box });
+      if (withHole) ops.push({ tool: 'fill', color: HOLE_COLOR, ...box });
       ops.push({
         tool: 'patch',
         ...box,
@@ -862,9 +862,9 @@
       selectedPatch = ops.length - 1;
       render();
       changed();
-      onToast(insidePatch
-        ? '复印了一块：按住可拖走，浮条里可再复制'
-        : '抠下来了：按住可拖走，白色空位用填充点一下补色');
+      onToast(withHole
+        ? '抠下来了：按住可拖走，白色空位用填充点一下补色'
+        : '复印了一块：按住可拖走，浮条里可再复制');
     }
 
     /** 复制一块同样的画面，默认往右挨着放，拼数字时不用再对半天 */
@@ -958,7 +958,7 @@
       }
       if (draft) paintOp(ctx, draft, source);
       // 拖马赛克、填充、抠图时给一圈虚线，边界看得准一点
-      if (draft && ['mosaic', 'fill', 'cut'].includes(draft.tool)) {
+      if (draft && ['mosaic', 'fill', 'cut', 'copy'].includes(draft.tool)) {
         const rect = rectOf(draft);
         const size = handleSize();
         ctx.save();
@@ -1065,7 +1065,7 @@
         render();
         return;
       }
-      if (tool === 'cut') {
+      if (tool === 'cut' || tool === 'copy') {
         // 只拖「选中的」那一块：没选中的块不拦手，才能直接在它上面重新框选
         // （比如把放回去的 100 里的后两个 0 框出来复印）
         const op = activePatch();
@@ -1107,7 +1107,7 @@
         if (active && tool === 'text' && selectedText != null) {
           const handle = pickHandle(point);
           canvas.style.cursor = handle ? cursorForHandle(handle) : '';
-        } else if (active && tool === 'cut' && hitInside(activePatch(), point)) {
+        } else if (active && (tool === 'cut' || tool === 'copy') && hitInside(activePatch(), point)) {
           canvas.style.cursor = 'move';
         } else if (canvas) {
           canvas.style.cursor = '';
@@ -1213,13 +1213,14 @@
           // 手滑点了一下没拖动，别留下一个看不见的标注
           if (rect.w >= 3 || rect.h >= 3) {
             if (op.tool === 'arrow') pushOp(op);
-            else if (op.tool === 'cut') commitCut(rect);
+            else if (op.tool === 'cut') commitRegion(rect, true);
+            else if (op.tool === 'copy') commitRegion(rect, false);
             else pushOp({ tool: op.tool, color: op.color, size: op.size, ...rect });
           } else if (op.tool === 'fill') {
             // 填充工具点一下就松手：把点到的底色换成当前颜色
             recolorFillAt({ x: op.x1, y: op.y1 });
-          } else if (op.tool === 'cut') {
-            // 抠图工具点一下（没拖出框）：选中这块，之后才能拖动、复制或删除
+          } else if (op.tool === 'cut' || op.tool === 'copy') {
+            // 点一下（没拖出框）：选中这块，之后才能拖动、复制或删除
             const hit = pickPatchAt({ x: op.x1, y: op.y1 });
             if (hit >= 0) {
               selectedText = null;
@@ -1823,9 +1824,10 @@
     /* ------------------------------ 对外接口 ------------------------------ */
 
     function setTool(next) {
+      const changed = next !== tool;
       tool = TOOLS.some((item) => item.id === next) ? next : null;
-      // 片段的选中只在抠图工具里维持，换工具就收掉，免得框留在图上碍眼
-      if (tool !== 'cut') selectedPatch = null;
+      // 换工具就收掉片段选中：换了「复印」还按成拖动，跟按钮对不上
+      if (changed || (tool !== 'cut' && tool !== 'copy')) selectedPatch = null;
       if (tool !== 'text') {
         cancelTextInput();
         selectedText = null;
