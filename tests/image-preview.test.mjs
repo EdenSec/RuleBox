@@ -236,3 +236,24 @@ test('选中文本按行拼接：西文补空格、中文与标点不补', () =>
   assert.equal(core.ocrComposeText(OCR_LINES, []), '');
   assert.equal(core.ocrComposeText([], [{ line: 0, word: 0 }]), '');
 });
+
+test('拼接规则与查看器共用一套：西文补空格，中文与标点不补', () => {
+  assert.equal(core.shouldJoinWithSpace('Alice', 'Wang'), true);
+  assert.equal(core.shouldJoinWithSpace('百事', '可乐'), false);
+  assert.equal(core.shouldJoinWithSpace('你好', '，'), false);
+  assert.equal(core.shouldJoinWithSpace('（', '提示'), false);
+  assert.equal(core.shouldJoinWithSpace('', 'Wang'), false);
+});
+
+test('词框命中留白：屏幕字太小时补足，但不越过行距', () => {
+  // 914×2000 的截图在 22% 下，一行字在屏幕上不到三像素，留白要补到十几个屏幕像素
+  assert.equal(core.wordHitPad({ height: 11, lineGap: 60, scale: 0.22 }), 24);
+  // 行距不够时只留到行距，不与相邻行重叠
+  assert.equal(core.wordHitPad({ height: 11, lineGap: 14, scale: 0.22 }), 1.5);
+  // 已经够大就不再补
+  assert.equal(core.wordHitPad({ height: 40, lineGap: 80, scale: 1 }), 0);
+  // 只有一行时没有行距限制，按目标命中高度走
+  assert.equal(core.wordHitPad({ height: 10, lineGap: 0, scale: 1 }), 3);
+  assert.equal(core.wordHitPadX(0.22), 10);
+  assert.equal(core.wordHitPadX(2), 2);
+});

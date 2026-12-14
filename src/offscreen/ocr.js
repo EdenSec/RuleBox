@@ -24,7 +24,20 @@
   /** 图片体积上限，避免误选超大文件把内存撑爆 */
   const MAX_BYTES = 32 * 1024 * 1024;
   const FETCH_TIMEOUT_MS = 20000;
-  const LOW_CONFIDENCE = 24;
+  /** 置信度低于该值的词直接丢掉 */
+  const LOW_CONFIDENCE = 20;
+  /** 行整体置信度够高时，即使词全被过滤也保留一个整行框，至少让这行划得中 */
+  const LINE_FALLBACK_CONF = 45;
+  /**
+   * 单块模式识别第一遍：截图、聊天记录、表格这类排版，
+   * 自动分页（默认的 PSM 3）会把气泡、彩色底上的文字当成图片整块跳过。
+   */
+  const PSM_BLOCK = '6';
+  /** 稀疏模式兜底：海报、商品图这类零散文字，单块模式容易漏 */
+  const PSM_SPARSE = '11';
+  /** 第一遍字符数 / 词数低于该值时，再补一遍稀疏模式并合并 */
+  const WEAK_TEXT_LENGTH = 40;
+  const WEAK_WORD_COUNT = 10;
 
   let enginePromise = null;
   let queue = Promise.resolve();
@@ -171,6 +184,7 @@
       for (const paragraph of Array.isArray(block?.paragraphs) ? block.paragraphs : []) {
         for (const line of Array.isArray(paragraph?.lines) ? paragraph.lines : []) {
           const words = [];
+          let top = Infinity;
           for (const word of Array.isArray(line?.words) ? line.words : []) {
             const text = String(word?.text || '').replace(/\s+/g, ' ').trim();
             if (!text) continue;
@@ -189,16 +203,78 @@
               h: round(h, 5),
               conf: Math.round(Number(word.confidence) || 0)
             });
+            top = Math.min(top, y);
           }
-          if (!words.length) continue;
+          if (words.length) {
+            lines.push({ text: words.map((item) => item.text).join(' '), words, top: round(top, 5) });
+            continue;
+          }
+          // 词全被置信度过滤掉：整行框兜底，否则这一行在图上完全划不中
+          const lineText = String(line?.text || '').replace(/\s+/g, ' ').trim();
+          const lineConf = Number(line?.confidence) || 0;
+          if (!lineText || lineConf < LINE_FALLBACK_CONF) continue;
+          const box = line?.bbox || {};
+          const x = ratio(box.x0, width);
+          const y = ratio(box.y0, height);
+          const w = Math.max(0, ratio(box.x1, width) - x);
+          const h = Math.max(0, ratio(box.y1, height) - y);
+          if (w <= 0 || h <= 0) continue;
           lines.push({
-            text: words.map((item) => item.text).join(' '),
-            words
+            text: lineText,
+            words: [{
+              text: lineText,
+              x: round(x, 5),
+              y: round(y, 5),
+              w: round(w, 5),
+              h: round(h, 5),
+              conf: Math.round(lineConf)
+            }],
+            top: round(y, 5)
           });
         }
       }
     }
     return lines;
+  }
+
+  /** 两个词框的重叠比例，取面积较小的一方作分母，用来判断是不是同一处文字 */
+  function overlapRatio(a, b) {
+    const overlapW = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
+    const overlapH = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+    if (overlapW <= 0 || overlapH <= 0) return 0;
+    const own = Math.min(a.w * a.h, b.w * b.h);
+    if (own <= 0) return 0;
+    return (overlapW * overlapH) / own;
+  }
+
+  /** 把第二遍的补充行并进来：已经识别到的位置不再重复添加 */
+  function mergeExtraLines(baseLines, extraLines) {
+    const taken = [];
+    baseLines.forEach((line) => (line.words || []).forEach((word) => taken.push(word)));
+    extraLines.forEach((line) => {
+      const words = (line.words || []).filter(
+        (word) => taken.every((item) => overlapRatio(item, word) <= 0.5)
+      );
+      if (!words.length) return;
+      words.forEach((word) => taken.push(word));
+      const top = Math.min(...words.map((word) => word.y));
+      baseLines.push({ text: words.map((item) => item.text).join(' '), words, top });
+    });
+  }
+
+  /** 行按从上到下、从左到右排：渲染顺序稳定，跨行拼接也跟着正常 */
+  function sortLines(lines) {
+    return lines.slice().sort((a, b) => {
+      const dy = (Number(a.top) || 0) - (Number(b.top) || 0);
+      if (Math.abs(dy) > 0.002) return dy;
+      const ax = Number(a.words?.[0]?.x) || 0;
+      const bx = Number(b.words?.[0]?.x) || 0;
+      return ax - bx;
+    });
+  }
+
+  function countWords(lines) {
+    return lines.reduce((total, line) => total + (Array.isArray(line?.words) ? line.words.length : 0), 0);
   }
 
   function round(value, digits) {
@@ -208,30 +284,50 @@
 
   /* ------------------------------ 识别 ------------------------------ */
 
+  /** 跑一遍识别，返回拍平后的行；data URL 只生成一次，两遍共用 */
+  async function runPass(worker, dataUrl, psm, size) {
+    await worker.setParameters({ tessedit_pageseg_mode: psm });
+    const result = await worker.recognize(dataUrl, {}, { text: true, blocks: true });
+    const data = result?.data || {};
+    return {
+      lines: flattenBlocks(data.blocks, size.width, size.height),
+      text: String(data.text || '')
+        .replace(/[ \t]+\n/g, '\n')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim(),
+      confidence: Math.round(Number(data.confidence) || 0)
+    };
+  }
+
   async function recognize(source) {
     const url = readSource(source);
     const blob = await fetchBlob(url);
     const bitmap = await decodeImage(blob);
     const canvas = toCanvas(bitmap);
     const size = { width: canvas.width, height: canvas.height };
+    const dataUrl = canvas.toDataURL('image/png');
 
     const worker = await getEngine();
-    const result = await worker.recognize(canvas.toDataURL('image/png'), {}, { text: true, blocks: true });
-    const data = result?.data || {};
+    const primary = await runPass(worker, dataUrl, PSM_BLOCK, size);
+    let text = primary.text;
 
-    const lines = flattenBlocks(data.blocks, size.width, size.height);
-    const text = String(data.text || '')
-      .replace(/[ \t]+\n/g, '\n')
-      .replace(/\n{3,}/g, '\n\n')
-      .trim();
+    // 单块模式认出的内容太少，再补一遍稀疏模式并合并：
+    // 商品图、海报这类零散文字，单块模式常常只拿到一两行
+    if (text.length < WEAK_TEXT_LENGTH || countWords(primary.lines) < WEAK_WORD_COUNT) {
+      const extra = await runPass(worker, dataUrl, PSM_SPARSE, size).catch(() => null);
+      if (extra) {
+        mergeExtraLines(primary.lines, extra.lines);
+        if (extra.text.length > text.length) text = extra.text;
+      }
+    }
 
     return {
       ok: true,
       text,
-      lines,
+      lines: sortLines(primary.lines),
       width: size.width,
       height: size.height,
-      confidence: Math.round(Number(data.confidence) || 0)
+      confidence: primary.confidence
     };
   }
 
@@ -270,4 +366,15 @@
       .catch((error) => respond({ ok: false, error: describeError(error) }));
     return true;
   });
+
+  // Node 单元测试用：只导出与 DOM 无关的整理逻辑，浏览器里 module 不存在，不受影响
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = {
+      flattenBlocks,
+      mergeExtraLines,
+      sortLines,
+      overlapRatio,
+      countWords
+    };
+  }
 })();

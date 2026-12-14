@@ -35,7 +35,7 @@
   const DOUBLE_TAP_MS = 320;
   const ANIMATION_MS = 220;
   const DEFAULT_HINT = '滚轮缩放 · 双击切换 · ← → 换图 · Esc 关闭';
-  const TEXT_HINT = '直接划选图中文字即可复制 · Ctrl+A 全选';
+  const TEXT_HINT = '直接划选图中文字，或点一下选中整词 · Ctrl+A 全选';
   /** 文字层缓存上限：翻很多图时不至于一直占内存 */
   const TEXT_CACHE_MAX = 12;
 
@@ -500,6 +500,7 @@
     });
     document.addEventListener('selectionchange', onSelectionChange);
     document.addEventListener('copy', onCopy);
+    refs.textlayer.addEventListener('click', onWordClick);
     refs.transClose.addEventListener('click', hideTranslate);
     refs.transCopy.addEventListener('click', () => void copyTranslation());
 
@@ -727,6 +728,8 @@
       }, ANIMATION_MS);
     }
     updateZoomState();
+    // 缩放后词在屏幕上大小变了，命中留白跟着重算，小字也点得中
+    refreshWordHitAreas();
     // 缩放 / 平移 / 旋转后选区跟着动，操作条要重新贴回选区旁边
     if (selectionText) onSelectionChange();
   }
@@ -1100,22 +1103,31 @@
    * 不做自定义框选：鼠标划过去就是浏览器原生选区，跟微信桌面版点开图片直接划词一样，
    * 蓝底高亮、双击选词、Shift 扩展、Ctrl+C 都是浏览器原生行为。
    */
+  let wordNodes = [];
+  /** 相邻两行的最小间距（图片原始像素），用来限制词框上下留白不串行 */
+  let hitGap = 0;
+
   function renderTextLayer() {
     const layer = refs?.textlayer;
     if (!layer) return;
     layer.replaceChildren();
+    wordNodes = [];
+    hitGap = 0;
     if (!naturalWidth || !naturalHeight) return;
     layer.style.width = `${naturalWidth}px`;
     layer.style.height = `${naturalHeight}px`;
 
     const fragment = document.createDocumentFragment();
+    const lineBoxes = [];
     text.lines.forEach((line, li) => {
       const words = Array.isArray(line?.words) ? line.words : [];
+      let top = Infinity;
+      let bottom = -Infinity;
       words.forEach((word) => {
         const value = String(word?.text || '');
         if (!value) return;
         const left = (Number(word.x) || 0) * naturalWidth;
-        const top = (Number(word.y) || 0) * naturalHeight;
+        const topPx = (Number(word.y) || 0) * naturalHeight;
         const width = Math.max(1, (Number(word.w) || 0) * naturalWidth);
         const height = Math.max(1, (Number(word.h) || 0) * naturalHeight);
         // 字号略小于框高避免上下溢出，再按实测宽度横向拉伸，让文字正好铺满原来的词
@@ -1124,15 +1136,47 @@
         node.dataset.line = String(li);
         node.textContent = value;
         node.style.left = `${round(left)}px`;
-        node.style.top = `${round(top)}px`;
+        node.style.top = `${round(topPx)}px`;
         node.style.fontSize = `${round(fontSize)}px`;
         node.style.lineHeight = `${round(height)}px`;
         const measured = measureText(value, `${round(fontSize)}px ${TEXT_FONT_STACK}`);
         if (measured > 0) node.style.transform = `scaleX(${round(width / measured, 4)})`;
         fragment.append(node);
+        wordNodes.push({ node, height });
+        top = Math.min(top, topPx);
+        bottom = Math.max(bottom, topPx + height);
       });
+      if (Number.isFinite(top) && Number.isFinite(bottom)) lineBoxes.push({ top, bottom });
     });
     layer.append(fragment);
+    hitGap = measureLineGap(lineBoxes);
+    refreshWordHitAreas();
+  }
+
+  /** 行距取相邻两行上下边界的最小正值；只有一行时留空，命中区按目标高度走 */
+  function measureLineGap(boxes) {
+    if (!Array.isArray(boxes) || boxes.length < 2) return 0;
+    const sorted = [...boxes].sort((a, b) => a.top - b.top);
+    let gap = Infinity;
+    for (let i = 1; i < sorted.length; i += 1) {
+      const value = sorted[i].top - sorted[i - 1].bottom;
+      if (value > 0) gap = Math.min(gap, value);
+    }
+    return Number.isFinite(gap) ? gap : 0;
+  }
+
+  /**
+   * 按当前缩放刷新词框命中留白：
+   * 截图适应窗口时一行字在屏幕上只有两三像素，不补留白根本点不中。
+   */
+  function refreshWordHitAreas() {
+    if (!wordNodes.length || !core) return;
+    const padX = `${round(core.wordHitPadX(scale))}px`;
+    wordNodes.forEach((entry) => {
+      const padY = core.wordHitPad({ height: entry.height, lineGap: hitGap, scale });
+      entry.node.style.setProperty('--rb-pad-y', `${round(padY)}px`);
+      entry.node.style.setProperty('--rb-pad-x', padX);
+    });
   }
 
   function applyTextLayer(result) {
@@ -1154,6 +1198,8 @@
   function clearTextLayer() {
     text.enabled = false;
     text.lines = [];
+    wordNodes = [];
+    hitGap = 0;
     clearSelection();
     if (!refs) return;
     refs.textlayer.replaceChildren();
@@ -1190,34 +1236,23 @@
 
   /* ------------------------------ 选区操作条 ------------------------------ */
 
-  /** 中日韩文字与全角标点：这些字之间不补空格 */
-  const CJK_TEXT = /[\u3000-\u303f\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef]/;
-
-  /** 相邻两个词之间要不要补空格：西文补，中文与标点前后不补 */
-  function needsSpaceBetween(left, right) {
-    if (!left || !right) return false;
-    const tail = left.slice(-1);
-    const head = right.slice(0, 1);
-    if (CJK_TEXT.test(tail) || CJK_TEXT.test(head)) return false;
-    if ('([{'.includes(tail) || '.,!?:;%)]}'.includes(head)) return false;
-    if (tail === '-' || tail === '/' || tail === "'") return false;
-    return true;
-  }
-
-  /** 按行把选中的词拼回文字：浏览器原生选区不会自己补空格与换行 */
+  /**
+   * 按行把选中的词拼回文字：浏览器原生选区不会自己补空格与换行。
+   * 每个词只取真正划到的那几个字——之前整词取用，划 "Alice" 会把整块
+   * "Alice Wang" 一起复制出去。
+   */
   function selectionToText(range) {
     const layer = refs?.textlayer;
     if (!layer) return '';
     let output = '';
     let previousLine = -1;
     layer.querySelectorAll('.rb-gip-word').forEach((node) => {
-      if (!range.intersectsNode(node)) return;
-      const value = node.textContent || '';
+      const value = core.clipWordText(range, node);
       if (!value) return;
       const line = Number(node.dataset.line);
       if (previousLine >= 0 && line !== previousLine) {
         output += '\n';
-      } else if (output && needsSpaceBetween(output, value)) {
+      } else if (output && core.shouldJoinWithSpace(output, value)) {
         output += ' ';
       }
       output += value;
@@ -1268,6 +1303,29 @@
     if (top < 8) top = Math.min(window.innerHeight - barHeight - 8, picked.rect.bottom + 10);
     refs.selbar.style.left = `${round(left)}px`;
     refs.selbar.style.top = `${round(top)}px`;
+  }
+
+  /**
+   * 点一下词就选中整个词。
+   * 适应窗口时一行字在屏幕上可能只有两三像素，拖选很难对准，
+   * 单击选中整词后直接点「复制」比反复放大了划更省事。
+   */
+  function onWordClick(event) {
+    if (!open || !refs || !text.enabled) return;
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    const node = target.closest('.rb-gip-word');
+    if (!node || !refs.textlayer.contains(node)) return;
+    const selection = window.getSelection();
+    if (!selection) return;
+    // 刚拖选完的那一段保留用户的选区，不要换成单个词
+    if (!selection.isCollapsed && refs.textlayer.contains(selection.anchorNode)) return;
+    if (Date.now() - lastDragEnd < 300) return;
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    onSelectionChange();
   }
 
   /* ------------------------------ 识别 ------------------------------ */

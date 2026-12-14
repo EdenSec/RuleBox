@@ -6,8 +6,9 @@
  * 2. Node 单元测试用 vm 运行同一份文件并取 module.exports，
  *    避免把判定逻辑复制两份、改一处漏一处。
  *
- * 只放与 DOM 无关的计算：地址判定、文件名、适应比例、缩放锚点、平移边界、
- * 文字层的框选命中与文本拼接。
+ * 主要放与 DOM 无关的计算：地址判定、文件名、适应比例、缩放锚点、平移边界、
+ * 文字层的框选命中与文本拼接；另有两个跑在浏览器里的文字层辅助函数
+ * （按字符裁剪选区、词框命中留白），两处查看器共用，避免各写一份。
  */
 
 (function (root) {
@@ -370,6 +371,75 @@
     return output.join('\n').trim();
   }
 
+  /* ------------------------------------------------------------------ */
+  /* 文字层的点击与划选手感                                               */
+  /* ------------------------------------------------------------------ */
+
+  /** 词框上下留白（单位：图片原始像素） */
+  const HIT_TARGET_PX = 16;
+
+  /**
+   * 透明文字块的上下命中留白。
+   * 截图在适应窗口时只有两成多，一行字在屏幕上可能不到三像素，
+   * 直接按文字大小接事件基本点不中；按当前缩放把命中高度补到十几个屏幕像素，
+   * 同时不超过相邻行间隙的一半，避免点这一行却选中上一行。
+   */
+  function wordHitPad(input) {
+    const height = Math.max(0, Number(input?.height) || 0);
+    const lineGap = Math.max(0, Number(input?.lineGap) || 0);
+    const scale = Number(input?.scale) > 0 ? Number(input.scale) : 1;
+    const target = Number(input?.targetPx) > 0 ? Number(input.targetPx) : HIT_TARGET_PX;
+    // 目标命中高度换算回图片坐标；行距不够就只留到行距为止
+    const wantHeight = target / scale;
+    const allowed = lineGap > 0 ? Math.min(wantHeight, lineGap) : wantHeight;
+    if (allowed <= height) return 0;
+    return Math.min((allowed - height) / 2, 24);
+  }
+
+  /** 词框左右留白：比上下保守，横向相邻的词挨得近，留太多会串词 */
+  function wordHitPadX(scale) {
+    const value = Number(scale) > 0 ? Number(scale) : 1;
+    return Math.min(10, Math.max(2, 4 / value));
+  }
+
+  /**
+   * 选区与某个词框的字符级交集：只取真正划到的那几个字。
+   * 之前按「节点是否与选区相交」整词取用，划 "Alice" 会把同一块里的
+   * "Alice Wang" 整段复制出去；按字符裁剪后，划一半就只复制一半。
+   */
+  function clipWordText(range, node) {
+    const text = String(node?.textContent || '');
+    if (!text || !range) return '';
+    const ownerDocument = node.ownerDocument || (typeof document !== 'undefined' ? document : null);
+    if (!ownerDocument) return '';
+    if (typeof range.intersectsNode === 'function' && !range.intersectsNode(node)) return '';
+
+    const nodeRange = ownerDocument.createRange();
+    nodeRange.selectNodeContents(node);
+    const startToStart = typeof Range !== 'undefined' ? Range.START_TO_START : 0;
+    const endToEnd = typeof Range !== 'undefined' ? Range.END_TO_END : 2;
+    // 整个词都被划到：不用逐字判断
+    if (
+      range.compareBoundaryPoints(startToStart, nodeRange) <= 0 &&
+      range.compareBoundaryPoints(endToEnd, nodeRange) >= 0
+    ) {
+      return text;
+    }
+
+    const textNode = node.firstChild;
+    if (!textNode || textNode.nodeType !== 3) return text;
+    const total = textNode.data.length;
+    let start = -1;
+    let end = -1;
+    for (let offset = 0; offset <= total; offset += 1) {
+      if (!range.isPointInRange(textNode, offset)) continue;
+      if (start < 0) start = offset;
+      end = offset;
+    }
+    if (start < 0 || end <= start) return '';
+    return textNode.data.slice(start, end);
+  }
+
   const api = {
     isImageUrl,
     isDirectImageUrl,
@@ -391,7 +461,11 @@
     ocrLinePicks,
     ocrAllPicks,
     ocrPicksInRect,
-    ocrComposeText
+    ocrComposeText,
+    shouldJoinWithSpace,
+    wordHitPad,
+    wordHitPadX,
+    clipWordText
   };
 
   root.RuleBoxImagePreviewCore = api;
