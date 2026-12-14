@@ -38,6 +38,8 @@
   const HOLE_COLOR = '#ffffff';
   /** 片段快照四周多留的像素：边缘过渡用，也避免压在白底上露白 */
   const SNAP_PAD = 2;
+  /** 标注存档前缀：面板被收起也不要把刚做的东西丢了 */
+  const STORE_PREFIX = 'rulebox.anno.v1.';
 
   /** P 图类工具单独排一组：先抠、再填、随时取色 */
   const PAINT_TOOLS = ['cut', 'copy', 'fill', 'pick'];
@@ -158,6 +160,10 @@
     let selectedPatch = null;
     /** 正在拖动片段 */
     let patchDrag = null;
+    /** 正在拉片段的手柄改大小 */
+    let patchResize = null;
+    /** 当前图片的存档键：同一张图重新打开时按它找回标注 */
+    let imageKey = '';
     /** 选中片段时浮在它上方的小工具条：复制、删除 */
     let clipBar = null;
     /** 正在拖动或缩放文字 */
@@ -482,7 +488,13 @@
       const snap = op.snap;
       const w = Number(op.w);
       const h = Number(op.h);
-      if (!snap || !snap.width || !(w > 0) || !(h > 0)) return;
+      if (!snap || !(w > 0) || !(h > 0)) return;
+      // 存档取回来的快照是 Image，没解码完先不画，避免报错
+      if (typeof HTMLImageElement !== 'undefined' && snap instanceof HTMLImageElement) {
+        if (!snap.complete || !snap.naturalWidth) return;
+      } else if (!snap.width) {
+        return;
+      }
       const pad = Number(op.pad) || 0;
       const padX = pad * (w / Math.max(1, Number(op.sw) || w));
       const padY = pad * (h / Math.max(1, Number(op.sh) || h));
@@ -650,9 +662,9 @@
       return Number.isFinite(scale) && scale > 0 ? scale : 1;
     }
 
-    /** 手柄按屏幕像素算：图片缩到两成时也还抓得住 */
+    /** 手柄按屏幕像素算：图片缩到两成时也还抓得住，但别大到盖住字 */
     function handleSize() {
-      return Math.max(5, 11 / viewScale());
+      return Math.max(4, 8 / viewScale());
     }
 
     const HANDLES = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
@@ -779,7 +791,35 @@
       return ops.length - 1;
     }
 
-    /** 选中片段时画一圈虚线；片段本身就是画面，不画手柄免得挡住内容 */
+    const PATCH_HANDLES = ['nw', 'ne', 'se', 'sw'];
+
+    function patchHandlePoint(op, id) {
+      return {
+        x: id.includes('w') ? op.x : op.x + op.w,
+        y: id.includes('n') ? op.y : op.y + op.h
+      };
+    }
+
+    /** 按到片段四角的手柄：拉大拉小都从这里开始 */
+    function pickPatchHandle(point) {
+      const op = activePatch();
+      if (!op) return '';
+      if (!patchHandlesVisible(op)) return '';
+      const size = handleSize();
+      for (const id of PATCH_HANDLES) {
+        const handle = patchHandlePoint(op, id);
+        if (Math.abs(point.x - handle.x) <= size && Math.abs(point.y - handle.y) <= size) return id;
+      }
+      return '';
+    }
+
+    /** 片段在屏幕上太小时不给手柄，否则整块都被手柄盖住，连拖都拖不动 */
+    function patchHandlesVisible(op) {
+      const size = handleSize();
+      return op.w * viewScale() >= size * 3 && op.h * viewScale() >= size * 3;
+    }
+
+    /** 选中片段时画一圈虚线加四个角手柄；片段本身就是画面，不画满八个免得挡内容 */
     function drawPatchSelection(g) {
       const op = activePatch();
       if (!op) return;
@@ -789,6 +829,17 @@
       g.lineWidth = Math.max(1, 1.2 / viewScale());
       g.setLineDash([size * 0.6, size * 0.5]);
       g.strokeRect(op.x, op.y, op.w, op.h);
+      g.setLineDash([]);
+      if (patchHandlesVisible(op)) {
+        PATCH_HANDLES.forEach((id) => {
+          const point = patchHandlePoint(op, id);
+          g.fillStyle = '#ffffff';
+          g.fillRect(point.x - size / 2, point.y - size / 2, size, size);
+          g.strokeStyle = 'rgba(88, 166, 255, 0.95)';
+          g.lineWidth = Math.max(1, 1.4 / viewScale());
+          g.strokeRect(point.x - size / 2, point.y - size / 2, size, size);
+        });
+      }
       g.restore();
     }
 
@@ -855,6 +906,7 @@
         sw: box.w,
         sh: box.h,
         snap,
+        snapData: safeDataUrl(snap),
         pad: SNAP_PAD
       });
       redoOps = [];
@@ -976,6 +1028,7 @@
 
     function changed() {
       syncBar();
+      saveAnnotations();
       onChange();
     }
 
@@ -1069,6 +1122,24 @@
         // 只拖「选中的」那一块：没选中的块不拦手，才能直接在它上面重新框选
         // （比如把放回去的 100 里的后两个 0 框出来复印）
         const op = activePatch();
+        const handle = pickPatchHandle(point);
+        if (op && handle) {
+          selectedText = null;
+          patchResize = {
+            index: selectedPatch,
+            handle,
+            start: { x: op.x, y: op.y, w: op.w, h: op.h },
+            origin: { x: point.x, y: point.y }
+          };
+          drawing = { pointerId: event.pointerId };
+          try {
+            canvas.setPointerCapture(event.pointerId);
+          } catch {
+            /* 不支持指针捕获时按普通拖动处理 */
+          }
+          render();
+          return;
+        }
         if (op && hitInside(op, point)) {
           selectedText = null;
           patchDrag = {
@@ -1107,8 +1178,11 @@
         if (active && tool === 'text' && selectedText != null) {
           const handle = pickHandle(point);
           canvas.style.cursor = handle ? cursorForHandle(handle) : '';
-        } else if (active && (tool === 'cut' || tool === 'copy') && hitInside(activePatch(), point)) {
-          canvas.style.cursor = 'move';
+        } else if (active && (tool === 'cut' || tool === 'copy')) {
+          const handle = pickPatchHandle(point);
+          if (handle) canvas.style.cursor = cursorForHandle(handle);
+          else if (hitInside(activePatch(), point)) canvas.style.cursor = 'move';
+          else canvas.style.cursor = '';
         } else if (canvas) {
           canvas.style.cursor = '';
         }
@@ -1116,6 +1190,28 @@
       }
       event.preventDefault();
       event.stopPropagation();
+      if (patchResize) {
+        const op = ops[patchResize.index];
+        if (op) {
+          const { start, handle, origin } = patchResize;
+          const dx = point.x - origin.x;
+          const dy = point.y - origin.y;
+          let left = start.x;
+          let top = start.y;
+          let right = start.x + start.w;
+          let bottom = start.y + start.h;
+          if (handle.includes('w')) left = Math.min(right - 4, Math.max(0, start.x + dx));
+          if (handle.includes('e')) right = Math.max(left + 4, Math.min(width, start.x + start.w + dx));
+          if (handle.includes('n')) top = Math.min(bottom - 4, Math.max(0, start.y + dy));
+          if (handle.includes('s')) bottom = Math.max(top + 4, Math.min(height, start.y + start.h + dy));
+          op.x = left;
+          op.y = top;
+          op.w = right - left;
+          op.h = bottom - top;
+          render();
+        }
+        return;
+      }
       if (patchDrag) {
         const op = ops[patchDrag.index];
         if (op) {
@@ -1180,6 +1276,20 @@
         /* 指针已释放 */
       }
       drawing = null;
+      if (patchResize) {
+        // 松手时对齐整像素：拉伸过的片段边缘不会发虚
+        const op = ops[patchResize.index];
+        if (op) {
+          op.x = Math.round(op.x);
+          op.y = Math.round(op.y);
+          op.w = Math.max(1, Math.round(op.w));
+          op.h = Math.max(1, Math.round(op.h));
+        }
+        patchResize = null;
+        render();
+        changed();
+        return;
+      }
       if (patchDrag) {
         // 松手时对齐整像素：片段复制多份往后接，边缘不会发虚
         const op = ops[patchDrag.index];
@@ -1320,7 +1430,7 @@
 
     /** 手柄尺寸按当前缩放换算成固定屏幕像素，图片缩得再小也抓得住 */
     function inputHandlePx() {
-      return Math.max(6, 12 / viewScale());
+      return Math.max(4.5, 8 / viewScale());
     }
 
     function handleInlineStyle(id) {
@@ -1355,19 +1465,37 @@
       };
     }
 
+    /**
+     * 输入框第一行的基线与画布文字对齐。
+     * 行盒比字高多出来的那点会平均分在行首，不减掉的话一进编辑文字就往下跳。
+     */
+    function lineBoxOffset(size) {
+      if (!measureCtx) measureCtx = document.createElement('canvas').getContext('2d');
+      if (!measureCtx) return 0;
+      measureCtx.font = `${FONT_WEIGHT} ${size}px ${FONT_STACK}`;
+      const metrics = measureCtx.measureText('汉');
+      const ascent = metrics.fontBoundingBoxAscent || size * 0.88;
+      const descent = metrics.fontBoundingBoxDescent || size * 0.22;
+      const half = (size * 1.35 - (ascent + descent)) / 2;
+      return Math.max(0, Math.min(size * 0.4, half));
+    }
+
     /** 输入框与内容同步：打字只改自然尺寸，拉伸倍数交给手柄 */
     function syncInputBox() {
       if (!input || !inputBox) return;
       const text = input.value || input.placeholder || ' ';
       const natural = measureText(text, inputSize);
-      const pad = Math.max(2, 4 / viewScale());
+      const pad = Math.max(2, 3 / viewScale());
+      // 文字从输入框内边距里开始，手柄就落在字外面，不会压住占位符
+      input.style.left = `${pad}px`;
+      input.style.top = `${pad - lineBoxOffset(inputSize)}px`;
       input.style.width = `${natural.w + pad * 2}px`;
       input.style.height = `${natural.h + pad * 2}px`;
       input.style.transform = `scale(${inputScaleX}, ${inputScaleY})`;
       inputPoint.x = Math.min(width, Math.max(0, inputPoint.x));
       inputPoint.y = Math.min(height, Math.max(0, inputPoint.y));
-      inputBox.style.left = `${inputPoint.x}px`;
-      inputBox.style.top = `${inputPoint.y}px`;
+      inputBox.style.left = `${inputPoint.x - pad}px`;
+      inputBox.style.top = `${inputPoint.y - pad}px`;
       inputBox.style.width = `${(natural.w + pad * 2) * inputScaleX}px`;
       inputBox.style.height = `${(natural.h + pad * 2) * inputScaleY}px`;
       syncTextBar();
@@ -1377,7 +1505,7 @@
       if (!inputBox) return;
       const handle = event.target instanceof Element ? event.target.getAttribute('data-handle') : null;
       const natural = measureText(input.value || input.placeholder || ' ', inputSize);
-      const pad = Math.max(2, 4 / viewScale());
+      const pad = Math.max(2, 3 / viewScale());
       if (handle) {
         event.preventDefault();
         event.stopPropagation();
@@ -1546,6 +1674,108 @@
       editingIndex = -1;
       box.removeEventListener('pointerdown', onInputPointerDown);
       box.remove();
+    }
+
+    /* ------------------------------ 存档 ------------------------------ */
+
+    /** 图片标识：data URL 很长，只取头尾加长度算个稳定的短哈希 */
+    function imageStorageKey(src, w, h) {
+      const raw = String(src || '');
+      if (!raw) return '';
+      const sample = raw.length > 4096 ? `${raw.slice(0, 2048)}|${raw.slice(-2048)}` : raw;
+      let hash = 2166136261;
+      for (let at = 0; at < sample.length; at += 1) {
+        hash ^= sample.charCodeAt(at);
+        hash = Math.imul(hash, 16777619);
+      }
+      return `${(hash >>> 0).toString(36)}-${raw.length}-${Math.round(w)}x${Math.round(h)}`;
+    }
+
+    function store() {
+      try {
+        return root.localStorage || null;
+      } catch {
+        return null;
+      }
+    }
+
+    function safeDataUrl(canvas) {
+      try {
+        return canvas.toDataURL('image/png');
+      } catch {
+        return '';
+      }
+    }
+
+    /** 片段快照存成 data URL，其余操作本来就是纯数据 */
+    function encodeOp(op) {
+      if (op.tool !== 'patch') return { ...op };
+      const snap = op.snap;
+      const data = op.snapData || (snap && typeof snap.toDataURL === 'function' ? safeDataUrl(snap) : '') || '';
+      return { ...op, snap: undefined, snapData: data };
+    }
+
+    function decodeOp(raw) {
+      if (!raw || typeof raw !== 'object') return null;
+      if (raw.tool !== 'patch') return raw;
+      const op = { ...raw };
+      delete op.snap;
+      if (op.snapData) {
+        const img = new Image();
+        img.onload = () => render();
+        img.src = op.snapData;
+        op.snap = img;
+      }
+      return op;
+    }
+
+    /** 标注一变就顺手存一份：面板被收起、被关掉都不会白做 */
+    function saveAnnotations() {
+      const box = store();
+      if (!box || !imageKey) return;
+      const dump = () => JSON.stringify(ops.map(encodeOp));
+      try {
+        box.setItem(STORE_PREFIX + imageKey, dump());
+      } catch {
+        // 配额满了：先清掉别的图留下的旧存档再试，实在不行也只影响存档，不打断编辑
+        try {
+          const others = [];
+          for (let at = 0; at < box.length; at += 1) {
+            const key = box.key(at);
+            if (key && key.startsWith(STORE_PREFIX) && key !== STORE_PREFIX + imageKey) others.push(key);
+          }
+          others.slice(0, Math.max(1, Math.ceil(others.length / 2))).forEach((key) => box.removeItem(key));
+          box.setItem(STORE_PREFIX + imageKey, dump());
+        } catch {
+          /* 存不下就只保留当前会话 */
+        }
+      }
+    }
+
+    function loadAnnotations(key) {
+      const box = store();
+      if (!box || !key) return;
+      let raw = '';
+      try {
+        raw = box.getItem(STORE_PREFIX + key) || '';
+      } catch {
+        return;
+      }
+      if (!raw) return;
+      let list;
+      try {
+        list = JSON.parse(raw);
+      } catch {
+        return;
+      }
+      if (!Array.isArray(list) || !list.length) return;
+      const restored = list.map(decodeOp).filter(Boolean);
+      if (!restored.length) return;
+      ops = restored;
+      redoOps = [];
+      render();
+      syncBar();
+      onChange();
     }
 
     /* ------------------------------ 导出 ------------------------------ */
@@ -1869,15 +2099,19 @@
       selectedText = null;
       selectedPatch = null;
       patchDrag = null;
+      patchResize = null;
       textDrag = null;
       cancelTextInput();
       if (layer) {
         layer.hidden = !width;
       }
+      // 同一张图重新打开时按存档找回标注：面板被收起不会白做
+      imageKey = imageStorageKey(image && (image.currentSrc || image.src), width, height);
       resizeCanvas();
       render();
       syncBar();
       onChange();
+      if (imageKey) loadAnnotations(imageKey);
     }
 
     function setTransform(css) {
@@ -2046,7 +2280,9 @@
       draft = null;
       drawing = null;
       patchDrag = null;
+      patchResize = null;
       selectedPatch = null;
+      imageKey = '';
       pickBoard = null;
       displaySourceCache = null;
       width = 0;
