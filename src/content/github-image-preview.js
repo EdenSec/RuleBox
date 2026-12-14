@@ -34,8 +34,9 @@
   const SWIPE_DISTANCE = 80;
   const DOUBLE_TAP_MS = 320;
   const ANIMATION_MS = 220;
-  const DEFAULT_HINT = '滚轮缩放 · 双击切换 · ← → 换图 · Esc 关闭 · T 识别文字';
+  const DEFAULT_HINT = '滚轮缩放 · 双击切换 · ← → 换图 · Esc 关闭 · T 识别文字 · E 标注';
   const TEXT_HINT = '划选文字即可复制 · 点词选中，可「选整行」· Ctrl+A 全选';
+  const ANNO_HINT = '选一个工具后在图上拖动 · Ctrl+Z 撤销 · 完成后可复制或另存为 PNG';
   /** 文字层缓存上限：翻很多图时不至于一直占内存 */
   const TEXT_CACHE_MAX = 12;
 
@@ -97,6 +98,9 @@
   let ocrRequested = false;
   let builtinTranslator = null;
   let lastTranslation = '';
+  /** 标注控制器：这次预览期间存在，关掉就销毁 */
+  let annotator = null;
+  let editing = false;
 
   void boot();
 
@@ -282,7 +286,8 @@
     download: ['M10 3v9', 'M6.5 8.5 10 12l3.5-3.5', 'M4 16h12'],
     link: ['M8.5 11.5l3-3', 'M7.5 6.5 9 5a3 3 0 0 1 4.2 4.2l-1.5 1.5', 'M12.5 13.5 11 15a3 3 0 0 1-4.2-4.2l1.5-1.5'],
     external: ['M11.5 4H16v4.5', 'M16 4l-6.5 6.5', 'M14 12.5V15a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h2.5'],
-    text: ['M4 6h12', 'M4 10h12', 'M4 14h7']
+    text: ['M4 6h12', 'M4 10h12', 'M4 14h7'],
+    edit: ['M4.5 15.5l.9-3.3 7.4-7.4a1.6 1.6 0 0 1 2.3 0l.1.1a1.6 1.6 0 0 1 0 2.3l-7.4 7.4-3.3.9z', 'M11.8 5.8l2.4 2.4']
   };
 
   function toolButton(role, label, paths) {
@@ -314,6 +319,14 @@
       toolButton('zoom-in', '放大（+）', ICONS.plus),
       toolButton('fit', '适应窗口（0）', ICONS.fit),
       toolButton('rotate', '旋转（R）', ICONS.rotate),
+      h('button', {
+        type: 'button',
+        class: 'rb-gip-btn',
+        'data-role': 'edit',
+        title: '在图片上标注：涂鸦、文字、马赛克、箭头、框选（E）',
+        'aria-label': '在图片上标注',
+        'aria-pressed': 'false'
+      }, icon(ICONS.edit)),
       h('button', {
         type: 'button',
         class: 'rb-gip-btn rb-gip-textbtn',
@@ -476,6 +489,7 @@
       zoomOut: host.querySelector('[data-role="zoom-out"]'),
       fit: host.querySelector('[data-role="fit"]'),
       rotate: host.querySelector('[data-role="rotate"]'),
+      edit: host.querySelector('[data-role="edit"]'),
       download: host.querySelector('[data-role="download"]'),
       copy: host.querySelector('[data-role="copy"]'),
       open: host.querySelector('[data-role="open"]'),
@@ -508,6 +522,74 @@
     bindUi();
   }
 
+  /* ------------------------------ 标注 ------------------------------ */
+
+  /** 标注导出用的文件名：沿用原图名，后缀换成 png */
+  function annotationName() {
+    const item = gallery[index];
+    const base = String(item?.name || 'image')
+      .replace(/\.[^.\\/]+$/, '')
+      .trim();
+    return `${base || 'image'}-标注.png`;
+  }
+
+  /**
+   * 合成导出要一张没被跨域污染的原图：页面上的 <img> 直接画进 canvas 会 taint，
+   * 之后 toBlob 会抛错，所以先 fetch 成位图。取不到就退回元素本身，导出时再提示。
+   */
+  async function loadAnnotationSource() {
+    const item = gallery[index];
+    const url = item?.originalUrl || item?.previewUrl || '';
+    if (!url || !/^https?:/i.test(url) || !refs) return refs?.img || null;
+    try {
+      const response = await fetch(url, { credentials: 'same-origin' });
+      if (!response.ok) throw new Error(String(response.status));
+      const blob = await response.blob();
+      if (typeof createImageBitmap === 'function') return await createImageBitmap(blob);
+      return refs.img;
+    } catch {
+      return refs.img;
+    }
+  }
+
+  function createAnnotator() {
+    const factory = globalThis.RuleBoxImageAnnotate;
+    if (!factory || !refs) return null;
+    return factory.create({
+      stage: refs.stage,
+      root: refs.host,
+      getView: () => ({ scale, rotation }),
+      getName: annotationName,
+      loadSource: loadAnnotationSource,
+      onToast: toast
+    });
+  }
+
+  /** 进入 / 退出标注模式：进退都先把文字层的浮条收掉，免得压着画布挡手 */
+  function toggleEdit(force) {
+    const next = typeof force === 'boolean' ? force : !editing;
+    if (next === editing) return;
+    if (!annotator) {
+      toast('标注模块未加载');
+      return;
+    }
+    if (next && !naturalWidth) return;
+    editing = next;
+    if (refs?.edit) {
+      refs.edit.classList.toggle('is-active', editing);
+      refs.edit.setAttribute('aria-pressed', editing ? 'true' : 'false');
+    }
+    if (editing) {
+      clearSelection();
+      hideSelbar();
+      hideTextPanel();
+      hideTranslate();
+      toast('选一个工具，在图上按住拖动即可标注');
+    }
+    annotator.setActive(editing);
+    if (refs?.hint) refs.hint.textContent = editing ? ANNO_HINT : text.enabled ? TEXT_HINT : DEFAULT_HINT;
+  }
+
   function bindUi() {
     refs.close.addEventListener('click', () => closePreview());
     refs.prev.addEventListener('click', (event) => {
@@ -526,6 +608,7 @@
     });
     refs.fit.addEventListener('click', () => resetView(true));
     refs.rotate.addEventListener('click', rotate);
+    refs.edit.addEventListener('click', () => toggleEdit());
     refs.download.addEventListener('click', () => void downloadCurrent());
     refs.copy.addEventListener('click', () => void copyCurrentLink());
     refs.open.addEventListener('click', openOriginal);
@@ -612,6 +695,8 @@
 
     textHintShown = false;
     ocrRequested = false;
+    editing = false;
+    if (!annotator) annotator = createAnnotator();
     renderItem();
     if (!wasOpen) {
       window.requestAnimationFrame(() => {
@@ -627,6 +712,8 @@
     // 换图时文字层必须清掉，否则会把上一张的字留在新图上
     clearTextLayer();
     hideTranslate();
+    // 标注跟着单张图走，换图先整层重置，别带到下一张
+    if (annotator) annotator.setImage(null, 0, 0);
 
     rotation = 0;
     naturalWidth = 0;
@@ -678,6 +765,11 @@
     computeFit();
     applyTransform(false);
     updateInfo();
+    // 尺寸确定后再交给标注层，画布才能按真实像素铺满
+    if (annotator) {
+      annotator.setImage(refs.img, naturalWidth, naturalHeight);
+      if (editing) annotator.setActive(true);
+    }
     // 面板尺寸可能在图片解码之后才定下来，再对一次适应窗口
     onResize();
     // 打开图片不自动识别：识别要占 CPU，大图会先卡一下。
@@ -788,6 +880,7 @@
     const next = `translate(-50%, -50%) translate(${round(tx)}px, ${round(ty)}px) scale(${round(scale, 4)}) rotate(${rotation}deg)`;
     img.classList.toggle('is-animating', Boolean(animate));
     img.style.transform = next;
+    if (annotator) annotator.setTransform(next);
     // 文字层与图片用同一串变换，缩放、平移、旋转时文字才会一直贴着原文字
     if (text.enabled && refs.textlayer) {
       refs.textlayer.classList.toggle('is-animating', Boolean(animate));
@@ -2019,6 +2112,8 @@
 
   function onKeyDown(event) {
     if (!open) return;
+    // 标注中先让标注层接管：撤销、退工具、文字输入框里的按键
+    if (annotator && annotator.handleKeyDown(event)) return;
     // 光标在文字面板里时，输入、全选、方向键都该按输入框的规矩来
     if (isTextField(event.target)) {
       if (event.key === 'Escape') {
@@ -2043,7 +2138,7 @@
 
     const handled = new Set([
       'Escape', 'ArrowLeft', 'ArrowRight', '+', '=', '-', '_', '0', '1',
-      'r', 'R', 'd', 'D', 't', 'T', 'Home', 'End'
+      'r', 'R', 'd', 'D', 't', 'T', 'e', 'E', 'Home', 'End'
     ]);
     // 灯箱打开时挡住 GitHub 的全局快捷键，避免按 t / ? 之类跳走
     event.stopPropagation();
@@ -2052,8 +2147,9 @@
     switch (event.key) {
       case 'Escape':
         event.preventDefault();
-        // 逐层退：先关译文，再清选区，再收面板，都没有才关预览
-        if (refs.trans && !refs.trans.hidden) hideTranslate();
+        // 逐层退：先退标注，再关译文，再清选区，再收面板，都没有才关预览
+        if (editing) toggleEdit(false);
+        else if (refs.trans && !refs.trans.hidden) hideTranslate();
         else if (refs.selbar && !refs.selbar.hidden) clearSelection();
         else if (refs.panel && !refs.panel.hidden) hideTextPanel();
         else closePreview();
@@ -2098,6 +2194,11 @@
       case 'T':
         event.preventDefault();
         void toggleTextLayer();
+        break;
+      case 'e':
+      case 'E':
+        event.preventDefault();
+        toggleEdit();
         break;
       case 'Home':
         event.preventDefault();
@@ -2186,6 +2287,11 @@
     ocrRequested = false;
     window.clearTimeout(animationTimer);
     refs.stage.classList.remove('is-grabbing');
+    if (annotator) {
+      annotator.destroy();
+      annotator = null;
+    }
+    editing = false;
 
     host.classList.remove('is-open');
     host.classList.add('is-closing');

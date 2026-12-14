@@ -305,3 +305,83 @@ test('选区高亮块去掉零面积碎片，并上下各收一点', () => {
   // 默认不收横向，文字宽度保持选区原样
   assert.equal(boxes[0].width, 80);
 });
+
+test('标注坐标：屏幕点按缩放与旋转换算回图片像素', () => {
+  // vm 里的对象原型不同，比较前先转成普通对象
+  const plain = (value) => JSON.parse(JSON.stringify(value));
+  // 不缩放不旋转时，中心点就是图片中心
+  const center = core.viewPointToImage({
+    clientX: 500,
+    clientY: 400,
+    centerX: 500,
+    centerY: 400,
+    imageWidth: 1000,
+    imageHeight: 800,
+    scale: 1,
+    rotation: 0
+  });
+  assert.deepEqual(plain(center), { x: 500, y: 400 });
+
+  // 画面放大两倍后，屏幕往右 100 像素只对应图片 50 像素
+  const zoomed = core.viewPointToImage({
+    clientX: 600,
+    clientY: 400,
+    centerX: 500,
+    centerY: 400,
+    imageWidth: 1000,
+    imageHeight: 800,
+    scale: 2,
+    rotation: 0
+  });
+  assert.equal(zoomed.x, 550);
+  assert.equal(zoomed.y, 400);
+
+  // 顺时针旋转 90° 后，屏幕上往右走对应图片从上往下走
+  const rotated = core.viewPointToImage({
+    clientX: 600,
+    clientY: 400,
+    centerX: 500,
+    centerY: 400,
+    imageWidth: 1000,
+    imageHeight: 800,
+    scale: 1,
+    rotation: 90
+  });
+  assert.equal(Math.round(rotated.x), 500);
+  assert.equal(Math.round(rotated.y), 300);
+
+  // 落在图片外要夹回边界，避免标注画到画布外面去
+  const outside = core.viewPointToImage({
+    clientX: -4000,
+    clientY: 9999,
+    centerX: 500,
+    centerY: 400,
+    imageWidth: 1000,
+    imageHeight: 800,
+    scale: 1,
+    rotation: 0
+  });
+  assert.deepEqual(plain(outside), { x: 0, y: 800 });
+});
+
+test('标注矩形允许反向拖拽，并夹在图片范围内', () => {
+  const plain = (value) => JSON.parse(JSON.stringify(value));
+  const forward = core.annotationRect({ x: 100, y: 50 }, { x: 300, y: 150 }, 1000, 800);
+  assert.deepEqual(plain(forward), { x: 100, y: 50, w: 200, h: 100 });
+  const backward = core.annotationRect({ x: 300, y: 150 }, { x: 100, y: 50 }, 1000, 800);
+  assert.deepEqual(plain(backward), plain(forward));
+  const clipped = core.annotationRect({ x: -50, y: -50 }, { x: 2000, y: 2000 }, 1000, 800);
+  assert.deepEqual(plain(clipped), { x: 0, y: 0, w: 1000, h: 800 });
+});
+
+test('马赛克块、线宽、字号按短边取比例，大小图观感一致', () => {
+  // 1000 短边时块宽 9 像素；小图不至于糊成一块，大图也不会细到看不清
+  assert.equal(core.mosaicBlockSize(1000, 1000), 9);
+  assert.equal(core.mosaicBlockSize(200, 300), 4);
+  assert.equal(core.mosaicBlockSize(4000, 3000), 27);
+  assert.equal(core.annotationStrokeWidth(1000, 1000), 5);
+  assert.equal(core.annotationStrokeWidth(200, 300), 2);
+  assert.equal(core.annotationFontSize(1000, 1000), 35);
+  // 再小的图也留一个能看清的字号
+  assert.equal(core.annotationFontSize(120, 120), 12);
+});

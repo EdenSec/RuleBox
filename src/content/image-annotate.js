@@ -1,0 +1,880 @@
+/**
+ * 图片标注层
+ *
+ * 两处查看器（笔记内的图片查看器、GitHub 页内预览）共用这一份：
+ * 涂鸦、文字、马赛克、箭头、矩形、椭圆，撤销重做，导出时把原图与标注合成一张 PNG。
+ *
+ * 几个约定：
+ * 1. 标注全部记在图片原始像素坐标里，画布与图片挂同一串 CSS transform，
+ *    所以缩放、平移、旋转时标注跟着走，不用重算；
+ * 2. 撤销栈只存操作列表，每次变更整体重画，操作数量少时比增量绘制更不容易错；
+ * 3. 马赛克、合成导出都要读原图像素；跨域图片会污染画布，导出时会抛错，
+ *    所以调用方可以给一个 loadSource()，用带 CORS 的位图替代。
+ */
+
+(function (root) {
+  'use strict';
+
+  const core = root.RuleBoxImagePreviewCore;
+  if (!core) return;
+  if (root.RuleBoxImageAnnotate) return;
+
+  const FONT_STACK = '-apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", Arial, sans-serif';
+  /** 画布像素上限：整张图超过这个长边时缩小画布，标注坐标仍按原图算 */
+  const CANVAS_MAX_SIDE = 4096;
+  const COLORS = [
+    { value: '#e5484d', label: '红色' },
+    { value: '#e3b341', label: '黄色' },
+    { value: '#3fb950', label: '绿色' },
+    { value: '#ffffff', label: '白色' }
+  ];
+
+  const TOOLS = [
+    { id: 'pen', label: '画笔：按住拖动即可涂鸦' },
+    { id: 'text', label: '文字：点一下要写说明的位置' },
+    { id: 'mosaic', label: '马赛克：拖一个矩形盖住敏感内容' },
+    { id: 'arrow', label: '箭头：拖出指向重点的箭头' },
+    { id: 'rect', label: '矩形：框住一块区域' },
+    { id: 'ellipse', label: '椭圆：圈出重点' }
+  ];
+
+  const ICONS = {
+    pen: ['M4.5 15.5l.9-3.3 7.4-7.4a1.6 1.6 0 0 1 2.3 0l.1.1a1.6 1.6 0 0 1 0 2.3l-7.4 7.4-3.3.9z', 'M11.8 5.8l2.4 2.4'],
+    text: ['M5 5.5h10', 'M10 5.5v9', 'M7.6 14.5h4.8'],
+    mosaic: ['M4 4h4v4H4z', 'M11.5 4H16v4h-4.5z', 'M7.8 9.5h4.4v4H7.8z', 'M4 14.5h3.2v3.2H4z', 'M12 14.5h4v3.2h-4z'],
+    arrow: ['M5 15L14.6 5.4', 'M9.6 5h5.4v5.4'],
+    rect: ['M4.2 5.4h11.6v9.2H4.2z'],
+    ellipse: ['M10 5.2c3.2 0 5.8 2.2 5.8 4.8s-2.6 4.8-5.8 4.8S4.2 12.6 4.2 10 6.8 5.2 10 5.2z'],
+    undo: ['M4.6 8.4A5.8 5.8 0 1 1 10 15.8', 'M4.2 4.6v4.2h4.2'],
+    redo: ['M15.4 8.4A5.8 5.8 0 1 0 10 15.8', 'M15.8 4.6v4.2h-4.2'],
+    clear: ['M5 5.5h10', 'M8.2 5.5V4h3.6v1.5', 'M6.6 5.5l.6 9.3h5.6l.6-9.3'],
+    copy: ['M7.4 7.4h7.2v7.2H7.4z', 'M12.6 7.4V5.4H5.4v7.2h2'],
+    download: ['M10 4v8', 'M6.6 9.4L10 12.8l3.4-3.4', 'M4.6 15.6h10.8']
+  };
+
+  function h(tag, attrs, children) {
+    const node = document.createElement(tag);
+    if (attrs) {
+      for (const [key, value] of Object.entries(attrs)) {
+        if (value == null || value === false) continue;
+        if (key === 'class') node.className = value;
+        else if (key === 'text') node.textContent = value;
+        else node.setAttribute(key, value === true ? '' : String(value));
+      }
+    }
+    for (const child of [].concat(children || [])) {
+      if (child == null || child === false) continue;
+      node.append(child instanceof Node ? child : document.createTextNode(String(child)));
+    }
+    return node;
+  }
+
+  function icon(paths) {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 20 20');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '1.6');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+    for (const d of paths) {
+      const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      path.setAttribute('d', d);
+      svg.append(path);
+    }
+    return svg;
+  }
+
+  /**
+   * 创建标注控制器。
+   * @param {object} options
+   * @param {HTMLElement} options.stage 承载图片的层，标注层插在它的末尾
+   * @param {HTMLElement} options.root 灯箱根节点，工具条挂在它下面
+   * @param {() => ({scale: number, rotation: number})} [options.getView] 当前缩放与旋转
+   * @param {() => (string|Promise<*>)} [options.loadSource] 返回未污染画布的位图，用于导出
+   * @param {() => string} [options.getName] 导出文件名
+   * @param {(blob: Blob) => Promise<void>|void} [options.onInsert] 提供后才出现「插入到笔记」
+   * @param {() => void} [options.onChange] 标注变化（用于状态同步）
+   * @param {(text: string) => void} [options.onToast] 提示文案
+   */
+  function create(options) {
+    const opts = options || {};
+    const stage = opts.stage;
+    const rootNode = opts.root;
+    const getView = typeof opts.getView === 'function' ? opts.getView : () => ({ scale: 1, rotation: 0 });
+    const onChange = typeof opts.onChange === 'function' ? opts.onChange : () => {};
+    const onToast = typeof opts.onToast === 'function' ? opts.onToast : () => {};
+    const getName = typeof opts.getName === 'function' ? opts.getName : () => 'image.png';
+
+    let layer = null;
+    let canvas = null;
+    let ctx = null;
+    let bar = null;
+    let input = null;
+    let inputPoint = null;
+    let image = null;
+    let width = 0;
+    let height = 0;
+    let ratio = 1;
+    let active = false;
+    let tool = null;
+    let color = COLORS[0].value;
+    let ops = [];
+    let redoOps = [];
+    let draft = null;
+    let drawing = null;
+    let displaySourceCache = null;
+    let displaySourceFor = null;
+    /** 最近一次设置过的跟随变换，层晚于变换创建时补上 */
+    let lastTransform = '';
+    const mosaicTiles = document.createElement('canvas');
+
+    /* ------------------------------ 界面 ------------------------------ */
+
+    function buildBar() {
+      if (bar || !rootNode) return;
+
+      const toolButtons = TOOLS.map((item) =>
+        h('button', {
+          type: 'button',
+          class: 'rb-gip-anno-btn',
+          'data-tool': item.id,
+          title: item.label,
+          'aria-label': item.label
+        }, icon(ICONS[item.id]))
+      );
+
+      const colorButtons = COLORS.map((item) =>
+        h('button', {
+          type: 'button',
+          class: 'rb-gip-anno-color',
+          'data-color': item.value,
+          title: `标注颜色：${item.label}`,
+          'aria-label': `标注颜色：${item.label}`,
+          style: `--rb-anno-color:${item.value}`
+        })
+      );
+
+      const undo = h('button', {
+        type: 'button',
+        class: 'rb-gip-anno-btn',
+        'data-action': 'undo',
+        title: '撤销（Ctrl+Z）',
+        'aria-label': '撤销'
+      }, icon(ICONS.undo));
+      const redo = h('button', {
+        type: 'button',
+        class: 'rb-gip-anno-btn',
+        'data-action': 'redo',
+        title: '重做（Ctrl+Y）',
+        'aria-label': '重做'
+      }, icon(ICONS.redo));
+      const clear = h('button', {
+        type: 'button',
+        class: 'rb-gip-anno-btn',
+        'data-action': 'clear',
+        title: '清除这张图上的全部标注',
+        'aria-label': '清除全部标注'
+      }, icon(ICONS.clear));
+      const copy = h('button', {
+        type: 'button',
+        class: 'rb-gip-anno-btn',
+        'data-action': 'copy',
+        title: '把带标注的图片复制到剪贴板',
+        'aria-label': '复制图片'
+      }, icon(ICONS.copy));
+      const save = h('button', {
+        type: 'button',
+        class: 'rb-gip-anno-btn',
+        'data-action': 'save',
+        title: '把带标注的图片另存为 PNG',
+        'aria-label': '另存为 PNG'
+      }, icon(ICONS.download));
+      const done = h('button', {
+        type: 'button',
+        class: 'rb-gip-anno-done',
+        'data-action': 'done'
+      }, '完成');
+      // 只有调用方给了回调才出现：GitHub 页内预览没有笔记可插
+      const insert = typeof opts.onInsert === 'function'
+        ? h('button', { type: 'button', class: 'rb-gip-anno-done', 'data-action': 'insert' }, '插入到笔记')
+        : null;
+
+      bar = h('div', {
+        class: 'rb-gip-anno-bar',
+        'data-role': 'anno-bar',
+        role: 'toolbar',
+        'aria-label': '图片标注工具',
+        hidden: 'true'
+      }, [
+        h('div', { class: 'rb-gip-anno-group' }, toolButtons),
+        h('div', { class: 'rb-gip-anno-group rb-gip-anno-colors' }, colorButtons),
+        h('div', { class: 'rb-gip-anno-group' }, [undo, redo, clear]),
+        h('div', { class: 'rb-gip-anno-group' }, [copy, save]),
+        h('div', { class: 'rb-gip-anno-group' }, insert ? [insert, done] : [done])
+      ]);
+
+      bar.addEventListener('pointerdown', (event) => {
+        // 工具条自己的按下不要冒到舞台，否则会当成拖动图片
+        event.stopPropagation();
+      });
+      bar.addEventListener('click', onBarClick);
+      rootNode.append(bar);
+      syncBar();
+    }
+
+    function onBarClick(event) {
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      const toolBtn = target.closest('[data-tool]');
+      if (toolBtn) {
+        setTool(toolBtn.getAttribute('data-tool'));
+        return;
+      }
+      const colorBtn = target.closest('[data-color]');
+      if (colorBtn) {
+        color = colorBtn.getAttribute('data-color') || color;
+        syncBar();
+        return;
+      }
+      const actionBtn = target.closest('[data-action]');
+      if (actionBtn) {
+        const action = actionBtn.getAttribute('data-action');
+        if (action === 'undo') undo();
+        else if (action === 'redo') redo();
+        else if (action === 'clear') clear();
+        else if (action === 'copy') void copyImage();
+        else if (action === 'save') void saveImage();
+        else if (action === 'insert') void insertImage();
+        else if (action === 'done') setActive(false);
+      }
+    }
+
+    function syncBar() {
+      if (!bar) return;
+      bar.querySelectorAll('[data-tool]').forEach((node) => {
+        node.classList.toggle('is-active', node.getAttribute('data-tool') === tool);
+        node.setAttribute('aria-pressed', node.getAttribute('data-tool') === tool ? 'true' : 'false');
+      });
+      bar.querySelectorAll('[data-color]').forEach((node) => {
+        node.classList.toggle('is-active', node.getAttribute('data-color') === color);
+      });
+      const disable = (action, disabled) => {
+        const node = bar.querySelector(`[data-action="${action}"]`);
+        if (node) node.disabled = Boolean(disabled);
+      };
+      disable('undo', !ops.length);
+      disable('redo', !redoOps.length);
+      disable('clear', !ops.length);
+    }
+
+    function buildLayer() {
+      if (layer || !stage) return;
+      canvas = h('canvas', {
+        class: 'rb-gip-anno-canvas',
+        'data-role': 'anno-canvas',
+        'aria-label': '图片标注层'
+      });
+      layer = h('div', { class: 'rb-gip-anno', 'data-role': 'anno' }, [canvas]);
+      if (lastTransform) layer.style.transform = lastTransform;
+      stage.append(layer);
+      ctx = canvas.getContext('2d');
+      canvas.addEventListener('pointerdown', onPointerDown);
+      canvas.addEventListener('pointermove', onPointerMove);
+      canvas.addEventListener('pointerup', onPointerEnd);
+      canvas.addEventListener('pointercancel', onPointerEnd);
+    }
+
+    /* ------------------------------ 坐标与画布 ------------------------------ */
+
+    function resizeCanvas() {
+      if (!canvas) return;
+      ratio = Math.min(1, CANVAS_MAX_SIDE / Math.max(1, width, height));
+      canvas.width = Math.max(1, Math.round(width * ratio));
+      canvas.height = Math.max(1, Math.round(height * ratio));
+      canvas.style.width = `${width}px`;
+      canvas.style.height = `${height}px`;
+      displaySourceCache = null;
+      displaySourceFor = null;
+    }
+
+    function toImagePoint(event) {
+      const rect = layer ? layer.getBoundingClientRect() : null;
+      const view = getView() || {};
+      return core.viewPointToImage({
+        clientX: event.clientX,
+        clientY: event.clientY,
+        centerX: rect ? rect.left + rect.width / 2 : 0,
+        centerY: rect ? rect.top + rect.height / 2 : 0,
+        imageWidth: width,
+        imageHeight: height,
+        scale: view.scale,
+        rotation: view.rotation
+      });
+    }
+
+    /** 供马赛克取像素：从当前显示的图片画一份底图，跨域时会被污染但不影响显示 */
+    function displaySource() {
+      if (displaySourceCache && displaySourceFor === image) return displaySourceCache;
+      if (!image || !image.complete || !image.naturalWidth) return null;
+      const board = document.createElement('canvas');
+      board.width = Math.max(1, width);
+      board.height = Math.max(1, height);
+      const boardCtx = board.getContext('2d');
+      if (!boardCtx) return null;
+      boardCtx.drawImage(image, 0, 0, width, height);
+      displaySourceCache = board;
+      displaySourceFor = image;
+      return board;
+    }
+
+    function paintMosaic(g, op, source) {
+      const block = core.mosaicBlockSize(width, height);
+      const cols = Math.max(1, Math.ceil(op.w / block));
+      const rows = Math.max(1, Math.ceil(op.h / block));
+      if (mosaicTiles.width !== cols || mosaicTiles.height !== rows) {
+        mosaicTiles.width = cols;
+        mosaicTiles.height = rows;
+      }
+      const tileCtx = mosaicTiles.getContext('2d');
+      if (!tileCtx) return;
+      if (source) {
+        tileCtx.clearRect(0, 0, cols, rows);
+        tileCtx.imageSmoothingEnabled = true;
+        tileCtx.drawImage(source, op.x, op.y, op.w, op.h, 0, 0, cols, rows);
+      } else {
+        // 取不到像素时退成实心块：打码场景下遮住比好看更要紧
+        tileCtx.fillStyle = 'rgba(28, 30, 33, 1)';
+        tileCtx.fillRect(0, 0, cols, rows);
+      }
+      g.save();
+      g.imageSmoothingEnabled = false;
+      g.drawImage(mosaicTiles, 0, 0, cols, rows, op.x, op.y, op.w, op.h);
+      g.restore();
+    }
+
+    function paintPen(g, op) {
+      const points = op.points || [];
+      if (!points.length) return;
+      g.save();
+      g.strokeStyle = op.color;
+      g.fillStyle = op.color;
+      g.lineWidth = op.size;
+      g.lineCap = 'round';
+      g.lineJoin = 'round';
+      if (points.length === 1) {
+        g.beginPath();
+        g.arc(points[0].x, points[0].y, Math.max(1, op.size / 2), 0, Math.PI * 2);
+        g.fill();
+      } else {
+        g.beginPath();
+        g.moveTo(points[0].x, points[0].y);
+        for (let i = 1; i < points.length - 1; i += 1) {
+          const midX = (points[i].x + points[i + 1].x) / 2;
+          const midY = (points[i].y + points[i + 1].y) / 2;
+          g.quadraticCurveTo(points[i].x, points[i].y, midX, midY);
+        }
+        const last = points[points.length - 1];
+        g.lineTo(last.x, last.y);
+        g.stroke();
+      }
+      g.restore();
+    }
+
+    function paintArrow(g, op) {
+      const angle = Math.atan2(op.y2 - op.y1, op.x2 - op.x1);
+      const head = Math.max(op.size * 4, 12);
+      g.save();
+      g.strokeStyle = op.color;
+      g.lineWidth = op.size;
+      g.lineCap = 'round';
+      g.lineJoin = 'round';
+      g.beginPath();
+      g.moveTo(op.x1, op.y1);
+      g.lineTo(op.x2, op.y2);
+      g.stroke();
+      g.beginPath();
+      g.moveTo(op.x2 - head * Math.cos(angle - Math.PI / 7), op.y2 - head * Math.sin(angle - Math.PI / 7));
+      g.lineTo(op.x2, op.y2);
+      g.lineTo(op.x2 - head * Math.cos(angle + Math.PI / 7), op.y2 - head * Math.sin(angle + Math.PI / 7));
+      g.stroke();
+      g.restore();
+    }
+
+    function paintShape(g, op) {
+      g.save();
+      g.strokeStyle = op.color;
+      g.lineWidth = op.size;
+      g.lineJoin = 'round';
+      g.beginPath();
+      if (op.tool === 'rect') {
+        g.rect(op.x, op.y, op.w, op.h);
+      } else {
+        g.ellipse(
+          op.x + op.w / 2,
+          op.y + op.h / 2,
+          Math.max(0.5, op.w / 2),
+          Math.max(0.5, op.h / 2),
+          0,
+          0,
+          Math.PI * 2
+        );
+      }
+      g.stroke();
+      g.restore();
+    }
+
+    function paintText(g, op) {
+      const lines = String(op.text || '').split('\n');
+      if (!lines.length) return;
+      g.save();
+      g.font = `${op.size}px ${FONT_STACK}`;
+      g.textBaseline = 'top';
+      g.lineJoin = 'round';
+      // 描一圈深色底，压在白图、深色截图上都看得清
+      g.strokeStyle = 'rgba(12, 14, 16, 0.72)';
+      g.lineWidth = Math.max(2, op.size * 0.16);
+      g.fillStyle = op.color;
+      lines.forEach((line, at) => {
+        if (!line) return;
+        const y = op.y + at * op.size * 1.35;
+        g.strokeText(line, op.x, y);
+        g.fillText(line, op.x, y);
+      });
+      g.restore();
+    }
+
+    function paintOp(g, op, source) {
+      if (!op) return;
+      if (op.tool === 'pen') paintPen(g, op);
+      else if (op.tool === 'arrow') paintArrow(g, op);
+      else if (op.tool === 'rect' || op.tool === 'ellipse') paintShape(g, op);
+      else if (op.tool === 'text') paintText(g, op);
+      else if (op.tool === 'mosaic') paintMosaic(g, op, source);
+    }
+
+    function render() {
+      if (!ctx || !width || !height) return;
+      ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+      ctx.clearRect(0, 0, width, height);
+      const source = ops.some((op) => op.tool === 'mosaic') || draft?.tool === 'mosaic' ? displaySource() : null;
+      for (const op of ops) paintOp(ctx, op, source);
+      if (draft) paintOp(ctx, draft, source);
+    }
+
+    function changed() {
+      syncBar();
+      onChange();
+    }
+
+    /* ------------------------------ 绘制交互 ------------------------------ */
+
+    function strokeSize() {
+      return core.annotationStrokeWidth(width, height);
+    }
+
+    function beginDraft(point) {
+      const size = strokeSize();
+      if (tool === 'pen') return { tool: 'pen', color, size, points: [point] };
+      return { tool, color, size, x1: point.x, y1: point.y, x2: point.x, y2: point.y };
+    }
+
+    function onPointerDown(event) {
+      if (!active || !tool || !width) return;
+      if (event.pointerType === 'mouse' && event.button !== 0) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const point = toImagePoint(event);
+      if (tool === 'text') {
+        openTextInput(point);
+        return;
+      }
+      draft = beginDraft(point);
+      drawing = { pointerId: event.pointerId };
+      try {
+        canvas.setPointerCapture(event.pointerId);
+      } catch {
+        /* 不支持指针捕获时按普通拖动处理 */
+      }
+      render();
+    }
+
+    function onPointerMove(event) {
+      if (!drawing || !draft) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const point = toImagePoint(event);
+      if (draft.tool === 'pen') {
+        const last = draft.points[draft.points.length - 1];
+        if (Math.hypot(point.x - last.x, point.y - last.y) >= 1.5) draft.points.push(point);
+      } else {
+        draft.x2 = point.x;
+        draft.y2 = point.y;
+      }
+      render();
+    }
+
+    function onPointerEnd(event) {
+      if (!drawing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      try {
+        canvas.releasePointerCapture(event.pointerId);
+      } catch {
+        /* 指针已释放 */
+      }
+      drawing = null;
+      const op = draft;
+      draft = null;
+      if (op) {
+        if (op.tool === 'pen') {
+          if (op.points.length) pushOp(op);
+        } else {
+          const rect = core.annotationRect(
+            { x: op.x1, y: op.y1 },
+            { x: op.x2, y: op.y2 },
+            width,
+            height
+          );
+          // 手滑点了一下没拖动，别留下一个看不见的标注
+          if (rect.w >= 3 || rect.h >= 3) {
+            if (op.tool === 'arrow') pushOp(op);
+            else pushOp({ tool: op.tool, color: op.color, size: op.size, ...rect });
+          }
+        }
+      }
+      render();
+      changed();
+    }
+
+    function pushOp(op) {
+      ops.push(op);
+      redoOps = [];
+      changed();
+    }
+
+    /* ------------------------------ 文字输入 ------------------------------ */
+
+    function openTextInput(point) {
+      cancelTextInput();
+      if (!layer) return;
+      const size = core.annotationFontSize(width, height);
+      inputPoint = { x: point.x, y: point.y };
+      input = h('textarea', {
+        class: 'rb-gip-anno-input',
+        'data-role': 'anno-input',
+        spellcheck: 'false',
+        rows: '1',
+        placeholder: '输入文字，回车确认'
+      });
+      input.style.left = `${point.x}px`;
+      input.style.top = `${point.y}px`;
+      input.style.fontSize = `${size}px`;
+      input.style.lineHeight = '1.35';
+      input.style.color = color;
+      input.style.minWidth = `${Math.max(120, Math.min(width - point.x, size * 14))}px`;
+      layer.append(input);
+      input.addEventListener('input', autoGrow);
+      input.addEventListener('keydown', onInputKey);
+      input.addEventListener('blur', () => commitTextInput());
+      requestAnimationFrame(() => {
+        if (!input) return;
+        input.focus({ preventScroll: true });
+        autoGrow();
+      });
+    }
+
+    function autoGrow() {
+      if (!input) return;
+      input.style.height = 'auto';
+      input.style.height = `${input.scrollHeight}px`;
+    }
+
+    function onInputKey(event) {
+      if (event.key === 'Enter' && !event.shiftKey) {
+        event.preventDefault();
+        event.stopPropagation();
+        commitTextInput();
+        return;
+      }
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        cancelTextInput();
+      }
+    }
+
+    function commitTextInput() {
+      if (!input) return;
+      const value = String(input.value || '').trim();
+      const size = core.annotationFontSize(width, height);
+      const point = inputPoint;
+      const textColor = color;
+      removeInput();
+      if (!value || !point) return;
+      ops.push({ tool: 'text', x: point.x, y: point.y, text: value, size, color: textColor });
+      redoOps = [];
+      render();
+      changed();
+    }
+
+    function cancelTextInput() {
+      if (!input) return;
+      removeInput();
+      render();
+    }
+
+    function removeInput() {
+      if (!input) return;
+      const node = input;
+      input = null;
+      inputPoint = null;
+      node.removeEventListener('blur', commitTextInput);
+      node.remove();
+    }
+
+    /* ------------------------------ 导出 ------------------------------ */
+
+    function drawAll(g, source) {
+      for (const op of ops) paintOp(g, op, source);
+    }
+
+    function makeCanvas(imageLike) {
+      const board = document.createElement('canvas');
+      board.width = Math.max(1, width);
+      board.height = Math.max(1, height);
+      const boardCtx = board.getContext('2d');
+      if (!boardCtx) return null;
+      boardCtx.drawImage(imageLike, 0, 0, width, height);
+      return board;
+    }
+
+    async function composeBlob() {
+      if (!width || !height) throw new Error('图片还没加载好');
+      const mixed = document.createElement('canvas');
+      mixed.width = Math.max(1, width);
+      mixed.height = Math.max(1, height);
+      const g = mixed.getContext('2d');
+      if (!g) throw new Error('画布创建失败');
+      // 截图常见透明底，合成成 PNG 后铺白更接近看到的画面
+      g.fillStyle = '#ffffff';
+      g.fillRect(0, 0, width, height);
+      let source = image;
+      if (typeof opts.loadSource === 'function') {
+        try {
+          const loaded = await opts.loadSource();
+          if (loaded) source = loaded;
+        } catch {
+          /* 跨域取不到就退回元素本身，导出时会再报错给用户 */
+        }
+      }
+      if (!source) throw new Error('取不到原图');
+      g.drawImage(source, 0, 0, width, height);
+      const sourceBoard = ops.some((op) => op.tool === 'mosaic') ? makeCanvas(source) : null;
+      drawAll(g, sourceBoard);
+      return new Promise((resolve, reject) => {
+        try {
+          mixed.toBlob((blob) => {
+            if (blob) resolve(blob);
+            else reject(new Error('图片合成失败'));
+          }, 'image/png');
+        } catch {
+          reject(new Error('这张图片来自外部站点，浏览器不允许合成'));
+        }
+      });
+    }
+
+    async function copyImage() {
+      try {
+        const blob = await composeBlob();
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+        onToast('图片已复制，可直接粘贴');
+      } catch (error) {
+        onToast(`复制失败：${error?.message || '浏览器拒绝'}`);
+      }
+    }
+
+    async function saveImage() {
+      try {
+        const blob = await composeBlob();
+        const url = URL.createObjectURL(blob);
+        const link = h('a', { href: url, download: getName() });
+        link.style.display = 'none';
+        document.body.append(link);
+        link.click();
+        link.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+        onToast('已保存为 PNG');
+      } catch (error) {
+        onToast(`保存失败：${error?.message || '浏览器拒绝'}`);
+      }
+    }
+
+    async function insertImage() {
+      if (typeof opts.onInsert !== 'function') return;
+      try {
+        const blob = await composeBlob();
+        await opts.onInsert(blob);
+        onToast('已插入到笔记');
+      } catch (error) {
+        onToast(`插入失败：${error?.message || '浏览器拒绝'}`);
+      }
+    }
+
+    /* ------------------------------ 对外接口 ------------------------------ */
+
+    function setTool(next) {
+      tool = TOOLS.some((item) => item.id === next) ? next : null;
+      if (tool !== 'text') cancelTextInput();
+      if (canvas) canvas.classList.toggle('is-drawing', Boolean(tool) && active);
+      syncBar();
+    }
+
+    function setActive(next) {
+      active = Boolean(next) && Boolean(width);
+      if (bar) bar.hidden = !active;
+      if (layer) layer.classList.toggle('is-editing', active);
+      if (canvas) canvas.classList.toggle('is-drawing', Boolean(tool) && active);
+      if (!active) {
+        tool = null;
+        cancelTextInput();
+        syncBar();
+      }
+    }
+
+    function setImage(node, imageWidth, imageHeight) {
+      buildLayer();
+      image = node || null;
+      width = Math.max(0, Number(imageWidth) || 0);
+      height = Math.max(0, Number(imageHeight) || 0);
+      ops = [];
+      redoOps = [];
+      draft = null;
+      drawing = null;
+      cancelTextInput();
+      if (layer) {
+        layer.hidden = !width;
+      }
+      resizeCanvas();
+      render();
+      syncBar();
+      onChange();
+    }
+
+    function setTransform(css) {
+      lastTransform = css || '';
+      if (layer) layer.style.transform = lastTransform;
+    }
+
+    function undo() {
+      if (!ops.length) return;
+      redoOps.push(ops.pop());
+      render();
+      changed();
+    }
+
+    function redo() {
+      if (!redoOps.length) return;
+      ops.push(redoOps.pop());
+      render();
+      changed();
+    }
+
+    function clear() {
+      if (!ops.length) return;
+      cancelTextInput();
+      ops = [];
+      redoOps = [];
+      render();
+      changed();
+    }
+
+    function handleKeyDown(event) {
+      if (!active) return false;
+      // 正在输入文字时按键归输入框，只把 Esc 抢回来（取消这次输入）
+      if (input && event.target === input) {
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          event.stopPropagation();
+          cancelTextInput();
+          return true;
+        }
+        return false;
+      }
+      const mod = event.ctrlKey || event.metaKey;
+      const key = String(event.key || '').toLowerCase();
+      if (mod && key === 'z') {
+        event.preventDefault();
+        if (event.shiftKey) redo();
+        else undo();
+        return true;
+      }
+      if (mod && key === 'y') {
+        event.preventDefault();
+        redo();
+        return true;
+      }
+      if (event.key === 'Escape') {
+        // 正在输入文字时先收输入框；其余情况交给上层直接退出标注模式，
+        // 别让用户按两次才出得去
+        if (input) {
+          cancelTextInput();
+          return true;
+        }
+        return false;
+      }
+      // 编辑中左右键不再翻图：辛苦画的标注会跟着换图一起丢
+      if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {
+        event.preventDefault();
+        return true;
+      }
+      return false;
+    }
+
+    function destroy() {
+      cancelTextInput();
+      if (bar) {
+        bar.removeEventListener('click', onBarClick);
+        bar.remove();
+        bar = null;
+      }
+      if (layer) {
+        layer.remove();
+        layer = null;
+      }
+      canvas = null;
+      ctx = null;
+      image = null;
+      ops = [];
+      redoOps = [];
+      draft = null;
+      drawing = null;
+      displaySourceCache = null;
+      width = 0;
+      height = 0;
+      active = false;
+      tool = null;
+    }
+
+    buildBar();
+
+    return {
+      setImage,
+      setTransform,
+      setTool,
+      setActive,
+      handleKeyDown,
+      undo,
+      redo,
+      clear,
+      composeBlob,
+      destroy,
+      isActive: () => active,
+      isEmpty: () => ops.length === 0,
+      getTool: () => tool
+    };
+  }
+
+  root.RuleBoxImageAnnotate = { create, COLORS, TOOLS };
+})(typeof globalThis !== 'undefined' ? globalThis : this);

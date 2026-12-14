@@ -1844,7 +1844,15 @@ export function createNotebook() {
         : null,
       onClose: () => {
         if (editing) editor.focus({ preventScroll: true });
-      }
+      },
+      // 标注后的图片另存为一张新图插到光标处，原图保留不动
+      onInsertImage: editing
+        ? async (blob) => {
+            const name = `标注图-${Date.now()}.png`;
+            const file = new File([blob], name, { type: blob.type || 'image/png' });
+            await insertImages([file], savedRange);
+          }
+        : null
     });
   }
 

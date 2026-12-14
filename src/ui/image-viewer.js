@@ -18,8 +18,9 @@ const MAX_SCALE = 12;
 const SWIPE_DISTANCE = 80;
 const DOUBLE_TAP_MS = 320;
 const ANIMATION_MS = 220;
-const DEFAULT_HINT = '滚轮缩放 · 双击切换 · ← → 换图 · Esc 关闭 · T 识别文字';
+const DEFAULT_HINT = '滚轮缩放 · 双击切换 · ← → 换图 · Esc 关闭 · T 识别文字 · E 标注';
 const TEXT_HINT = '划选文字即可复制 · 点词选中，可「选整行」· Ctrl+A 全选';
+const ANNO_HINT = '选一个工具后在图上拖动 · Ctrl+Z 撤销 · 完成后可复制或另存为 PNG';
 /** 送识别的图片长边上限，控制消息体大小 */
 const OCR_MAX_SIDE = 2600;
 
@@ -27,6 +28,7 @@ let refs = null;
 let items = [];
 let index = 0;
 let onInsert = null;
+let onInsertImage = null;
 let onClose = null;
 
 let naturalWidth = 0;
@@ -66,6 +68,10 @@ let textHintShown = false;
 let ocrRequested = false;
 let builtinTranslator = null;
 let lastTranslation = '';
+/** 标注控制器：只在这次查看里存在，关闭灯箱就销毁 */
+let annotator = null;
+/** 是否正在标注模式 */
+let editing = false;
 
 /* ------------------------------ 小工具 ------------------------------ */
 
@@ -171,7 +177,8 @@ const ICONS = {
   zoomIn: ['M9 4v10', 'M4 9h10', 'M15.5 15.5L13 13'],
   zoomOut: ['M4 9h10', 'M15.5 15.5L13 13'],
   prev: ['M12.5 4.5L7 10l5.5 5.5'],
-  next: ['M7.5 4.5L13 10l-5.5 5.5']
+  next: ['M7.5 4.5L13 10l-5.5 5.5'],
+  edit: ['M4.5 15.5l.9-3.3 7.4-7.4a1.6 1.6 0 0 1 2.3 0l.1.1a1.6 1.6 0 0 1 0 2.3l-7.4 7.4-3.3.9z', 'M11.8 5.8l2.4 2.4']
 };
 
 function buildUi() {
@@ -190,6 +197,7 @@ function buildUi() {
       toolButton('zoomIn', '放大（+）', ICONS.zoomIn),
       toolButton('fit', '适应窗口（0）', ICONS.fit),
       toolButton('rotate', '旋转（R）', ICONS.rotate),
+      toolButton('edit', '在图片上标注：涂鸦、文字、马赛克、箭头、框选（E）', ICONS.edit),
       toolButton('text', '识别图片文字，可直接划选复制（T）', ICONS.text),
       toolButton('close', '关闭（Esc）', ICONS.close)
     ])
@@ -313,6 +321,7 @@ function buildUi() {
     zoomOut: root.querySelector('[data-role="zoomOut"]'),
     fit: root.querySelector('[data-role="fit"]'),
     rotate: root.querySelector('[data-role="rotate"]'),
+    edit: root.querySelector('[data-role="edit"]'),
     text: root.querySelector('[data-role="text"]'),
     close: root.querySelector('[data-role="close"]'),
     prev,
@@ -339,6 +348,53 @@ function buildUi() {
     toast: toastNode
   };
   return root;
+}
+
+/* ------------------------------ 标注 ------------------------------ */
+
+function exportFileName() {
+  const item = items[index];
+  const base = String(item?.label || '图片')
+    .replace(/\.[^.\\/]+$/, '')
+    .trim();
+  return `${base || '图片'}-标注.png`;
+}
+
+function createAnnotator() {
+  const factory = globalThis.RuleBoxImageAnnotate;
+  if (!factory || !refs) return null;
+  return factory.create({
+    stage: refs.stage,
+    root: refs.root,
+    getView: () => ({ scale, rotation }),
+    getName: exportFileName,
+    // 笔记侧才给得出回调，GitHub 页内预览没有笔记可插
+    onInsert: onInsertImage ? (blob) => onInsertImage(blob) : undefined,
+    onToast: toast
+  });
+}
+
+/** 进入 / 退出标注模式；进退都要把文字层的浮条收掉，免得压着画布挡手 */
+function toggleEdit(force) {
+  const next = typeof force === 'boolean' ? force : !editing;
+  if (next === editing) return;
+  if (!annotator) {
+    toast('标注模块未加载');
+    return;
+  }
+  if (next && !naturalWidth) return;
+  editing = next;
+  refs.edit.classList.toggle('is-active', editing);
+  refs.edit.setAttribute('aria-pressed', editing ? 'true' : 'false');
+  if (editing) {
+    clearSelection();
+    hideSelbar();
+    hideTextPanel();
+    hideTranslate();
+    toast('选一个工具，在图上按住拖动即可标注');
+  }
+  annotator.setActive(editing);
+  refs.hint.textContent = editing ? ANNO_HINT : text.enabled ? TEXT_HINT : DEFAULT_HINT;
 }
 
 /* ------------------------------ 视图 ------------------------------ */
@@ -401,6 +457,7 @@ function applyTransform(animate) {
   const next = `translate(-50%, -50%) translate(${round(tx)}px, ${round(ty)}px) scale(${round(scale, 4)}) rotate(${rotation}deg)`;
   refs.img.classList.toggle('is-animating', Boolean(animate));
   refs.img.style.transform = next;
+  if (annotator) annotator.setTransform(next);
   if (text.enabled && refs.textlayer) {
     refs.textlayer.classList.toggle('is-animating', Boolean(animate));
     refs.textlayer.style.transform = next;
@@ -444,6 +501,8 @@ function renderItem() {
   if (!refs) return;
   clearTextLayer();
   hideTranslate();
+  // 标注是跟着这一张图走的，换图先整层重置，避免带到下一张
+  if (annotator) annotator.setImage(null, 0, 0);
 
   rotation = 0;
   scale = 1;
@@ -487,6 +546,11 @@ function handleLoad() {
   applyTransform(false);
   refs.img.style.opacity = '1';
   updateInfo();
+  // 尺寸确定后再交给标注层，画布才能按真实像素铺满
+  if (annotator) {
+    annotator.setImage(refs.img, naturalWidth, naturalHeight);
+    if (editing) annotator.setActive(true);
+  }
   // 面板尺寸可能在图片解码之后才定下来，下一帧再按一次适应窗口，避免一进来就缩得很小
   requestAnimationFrame(() => {
     if (refs && naturalWidth) onResize();
@@ -1559,6 +1623,9 @@ async function copyTranslation() {
 function onKeyDown(event) {
   if (!refs) return;
 
+  // 标注中先让标注层接管：撤销、退工具、文字输入框里的按键
+  if (annotator && annotator.handleKeyDown(event)) return;
+
   // 光标在文字面板里时，输入、全选、方向键都该按输入框的规矩来
   if (isTextField(event.target)) {
     if (event.key === 'Escape') {
@@ -1577,7 +1644,7 @@ function onKeyDown(event) {
   }
 
   const handled = new Set([
-    'Escape', 'ArrowLeft', 'ArrowRight', '+', '=', '-', '_', '0', '1', 'r', 'R', 't', 'T', 'Home', 'End'
+    'Escape', 'ArrowLeft', 'ArrowRight', '+', '=', '-', '_', '0', '1', 'r', 'R', 't', 'T', 'e', 'E', 'Home', 'End'
   ]);
   if (!handled.has(event.key)) return;
 
@@ -1585,8 +1652,9 @@ function onKeyDown(event) {
   event.stopPropagation();
 
   if (event.key === 'Escape') {
-    // 逐层退：先关译文，再清选区，再收面板，都没有才关灯箱
-    if (refs.trans && !refs.trans.hidden) hideTranslate();
+    // 逐层退：先退标注，再关译文，再清选区，再收面板，都没有才关灯箱
+    if (editing) toggleEdit(false);
+    else if (refs.trans && !refs.trans.hidden) hideTranslate();
     else if (refs.selbar && !refs.selbar.hidden) clearSelection();
     else if (refs.panel && !refs.panel.hidden) hideTextPanel();
     else closeViewer();
@@ -1629,6 +1697,10 @@ function onKeyDown(event) {
     case 't':
     case 'T':
       void toggleTextLayer();
+      break;
+    case 'e':
+    case 'E':
+      toggleEdit();
       break;
     default:
       break;
@@ -1691,6 +1763,7 @@ function bind() {
     updateInfo();
   });
   refs.rotate.addEventListener('click', rotate);
+  refs.edit.addEventListener('click', () => toggleEdit());
   refs.text.addEventListener('click', () => void toggleTextLayer());
   refs.panelClose.addEventListener('click', hideTextPanel);
   refs.panelCopy.addEventListener('click', () => void copyPanelText());
@@ -1732,6 +1805,7 @@ function bind() {
  * @param {Array<{src: string, label?: string}>} options.items 同一篇笔记里的图片
  * @param {number} [options.index] 从第几张开始
  * @param {(text: string) => void} [options.onInsert] 提供后才会出现「插入到笔记」
+ * @param {(blob: Blob) => Promise<void>|void} [options.onInsertImage] 提供后标注工具栏才会出现「插入到笔记」
  * @param {() => void} [options.onClose] 关闭后的回调，用于把焦点还给编辑器
  * @returns {{ close: () => void } | null}
  */
@@ -1744,10 +1818,12 @@ export function openImageViewer(options) {
   textCache.clear();
   textHintShown = false;
   ocrRequested = false;
+  editing = false;
 
   items = list;
   index = Math.min(Math.max(0, Math.floor(Number(options.index) || 0)), list.length - 1);
   onInsert = typeof options.onInsert === 'function' ? options.onInsert : null;
+  onInsertImage = typeof options.onInsertImage === 'function' ? options.onInsertImage : null;
   onClose = typeof options.onClose === 'function' ? options.onClose : null;
 
   const root = buildUi();
@@ -1756,6 +1832,7 @@ export function openImageViewer(options) {
   document.body.append(root);
   renderItem();
   bind();
+  annotator = createAnnotator();
   // 首帧后再加 is-open，遮罩才有淡入；焦点放在容器上，避免关闭按钮一进来就带蓝框
   requestAnimationFrame(() => refs?.root.classList.add('is-open'));
   root.focus({ preventScroll: true });
@@ -1785,6 +1862,12 @@ export function closeViewer() {
   window.clearTimeout(animationTimer);
   window.clearTimeout(toastTimer);
 
+  if (annotator) {
+    annotator.destroy();
+    annotator = null;
+  }
+  editing = false;
+
   const root = refs.root;
   refs = null;
   root.classList.remove('is-open');
@@ -1805,6 +1888,7 @@ export function closeViewer() {
 
   const done = onClose;
   onInsert = null;
+  onInsertImage = null;
   onClose = null;
   if (typeof done === 'function') done();
 }

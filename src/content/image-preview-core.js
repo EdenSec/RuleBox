@@ -538,6 +538,72 @@
     return textNode.data.slice(start, end);
   }
 
+  /* ------------------------------------------------------------------ */
+  /* 图片标注                                                            */
+  /* 标注层与图片共用同一串 CSS transform，坐标统一用图片原始像素。          */
+  /* ------------------------------------------------------------------ */
+
+  function clampRange(value, low, high) {
+    const number = Number(value);
+    if (!Number.isFinite(number)) return low;
+    return Math.min(high, Math.max(low, number));
+  }
+
+  /**
+   * 屏幕点换算成图片原始像素坐标。
+   * 标注层已经缩放过，直接拿 boundingClientRect 换算在旋转后会偏，
+   * 所以按「以图片中心为原点、先缩放再逆旋转」算回去。
+   */
+  function viewPointToImage(input) {
+    const width = Math.max(1, Number(input?.imageWidth) || 1);
+    const height = Math.max(1, Number(input?.imageHeight) || 1);
+    const scale = Number(input?.scale) > 0 ? Number(input.scale) : 1;
+    const rad = (normalizeRotation(input?.rotation) * Math.PI) / 180;
+    const dx = (Number(input?.clientX) || 0) - (Number(input?.centerX) || 0);
+    const dy = (Number(input?.clientY) || 0) - (Number(input?.centerY) || 0);
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    const localX = (dx * cos + dy * sin) / scale;
+    const localY = (-dx * sin + dy * cos) / scale;
+    return {
+      x: clampRange(localX + width / 2, 0, width),
+      y: clampRange(localY + height / 2, 0, height)
+    };
+  }
+
+  /** 两个点围成的标注矩形，允许反向拖拽，结果夹在图片范围内 */
+  function annotationRect(from, to, imageWidth, imageHeight) {
+    const width = Math.max(1, Number(imageWidth) || 1);
+    const height = Math.max(1, Number(imageHeight) || 1);
+    const x1 = clampRange(from?.x, 0, width);
+    const y1 = clampRange(from?.y, 0, height);
+    const x2 = clampRange(to?.x, 0, width);
+    const y2 = clampRange(to?.y, 0, height);
+    return {
+      x: Math.min(x1, x2),
+      y: Math.min(y1, y2),
+      w: Math.abs(x2 - x1),
+      h: Math.abs(y2 - y1)
+    };
+  }
+
+  /** 马赛克的块大小：按图片短边取比例，大图小图看起来颗粒感一致 */
+  function mosaicBlockSize(imageWidth, imageHeight) {
+    const shortSide = Math.min(Math.max(1, Number(imageWidth) || 1), Math.max(1, Number(imageHeight) || 1));
+    return Math.max(4, Math.round(shortSide / 110));
+  }
+
+  /** 线条粗细与字号也按短边走，缩放后在各尺寸的图上观感一致 */
+  function annotationStrokeWidth(imageWidth, imageHeight) {
+    const shortSide = Math.min(Math.max(1, Number(imageWidth) || 1), Math.max(1, Number(imageHeight) || 1));
+    return Math.max(2, Math.round(shortSide * 0.005));
+  }
+
+  function annotationFontSize(imageWidth, imageHeight) {
+    const shortSide = Math.min(Math.max(1, Number(imageWidth) || 1), Math.max(1, Number(imageHeight) || 1));
+    return Math.max(12, Math.round(shortSide * 0.035));
+  }
+
   const api = {
     isImageUrl,
     isDirectImageUrl,
@@ -566,7 +632,12 @@
     wordHitPad,
     wordHitPadX,
     selectionBoxes,
-    clipWordText
+    clipWordText,
+    viewPointToImage,
+    annotationRect,
+    mosaicBlockSize,
+    annotationStrokeWidth,
+    annotationFontSize
   };
 
   root.RuleBoxImagePreviewCore = api;
