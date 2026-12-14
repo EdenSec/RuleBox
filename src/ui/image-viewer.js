@@ -842,6 +842,8 @@ async function ensureTextLayer(auto) {
     if (refs) {
       refs.text.classList.remove('is-busy');
       refs.text.disabled = false;
+      // 识别途中换了图：对当前这张补跑一次，别让新图一直没有文字层
+      if (token !== loadToken && naturalWidth && !text.enabled) void ensureTextLayer(true);
     }
   }
 }
