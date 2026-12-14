@@ -998,10 +998,57 @@ html.rb-gip-on .markdown-body img.rb-gip-zoomable {
   position: absolute;
   z-index: 4;
   display: block;
-  border: 1px solid rgba(255, 255, 255, 0.9);
-  border-radius: 2px;
-  background: #58a6ff;
+  border: 1px solid #58a6ff;
+  border-radius: 1px;
+  background: #ffffff;
   touch-action: none;
+}
+
+/* 选中文字时浮在文字上方的小工具条：字号加减与删除 */
+#rb-gip-root .rb-gip-anno-textbar {
+  position: absolute;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  border: 1px solid var(--rb-gip-line);
+  border-radius: 8px;
+  background: rgba(18, 21, 24, 0.96);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+}
+
+#rb-gip-root .rb-gip-anno-textbar[hidden] {
+  display: none !important;
+}
+
+#rb-gip-root .rb-gip-anno-tbtn {
+  height: 26px;
+  min-width: 30px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: #c9d4df;
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+#rb-gip-root .rb-gip-anno-tbtn:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: #ffffff;
+}
+
+#rb-gip-root .rb-gip-anno-size {
+  min-width: 26px;
+  text-align: center;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--rb-gip-muted);
 }
 
 #rb-gip-root .rb-gip-anno-bar {

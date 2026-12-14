@@ -21,7 +21,7 @@
 
   /** 标注文字统一用这套黑体：优先系统里好看的开源 / 免费商用中文字体，再逐级回退 */
   const FONT_STACK = '"HarmonyOS Sans SC", "MiSans", "PingFang SC", "Noto Sans SC", "Source Han Sans SC", "Microsoft YaHei", "Segoe UI", Arial, sans-serif';
-  const FONT_WEIGHT = 600;
+  const FONT_WEIGHT = 500;
   /** 画布像素上限：整张图超过这个长边时缩小画布，标注坐标仍按原图算 */
   const CANVAS_MAX_SIDE = 4096;
   const COLORS = [
@@ -112,6 +112,8 @@
     let canvas = null;
     let ctx = null;
     let bar = null;
+    /** 选中文字时浮在它上方的小工具条：调字号、删除 */
+    let textBar = null;
     let input = null;
     let inputPoint = null;
     let image = null;
@@ -237,6 +239,7 @@
       });
       bar.addEventListener('click', onBarClick);
       rootNode.append(bar);
+      buildTextBar();
       syncBar();
     }
 
@@ -479,9 +482,9 @@
       g.font = `${FONT_WEIGHT} ${size}px ${FONT_STACK}`;
       g.textBaseline = 'top';
       g.lineJoin = 'round';
-      // 描一圈深色底，压在白图、深色截图上都看得清
-      g.strokeStyle = 'rgba(12, 14, 16, 0.72)';
-      g.lineWidth = Math.max(2, size * 0.16) / Math.max(0.4, Math.max(scaleX, scaleY));
+      // 描一圈很淡的深色底，压在白图上不糊、落在深色截图上也不丢
+      g.strokeStyle = 'rgba(12, 14, 16, 0.42)';
+      g.lineWidth = Math.max(1.5, size * 0.09) / Math.max(0.4, Math.max(scaleX, scaleY));
       g.fillStyle = op.color;
       lines.forEach((line, at) => {
         if (!line) return;
@@ -547,7 +550,7 @@
 
     /** 手柄按屏幕像素算：图片缩到两成时也还抓得住 */
     function handleSize() {
-      return Math.max(6, 13 / viewScale());
+      return Math.max(5, 11 / viewScale());
     }
 
     const HANDLES = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
@@ -575,14 +578,18 @@
       const size = handleSize();
       g.save();
       g.strokeStyle = 'rgba(88, 166, 255, 0.95)';
-      g.lineWidth = Math.max(1, 1.5 / viewScale());
-      g.setLineDash([size * 0.5, size * 0.4]);
+      g.lineWidth = Math.max(1, 1.2 / viewScale());
+      g.setLineDash([size * 0.6, size * 0.5]);
       g.strokeRect(rect.x, rect.y, rect.w, rect.h);
       g.setLineDash([]);
-      g.fillStyle = 'rgba(88, 166, 255, 0.95)';
+      // 手柄画成白底蓝边，压在深色图上也能看清边界
       HANDLES.forEach((id) => {
         const point = handlePoint(rect, id);
+        g.fillStyle = '#ffffff';
         g.fillRect(point.x - size / 2, point.y - size / 2, size, size);
+        g.strokeStyle = 'rgba(88, 166, 255, 0.95)';
+        g.lineWidth = Math.max(1, 1.4 / viewScale());
+        g.strokeRect(point.x - size / 2, point.y - size / 2, size, size);
       });
       g.restore();
     }
@@ -643,6 +650,7 @@
         ctx.restore();
       }
       drawSelection(ctx);
+      syncTextBar();
     }
 
     function changed() {
@@ -662,7 +670,7 @@
      */
     function defaultTextSize() {
       const shortSide = Math.min(width, height) || 1;
-      return Math.max(shortSide * 0.02, Math.min(shortSide * 0.3, 22 / viewScale()));
+      return Math.max(shortSide * 0.02, Math.min(shortSide * 0.3, 18 / viewScale()));
     }
 
     function beginDraft(point) {
@@ -866,7 +874,8 @@
       const anchor = target ? { x: target.x, y: target.y } : point;
       if (!anchor) return;
       editingIndex = index;
-      selectedText = index >= 0 ? index : null;
+      // 输入框自己有手柄，画布上就不再叠一层选中框，免得两套框到处跑
+      selectedText = null;
       inputPoint = { x: anchor.x, y: anchor.y };
       inputSize = size;
       inputScaleX = target ? clampScaleFactor(target.scaleX) : 1;
@@ -916,7 +925,7 @@
 
     /** 手柄尺寸按当前缩放换算成固定屏幕像素，图片缩得再小也抓得住 */
     function inputHandlePx() {
-      return Math.max(7, 12 / viewScale());
+      return Math.max(6, 12 / viewScale());
     }
 
     function handleInlineStyle(id) {
@@ -966,6 +975,7 @@
       inputBox.style.top = `${inputPoint.y}px`;
       inputBox.style.width = `${(natural.w + pad * 2) * inputScaleX}px`;
       inputBox.style.height = `${(natural.h + pad * 2) * inputScaleY}px`;
+      syncTextBar();
     }
 
     function onInputPointerDown(event) {
@@ -1231,6 +1241,125 @@
       }
     }
 
+    /* ------------------------------ 文字浮动工具条 ------------------------------ */
+
+    /**
+     * 选中文字（或正在输入）时，在它上方浮一条小工具条。
+     * 拖手柄调大小对手小屏用户太费劲，给两个字号按钮一键加减更顺手。
+     */
+    function buildTextBar() {
+      if (textBar || !rootNode) return;
+      const label = h('span', { class: 'rb-gip-anno-size', 'data-role': 'anno-size' });
+      textBar = h('div', {
+        class: 'rb-gip-anno-textbar',
+        'data-role': 'anno-textbar',
+        role: 'toolbar',
+        'aria-label': '文字属性',
+        hidden: 'true'
+      }, [
+        h('button', { type: 'button', class: 'rb-gip-anno-tbtn', 'data-action': 'fontMinus', title: '字号调小（[）' }, 'A−'),
+        label,
+        h('button', { type: 'button', class: 'rb-gip-anno-tbtn', 'data-action': 'fontPlus', title: '字号调大（]）' }, 'A+'),
+        h('button', { type: 'button', class: 'rb-gip-anno-tbtn', 'data-action': 'textRemove', title: '删除这段文字（Delete）' }, '删除')
+      ]);
+      // 按住这条工具条不能把输入框顶掉：阻止默认行为就不会失焦
+      textBar.addEventListener('pointerdown', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+      });
+      textBar.addEventListener('click', onTextBarClick);
+      rootNode.append(textBar);
+    }
+
+    /** 图片坐标换屏幕坐标，跟着当前缩放 / 旋转走 */
+    function imageToScreenPoint(x, y) {
+      const rect = layer ? layer.getBoundingClientRect() : null;
+      if (!rect) return null;
+      const scale = viewScale();
+      const rad = ((Number(getView()?.rotation) || 0) * Math.PI) / 180;
+      const dx = (x - width / 2) * scale;
+      const dy = (y - height / 2) * scale;
+      return {
+        x: rect.left + rect.width / 2 + dx * Math.cos(rad) - dy * Math.sin(rad),
+        y: rect.top + rect.height / 2 + dx * Math.sin(rad) + dy * Math.cos(rad)
+      };
+    }
+
+    function activeTextOp() {
+      return selectedText == null ? null : ops[selectedText] || null;
+    }
+
+    function syncTextBar() {
+      if (!textBar) return;
+      const op = activeTextOp();
+      const show = active && (Boolean(input) || Boolean(op));
+      if (!show) {
+        if (!textBar.hidden) textBar.hidden = true;
+        return;
+      }
+      textBar.hidden = false;
+      const size = input ? inputSize : op.size;
+      const label = textBar.querySelector('[data-role="anno-size"]');
+      if (label) label.textContent = String(Math.round(size));
+      let anchor = null;
+      if (input && inputBox) {
+        const rect = inputBox.getBoundingClientRect();
+        anchor = { x: rect.left + rect.width / 2, y: rect.top };
+      } else if (op) {
+        const box = selectionRect(op);
+        anchor = imageToScreenPoint(box.x + box.w / 2, box.y);
+      }
+      if (!anchor) return;
+      const barRect = textBar.getBoundingClientRect();
+      const left = Math.min(
+        window.innerWidth - barRect.width - 8,
+        Math.max(8, anchor.x - barRect.width / 2)
+      );
+      const top = Math.max(8, anchor.y - barRect.height - 16);
+      textBar.style.left = `${left}px`;
+      textBar.style.top = `${top}px`;
+    }
+
+    function changeTextSize(delta) {
+      const maxSize = Math.min(width, height) * 0.6 || 200;
+      if (input) {
+        inputSize = Math.max(8, Math.min(maxSize, inputSize + delta));
+        input.style.fontSize = `${inputSize}px`;
+        syncInputBox();
+        render();
+        return;
+      }
+      const op = activeTextOp();
+      if (!op) return;
+      op.size = Math.max(8, Math.min(maxSize, op.size + delta));
+      render();
+      changed();
+    }
+
+    function removeActiveText() {
+      if (input) {
+        cancelTextInput();
+        return;
+      }
+      if (selectedText == null) return;
+      ops.splice(selectedText, 1);
+      redoOps = [];
+      selectedText = null;
+      render();
+      changed();
+    }
+
+    function onTextBarClick(event) {
+      const target = event.target instanceof Element ? event.target.closest('[data-action]') : null;
+      if (!target) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const action = target.getAttribute('data-action');
+      if (action === 'fontPlus') changeTextSize(Math.max(2, Math.round((input ? inputSize : activeTextOp()?.size || 20) * 0.15)));
+      else if (action === 'fontMinus') changeTextSize(-Math.max(2, Math.round((input ? inputSize : activeTextOp()?.size || 20) * 0.15)));
+      else if (action === 'textRemove') removeActiveText();
+    }
+
     /* ------------------------------ 对外接口 ------------------------------ */
 
     function setTool(next) {
@@ -1286,6 +1415,7 @@
     function setTransform(css) {
       lastTransform = css || '';
       if (layer) layer.style.transform = lastTransform;
+      syncTextBar();
     }
 
     function undo() {
@@ -1358,6 +1488,11 @@
         }
         return false;
       }
+      if ((event.key === '[' || event.key === ']') && !input && selectedText != null) {
+        event.preventDefault();
+        changeTextSize(event.key === ']' ? Math.max(2, Math.round((activeTextOp()?.size || 20) * 0.15)) : -Math.max(2, Math.round((activeTextOp()?.size || 20) * 0.15)));
+        return true;
+      }
       if ((event.key === 'Delete' || event.key === 'Backspace') && selectedText != null) {
         event.preventDefault();
         ops.splice(selectedText, 1);
@@ -1378,6 +1513,10 @@
     function destroy() {
       cancelTextInput();
       if (rootNode) rootNode.classList.remove('is-annotating');
+      if (textBar) {
+        textBar.remove();
+        textBar = null;
+      }
       if (bar) {
         bar.removeEventListener('click', onBarClick);
         bar.remove();
