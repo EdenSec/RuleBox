@@ -48,9 +48,7 @@
     ellipse: ['M10 5.2c3.2 0 5.8 2.2 5.8 4.8s-2.6 4.8-5.8 4.8S4.2 12.6 4.2 10 6.8 5.2 10 5.2z'],
     undo: ['M4.6 8.4A5.8 5.8 0 1 1 10 15.8', 'M4.2 4.6v4.2h4.2'],
     redo: ['M15.4 8.4A5.8 5.8 0 1 0 10 15.8', 'M15.8 4.6v4.2h-4.2'],
-    clear: ['M5 5.5h10', 'M8.2 5.5V4h3.6v1.5', 'M6.6 5.5l.6 9.3h5.6l.6-9.3'],
-    copy: ['M7.4 7.4h7.2v7.2H7.4z', 'M12.6 7.4V5.4H5.4v7.2h2'],
-    download: ['M10 4v8', 'M6.6 9.4L10 12.8l3.4-3.4', 'M4.6 15.6h10.8']
+    clear: ['M5 5.5h10', 'M8.2 5.5V4h3.6v1.5', 'M6.6 5.5l.6 9.3h5.6l.6-9.3']
   };
 
   function h(tag, attrs, children) {
@@ -184,28 +182,28 @@
         title: '清除这张图上的全部标注',
         'aria-label': '清除全部标注'
       }, icon(ICONS.clear));
+      // 导出用带文字的按钮：图标看不出是复制还是保存，编辑完总得让人一眼找到出口
       const copy = h('button', {
         type: 'button',
-        class: 'rb-gip-anno-btn',
+        class: 'rb-gip-anno-done',
         'data-action': 'copy',
-        title: '把带标注的图片复制到剪贴板',
-        'aria-label': '复制图片'
-      }, icon(ICONS.copy));
+        title: '把带标注的图片复制到剪贴板，可直接粘贴到报告里'
+      }, '复制图片');
       const save = h('button', {
         type: 'button',
-        class: 'rb-gip-anno-btn',
+        class: 'rb-gip-anno-done',
         'data-action': 'save',
-        title: '把带标注的图片另存为 PNG',
-        'aria-label': '另存为 PNG'
-      }, icon(ICONS.download));
+        title: '把原图与标注合成一张 PNG 另存到下载目录'
+      }, '保存 PNG');
       const done = h('button', {
         type: 'button',
-        class: 'rb-gip-anno-done',
-        'data-action': 'done'
+        class: 'rb-gip-anno-done rb-gip-anno-primary',
+        'data-action': 'done',
+        title: '收起标注工具（标注会留在图上，关闭查看器后不保留）'
       }, '完成');
       // 只有调用方给了回调才出现：GitHub 页内预览没有笔记可插
       const insert = typeof opts.onInsert === 'function'
-        ? h('button', { type: 'button', class: 'rb-gip-anno-done', 'data-action': 'insert' }, '插入到笔记')
+        ? h('button', { type: 'button', class: 'rb-gip-anno-done', 'data-action': 'insert' }, '插入笔记')
         : null;
 
       bar = h('div', {
@@ -218,8 +216,7 @@
         h('div', { class: 'rb-gip-anno-group' }, toolButtons),
         h('div', { class: 'rb-gip-anno-group rb-gip-anno-colors' }, colorButtons),
         h('div', { class: 'rb-gip-anno-group' }, [undo, redo, clear]),
-        h('div', { class: 'rb-gip-anno-group' }, [copy, save]),
-        h('div', { class: 'rb-gip-anno-group' }, insert ? [insert, done] : [done])
+        h('div', { class: 'rb-gip-anno-group rb-gip-anno-actions' }, insert ? [copy, save, insert, done] : [copy, save, done])
       ]);
 
       bar.addEventListener('pointerdown', (event) => {
@@ -453,19 +450,25 @@
     function paintText(g, op) {
       const lines = String(op.text || '').split('\n');
       if (!lines.length) return;
+      const size = Number(op.size) || 16;
+      const scaleX = clampScaleFactor(op.scaleX);
+      const scaleY = clampScaleFactor(op.scaleY);
       g.save();
-      g.font = `${op.size}px ${FONT_STACK}`;
+      // 落点做原点再按拉伸倍数缩放，横向拉宽、纵向拉高都只是改倍数
+      g.translate(Number(op.x) || 0, Number(op.y) || 0);
+      g.scale(scaleX, scaleY);
+      g.font = `${size}px ${FONT_STACK}`;
       g.textBaseline = 'top';
       g.lineJoin = 'round';
       // 描一圈深色底，压在白图、深色截图上都看得清
       g.strokeStyle = 'rgba(12, 14, 16, 0.72)';
-      g.lineWidth = Math.max(2, op.size * 0.16);
+      g.lineWidth = Math.max(2, size * 0.16) / Math.max(0.4, Math.max(scaleX, scaleY));
       g.fillStyle = op.color;
       lines.forEach((line, at) => {
         if (!line) return;
-        const y = op.y + at * op.size * 1.35;
-        g.strokeText(line, op.x, y);
-        g.fillText(line, op.x, y);
+        const y = at * size * 1.35;
+        g.strokeText(line, 0, y);
+        g.fillText(line, 0, y);
       });
       g.restore();
     }
@@ -483,8 +486,8 @@
 
     let measureCtx = null;
 
-    /** 量出文字在图上占的框，用于命中、拖动与缩放手柄 */
-    function textBoxOf(op) {
+    /** 按当前字号量一次文字的自然尺寸，拉伸倍数另存 */
+    function naturalTextBox(op) {
       if (!measureCtx) measureCtx = document.createElement('canvas').getContext('2d');
       const size = Number(op?.size) || 16;
       const lines = String(op?.text || '').split('\n');
@@ -496,37 +499,93 @@
         });
       }
       return {
-        x: Number(op?.x) || 0,
-        y: Number(op?.y) || 0,
         w: Math.max(widest, size * 0.6),
         h: Math.max(size, lines.length * size * 1.35)
       };
     }
 
-    function handleSize() {
-      return Math.max(10, Math.min(30, Math.min(width, height) * 0.022));
+    function clampScaleFactor(value) {
+      const number = Number(value);
+      if (!Number.isFinite(number) || number <= 0) return 1;
+      return Math.min(12, Math.max(0.15, number));
     }
 
-    /** 选中框与右下角的缩放手柄，只画在画布上，不进操作列表也不进导出 */
+    /** 文字在图上占的框 = 自然尺寸 × 横向 / 纵向拉伸倍数 */
+    function textBoxOf(op) {
+      const natural = naturalTextBox(op);
+      return {
+        x: Number(op?.x) || 0,
+        y: Number(op?.y) || 0,
+        w: natural.w * clampScaleFactor(op?.scaleX),
+        h: natural.h * clampScaleFactor(op?.scaleY)
+      };
+    }
+
+    function viewScale() {
+      const scale = Number(getView()?.scale);
+      return Number.isFinite(scale) && scale > 0 ? scale : 1;
+    }
+
+    /** 手柄按屏幕像素算：图片缩到两成时也还抓得住 */
+    function handleSize() {
+      return Math.max(6, 13 / viewScale());
+    }
+
+    const HANDLES = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
+
+    function selectionRect(op) {
+      const box = textBoxOf(op);
+      const pad = Math.max(2, 4 / viewScale());
+      return { x: box.x - pad, y: box.y - pad, w: box.w + pad * 2, h: box.h + pad * 2 };
+    }
+
+    function handlePoint(rect, id) {
+      const centerX = rect.x + rect.w / 2;
+      const centerY = rect.y + rect.h / 2;
+      return {
+        x: id.includes('w') ? rect.x : id.includes('e') ? rect.x + rect.w : centerX,
+        y: id.includes('n') ? rect.y : id.includes('s') ? rect.y + rect.h : centerY
+      };
+    }
+
+    /** 选中框与八向手柄，只画在画布上，不进操作列表也不进导出 */
     function drawSelection(g) {
       const op = selectedText == null ? null : ops[selectedText];
       if (!op) return;
-      const box = textBoxOf(op);
-      const pad = Math.max(3, strokeSize() * 0.8);
+      const rect = selectionRect(op);
       const size = handleSize();
-      const left = box.x - pad;
-      const top = box.y - pad;
-      const right = box.x + box.w + pad;
-      const bottom = box.y + box.h + pad;
       g.save();
       g.strokeStyle = 'rgba(88, 166, 255, 0.95)';
-      g.lineWidth = Math.max(1, strokeSize() * 0.4);
-      g.setLineDash([size * 0.6, size * 0.45]);
-      g.strokeRect(left, top, right - left, bottom - top);
+      g.lineWidth = Math.max(1, 1.5 / viewScale());
+      g.setLineDash([size * 0.5, size * 0.4]);
+      g.strokeRect(rect.x, rect.y, rect.w, rect.h);
       g.setLineDash([]);
       g.fillStyle = 'rgba(88, 166, 255, 0.95)';
-      g.fillRect(right - size, bottom - size, size, size);
+      HANDLES.forEach((id) => {
+        const point = handlePoint(rect, id);
+        g.fillRect(point.x - size / 2, point.y - size / 2, size, size);
+      });
       g.restore();
+    }
+
+    function pickHandle(point) {
+      const op = selectedText == null ? null : ops[selectedText];
+      if (!op) return '';
+      const rect = selectionRect(op);
+      const size = handleSize();
+      for (const id of HANDLES) {
+        const center = handlePoint(rect, id);
+        if (Math.abs(point.x - center.x) <= size && Math.abs(point.y - center.y) <= size) return id;
+      }
+      return '';
+    }
+
+    function cursorForHandle(id) {
+      if (id === 'nw' || id === 'se') return 'nwse-resize';
+      if (id === 'ne' || id === 'sw') return 'nesw-resize';
+      if (id === 'n' || id === 's') return 'ns-resize';
+      if (id === 'e' || id === 'w') return 'ew-resize';
+      return 'move';
     }
 
     /** 命中已有文字：从后往前找，后画的压在上面 */
@@ -578,6 +637,15 @@
       return core.annotationStrokeWidth(width, height);
     }
 
+    /**
+     * 新文字的起始字号：按屏幕约 22 像素起步。
+     * 截图在适应窗口时往往只有两成多，按图片像素给固定字号会小到看不见。
+     */
+    function defaultTextSize() {
+      const shortSide = Math.min(width, height) || 1;
+      return Math.max(shortSide * 0.02, Math.min(shortSide * 0.3, 22 / viewScale()));
+    }
+
     function beginDraft(point) {
       const size = strokeSize();
       if (tool === 'pen') return { tool: 'pen', color, size, points: [point] };
@@ -591,34 +659,40 @@
       event.stopPropagation();
       const point = toImagePoint(event);
       if (tool === 'text') {
+        // 先看是不是按在八个手柄上：那是拉伸，不是移动
+        const handle = pickHandle(point);
+        if (handle) {
+          const op = ops[selectedText];
+          textDrag = {
+            mode: 'resize',
+            handle,
+            index: selectedText,
+            startBox: textBoxOf(op),
+            originX: point.x,
+            originY: point.y
+          };
+          drawing = { pointerId: event.pointerId };
+          try {
+            canvas.setPointerCapture(event.pointerId);
+          } catch {
+            /* 不支持指针捕获时按普通拖动处理 */
+          }
+          render();
+          return;
+        }
         const hit = pickTextAt(point);
         if (hit >= 0) {
-          // 点到已有文字：按住拖动移位，按右下角小方块缩放
+          // 点到已有文字：按住拖动移位，拖手柄拉伸
           selectedText = hit;
           const op = ops[hit];
-          const box = textBoxOf(op);
-          const size = handleSize();
-          const onHandle =
-            Math.abs(point.x - (box.x + box.w)) <= size * 0.9 &&
-            Math.abs(point.y - (box.y + box.h)) <= size * 0.9;
-          textDrag = onHandle
-            ? {
-                mode: 'scale',
-                index: hit,
-                startSize: op.size,
-                anchorX: box.x,
-                anchorY: box.y,
-                originX: point.x,
-                originY: point.y
-              }
-            : {
-                mode: 'move',
-                index: hit,
-                startX: op.x,
-                startY: op.y,
-                originX: point.x,
-                originY: point.y
-              };
+          textDrag = {
+            mode: 'move',
+            index: hit,
+            startX: op.x,
+            startY: op.y,
+            originX: point.x,
+            originY: point.y
+          };
           drawing = { pointerId: event.pointerId };
           try {
             canvas.setPointerCapture(event.pointerId);
@@ -644,10 +718,19 @@
     }
 
     function onPointerMove(event) {
-      if (!drawing) return;
+      const point = toImagePoint(event);
+      if (!drawing) {
+        // 没在拖的时候给手柄换成拉伸光标，能看出这里可以拖
+        if (active && tool === 'text' && selectedText != null) {
+          const handle = pickHandle(point);
+          canvas.style.cursor = handle ? cursorForHandle(handle) : '';
+        } else if (canvas) {
+          canvas.style.cursor = '';
+        }
+        return;
+      }
       event.preventDefault();
       event.stopPropagation();
-      const point = toImagePoint(event);
       if (textDrag) {
         const op = ops[textDrag.index];
         if (op) {
@@ -657,11 +740,24 @@
             op.x = Math.min(width, Math.max(0, textDrag.startX + dx));
             op.y = Math.min(height, Math.max(0, textDrag.startY + dy));
           } else {
-            // 按手柄相对左上角的水平距离等比放大，拖得越远字越大
-            const base = Math.max(1, textDrag.originX - textDrag.anchorX);
-            const factor = (point.x - textDrag.anchorX) / base;
-            const maxSize = Math.min(width, height) * 0.5;
-            op.size = Math.max(8, Math.min(maxSize, textDrag.startSize * Math.max(0.2, factor)));
+            // 八个方向各自拉伸：左边的往左拉是变宽，上边的往上拉是变高
+            const natural = naturalTextBox(op);
+            const start = textDrag.startBox;
+            let left = start.x;
+            let top = start.y;
+            let right = start.x + start.w;
+            let bottom = start.y + start.h;
+            const id = textDrag.handle;
+            const minW = natural.w * 0.15;
+            const minH = natural.h * 0.15;
+            if (id.includes('w')) left = Math.min(point.x, right - minW);
+            if (id.includes('e')) right = Math.max(point.x, left + minW);
+            if (id.includes('n')) top = Math.min(point.y, bottom - minH);
+            if (id.includes('s')) bottom = Math.max(point.y, top + minH);
+            op.x = left;
+            op.y = top;
+            op.scaleX = clampScaleFactor((right - left) / natural.w);
+            op.scaleY = clampScaleFactor((bottom - top) / natural.h);
           }
           render();
         }
@@ -745,7 +841,8 @@
       if (!layer) return;
       const index = Number.isInteger(existing) ? existing : -1;
       const target = index >= 0 ? ops[index] : null;
-      const size = target ? target.size : core.annotationFontSize(width, height);
+      const size = target ? target.size : defaultTextSize();
+      const visualSize = size * (target ? clampScaleFactor(target.scaleY) : 1);
       const anchor = target ? { x: target.x, y: target.y } : point;
       if (!anchor) return;
       editingIndex = index;
@@ -761,10 +858,10 @@
       if (target) input.value = target.text || '';
       input.style.left = `${anchor.x}px`;
       input.style.top = `${anchor.y}px`;
-      input.style.fontSize = `${size}px`;
+      input.style.fontSize = `${visualSize}px`;
       input.style.lineHeight = '1.35';
       input.style.color = target ? target.color : color;
-      input.style.minWidth = `${Math.max(120, Math.min(width - anchor.x, size * 14))}px`;
+      input.style.minWidth = `${Math.max(120, Math.min(width - anchor.x, visualSize * 10))}px`;
       layer.append(input);
       input.addEventListener('input', autoGrow);
       input.addEventListener('keydown', onInputKey);
@@ -806,14 +903,14 @@
       const textColor = color;
       const index = editingIndex;
       const target = index >= 0 ? ops[index] : null;
-      const size = target ? target.size : core.annotationFontSize(width, height);
+      const size = target ? target.size : defaultTextSize();
       removeInput();
       if (!value || !point) return;
       if (target) {
         target.text = value;
         selectedText = index;
       } else {
-        ops.push({ tool: 'text', x: point.x, y: point.y, text: value, size, color: textColor });
+        ops.push({ tool: 'text', x: point.x, y: point.y, text: value, size, color: textColor, scaleX: 1, scaleY: 1 });
         selectedText = ops.length - 1;
       }
       redoOps = [];
@@ -931,6 +1028,7 @@
       if (tool !== 'text') {
         cancelTextInput();
         selectedText = null;
+        if (canvas) canvas.style.cursor = '';
       }
       if (canvas) canvas.classList.toggle('is-drawing', Boolean(tool) && active);
       render();
@@ -941,10 +1039,13 @@
       active = Boolean(next) && Boolean(width);
       if (bar) bar.hidden = !active;
       if (layer) layer.classList.toggle('is-editing', active);
+      // 编辑时把底部信息栏让出来：工具条贴底占一行，别和底栏叠在一起
+      if (rootNode) rootNode.classList.toggle('is-annotating', active);
       if (canvas) canvas.classList.toggle('is-drawing', Boolean(tool) && active);
       if (!active) {
         tool = null;
         selectedText = null;
+        if (canvas) canvas.style.cursor = '';
         cancelTextInput();
         render();
         syncBar();
@@ -1060,6 +1161,7 @@
 
     function destroy() {
       cancelTextInput();
+      if (rootNode) rootNode.classList.remove('is-annotating');
       if (bar) {
         bar.removeEventListener('click', onBarClick);
         bar.remove();

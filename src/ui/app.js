@@ -299,7 +299,7 @@ async function init() {
           applyTheme(settings.theme);
           updateThemeButton();
         }
-        void syncPinButton();
+        updateSidePanelButton();
         renderAiProfileSelect();
         updateAiStatus();
         refreshTranslateStatus();
@@ -553,27 +553,14 @@ function bindHeader() {
   });
 
   const sideButton = $('#btn-sidepanel');
-  void syncPinButton();
+  updateSidePanelButton();
   // 监听器必须无条件绑定：hidden 只控制可见性。
   // 若把绑定放进 if (!hidden) 里，用户在设置页重新开启“侧边栏”开关后，
   // 按钮虽然重新显示了却点不动（初始化时恰好关闭过就会踩中）
   sideButton.addEventListener('click', async () => {
-    // 已经在侧边栏里：这个按钮变成“取消固定”，侧边栏本身用右上角 × 关闭
-    if (state.contextType === 'SIDE_PANEL') {
-      const ok = await setPinOnAction(false);
-      toast(
-        ok ? '已取消固定：点工具栏图标会恢复面板小窗' : '取消固定失败，请稍后再试',
-        ok ? 'info' : 'warn',
-        2600
-      );
-      void syncPinButton();
-      return;
-    }
     try {
       const win = await chrome.windows.getCurrent();
       await chrome.sidePanel.open({ windowId: win.id });
-      // 固定：以后点工具栏图标直接开侧边栏，不再弹一个点外面就消失的小窗
-      await setPinOnAction(true);
       window.close();
     } catch {
       toast('侧边栏打开失败，请确认 Chrome 版本 ≥ 116', 'warn');
@@ -626,49 +613,14 @@ function updateThemeButton() {
   button.setAttribute('aria-label', button.title);
 }
 
-/** 点工具栏图标是否直接开侧边栏（即“固定住”）；老版本不支持时按未固定处理 */
-async function isPinnedOnAction() {
-  try {
-    const behavior = await chrome.sidePanel?.getPanelBehavior?.();
-    return Boolean(behavior?.openPanelOnActionClick);
-  } catch {
-    return false;
-  }
-}
-
-async function setPinOnAction(value) {
-  try {
-    await chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: Boolean(value) });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/**
- * 同步大头针按钮。弹窗本身没法钉住（点外面 Chrome 一定会关），
- * 所以“固定”落到侧边栏：固定后点工具栏图标直接开侧边栏，不会再被收起。
- */
-async function syncPinButton() {
+/** 设置页切换“侧边栏”开关后同步按钮可见性 */
+function updateSidePanelButton() {
   const button = $('#btn-sidepanel');
   if (!button) return;
-  const available = hasChrome && Boolean(chrome.sidePanel?.open);
-  if (!available) {
-    button.hidden = true;
-    return;
-  }
+  const sidePanelAvailable = hasChrome && Boolean(chrome.sidePanel?.open);
+  // 已经在侧边栏内时不再显示“打开侧边栏”按钮
   const inSidePanel = state.contextType === 'SIDE_PANEL';
-  const enabled = state.settings?.features?.sidePanel !== false;
-  button.hidden = !enabled && !inSidePanel;
-  const pinned = inSidePanel ? true : await isPinnedOnAction();
-  button.classList.toggle('is-active', pinned);
-  button.setAttribute('aria-pressed', String(pinned));
-  button.title = inSidePanel
-    ? '已固定在侧边栏：点这里取消固定（关闭侧边栏用右上角 ×）'
-    : pinned
-      ? '已固定：点工具栏图标会直接打开侧边栏'
-      : '固定到侧边栏：之后点其它地方面板也不会收起';
-  button.setAttribute('aria-label', button.title);
+  button.hidden = !sidePanelAvailable || inSidePanel || state.settings.features.sidePanel === false;
 }
 
 /**
