@@ -528,9 +528,20 @@ html.rb-gip-on .markdown-body img.rb-gip-zoomable {
   background: transparent;
 }
 
+/* 选区高亮由 canvas 统一绘制（圆角、上下收一点），原生高亮只留透明占位，
+   否则行框整块涂色会盖住扫描件上的真实文字，看起来糊成一片 */
 #rb-gip-root .rb-gip-word::selection {
-  background: rgba(88, 166, 255, 0.38);
+  background: transparent;
   color: transparent;
+}
+
+#rb-gip-root .rb-gip-highlight {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 3;
+  pointer-events: none;
 }
 
 /* 词框往外放一点，字缩得很小时也划得中；留白由脚本按当前缩放实时算，

@@ -403,6 +403,29 @@
   }
 
   /**
+   * 把原生选区的矩形整理成高亮块：去掉零面积碎片，上下各收一点。
+   * 原生 ::selection 的高度是整个行框，压在扫描件上会显得又粗又糊；
+   * 收掉 8% 左右、配上圆角，视觉上才像贴着文字，不像一大块色板。
+   */
+  function selectionBoxes(rects, options = {}) {
+    const inset = Math.min(0.3, Math.max(0, Number(options?.insetRatio ?? 0.08) || 0));
+    const list = [];
+    for (const rect of rects || []) {
+      const width = Number(rect?.width) || 0;
+      const height = Number(rect?.height) || 0;
+      if (width < 0.5 || height < 0.5) continue;
+      const pad = height * inset;
+      list.push({
+        left: Number(rect.left) || 0,
+        top: (Number(rect.top) || 0) + pad,
+        width,
+        height: Math.max(1, height - pad * 2)
+      });
+    }
+    return list;
+  }
+
+  /**
    * 选区与某个词框的字符级交集：只取真正划到的那几个字。
    * 之前按「节点是否与选区相交」整词取用，划 "Alice" 会把同一块里的
    * "Alice Wang" 整段复制出去；按字符裁剪后，划一半就只复制一半。
@@ -465,6 +488,7 @@
     shouldJoinWithSpace,
     wordHitPad,
     wordHitPadX,
+    selectionBoxes,
     clipWordText
   };
 

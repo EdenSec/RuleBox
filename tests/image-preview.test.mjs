@@ -257,3 +257,21 @@ test('词框命中留白：屏幕字太小时补足，但不越过行距', () =>
   assert.equal(core.wordHitPadX(0.22), 10);
   assert.equal(core.wordHitPadX(2), 2);
 });
+
+test('选区高亮块去掉零面积碎片，并上下各收一点', () => {
+  const boxes = core.selectionBoxes([
+    { left: 10, top: 100, width: 80, height: 20 },
+    { left: 10, top: 130, width: 0, height: 20 },
+    { left: 10, top: 160, width: 80, height: 0.2 }
+  ]);
+  assert.equal(boxes.length, 1);
+  assert.equal(boxes[0].left, 10);
+  assert.equal(boxes[0].top, 101.6);
+  assert.equal(boxes[0].height, 16.8);
+  // 收得再狠也留一条可见的带，不会缩没
+  const tight = core.selectionBoxes([{ left: 0, top: 0, width: 4, height: 1 }], { insetRatio: 0.9 });
+  assert.equal(tight[0].height, 1);
+  assert.equal(tight[0].top, 0.3);
+  // 默认不收横向，文字宽度保持选区原样
+  assert.equal(boxes[0].width, 80);
+});

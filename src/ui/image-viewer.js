@@ -50,6 +50,10 @@ const textCache = new Map();
 let text = { enabled: false, loading: false, lines: [] };
 /** 当前原生选区里的文字，供复制 / 翻译 / 插入使用 */
 let selectionText = '';
+/** 正在按下拖选：这期间只画高亮，不弹浮条，避免浮条跟着鼠标乱跳 */
+let selectingDrag = false;
+/** selectionchange 合并到每帧一次：拖动时浏览器会连续触发，逐次扫全部词会卡 */
+let selectionFrame = 0;
 /** 最近一次出现划选的时间：松手时浏览器会补一个 click，别把它当成“点空白” */
 let lastSelectAt = 0;
 /** 一次查看里只在第一次识别出文字时提示，翻图不反复弹 */
@@ -236,6 +240,8 @@ function buildUi() {
   ]);
 
   const backdrop = el('div', { className: 'rb-gip-backdrop', attrs: { 'aria-hidden': 'true' } });
+  // 选区高亮自己画：原生 ::selection 按整个行框涂色，压在扫描件上又粗又糊
+  const highlight = el('canvas', { className: 'rb-gip-highlight', attrs: { 'data-role': 'highlight', 'aria-hidden': 'true' } });
   const toastNode = el('div', { className: 'rb-gip-toast', attrs: { role: 'status', 'aria-live': 'polite', hidden: 'true' } });
 
   const root = el('div', {
@@ -247,12 +253,13 @@ function buildUi() {
       'aria-label': '图片查看器',
       tabindex: '-1'
     }
-  }, [backdrop, stage, topbar, prev, next, footer, selbar, trans, toastNode]);
+  }, [backdrop, stage, highlight, topbar, prev, next, footer, selbar, trans, toastNode]);
 
   refs = {
     root,
     backdrop,
     stage,
+    highlight,
     img,
     textlayer,
     spinner,
@@ -358,8 +365,8 @@ function applyTransform(animate) {
   updateZoomState();
   // 缩放后词在屏幕上大小变了，命中留白跟着重算，小字也点得中
   refreshWordHitAreas();
-  // 缩放 / 平移 / 旋转后选区跟着动，操作条要重新贴回选区旁边
-  if (selectionText) onSelectionChange();
+  // 缩放 / 平移 / 旋转后选区跟着动，操作条与高亮要重新贴回选区旁边
+  if (selectionText) scheduleSelection();
 }
 
 function updateZoomState() {
@@ -536,6 +543,7 @@ function onPointerDown(event) {
     if (refs.selbar && !refs.selbar.hidden) hideSelbar();
     // 点在识别出来的词上就交给浏览器原生选区，既不拦事件也不拖图
     if (target.closest('.rb-gip-word')) {
+      selectingDrag = true;
       lastSelectAt = Date.now();
       return;
     }
@@ -753,6 +761,7 @@ function clearTextLayer() {
   text.lines = [];
   wordNodes = [];
   clearSelection();
+  clearHighlight();
   if (!refs) return;
   refs.textlayer.replaceChildren();
   refs.textlayer.hidden = true;
@@ -818,6 +827,60 @@ function hideSelbar() {
   selectionText = '';
 }
 
+/** 高亮画在 canvas 上：圆角、上下收一点，比原生选区贴字 */
+function paintHighlight(range) {
+  const canvas = refs?.highlight;
+  if (!canvas) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const width = Math.max(1, window.innerWidth);
+  const height = Math.max(1, window.innerHeight);
+  if (canvas.width !== Math.round(width * dpr) || canvas.height !== Math.round(height * dpr)) {
+    canvas.width = Math.round(width * dpr);
+    canvas.height = Math.round(height * dpr);
+  }
+  const context = canvas.getContext('2d');
+  if (!context) return;
+  context.setTransform(dpr, 0, 0, dpr, 0, 0);
+  context.clearRect(0, 0, width, height);
+  if (!range) return;
+  const boxes = core.selectionBoxes(range.getClientRects());
+  if (!boxes.length) return;
+  context.fillStyle = 'rgba(88, 166, 255, 0.32)';
+  for (const box of boxes) {
+    const radius = Math.min(3, box.height / 2);
+    context.beginPath();
+    if (typeof context.roundRect === 'function') {
+      context.roundRect(box.left, box.top, box.width, box.height, radius);
+    } else {
+      context.rect(box.left, box.top, box.width, box.height);
+    }
+    context.fill();
+  }
+}
+
+function clearHighlight() {
+  const canvas = refs?.highlight;
+  if (!canvas) return;
+  const context = canvas.getContext('2d');
+  if (context) context.clearRect(0, 0, canvas.width, canvas.height);
+}
+
+/** 选区变化合并到下一帧处理 */
+function scheduleSelection() {
+  if (selectionFrame) return;
+  selectionFrame = requestAnimationFrame(() => {
+    selectionFrame = 0;
+    onSelectionChange();
+  });
+}
+
+/** 松开鼠标 / 手指后浮条才出现，拖选过程中只跟手画高亮 */
+function onSelectEnd() {
+  if (!selectingDrag) return;
+  selectingDrag = false;
+  scheduleSelection();
+}
+
 /** 取当前原生选区：必须是从文字层里划出来的，才认 */
 function readSelection() {
   if (!refs?.textlayer || refs.textlayer.hidden) return null;
@@ -830,19 +893,25 @@ function readSelection() {
   // 用最后一行的高亮框定位，操作条跟着鼠标松手的位置走
   const rects = range.getClientRects();
   const rect = rects.length ? rects[rects.length - 1] : range.getBoundingClientRect();
-  return { value, rect };
+  return { value, rect, range };
 }
 
 /** 选区一变就跟着摆位置；靠近视口边缘时夹回来，避免浮条跑出屏幕 */
 function onSelectionChange() {
   if (!refs?.selbar || !refs.selStatus) return;
   const picked = readSelection();
+  paintHighlight(picked?.range || null);
   if (!picked) {
     hideSelbar();
     return;
   }
   selectionText = picked.value;
   lastSelectAt = Date.now();
+  // 还在拖选：只画高亮，浮条等松手再出现
+  if (selectingDrag) {
+    refs.selbar.hidden = true;
+    return;
+  }
   refs.selStatus.textContent = `已选 ${picked.value.length} 字`;
   refs.selbar.hidden = false;
 
@@ -1241,8 +1310,10 @@ function bind() {
   refs.selbar.addEventListener('pointerdown', (event) => {
     if (event.target instanceof Element && event.target.closest('button')) event.preventDefault();
   });
-  document.addEventListener('selectionchange', onSelectionChange);
+  document.addEventListener('selectionchange', scheduleSelection);
   document.addEventListener('copy', onCopy);
+  window.addEventListener('pointerup', onSelectEnd);
+  window.addEventListener('pointercancel', onSelectEnd);
   refs.textlayer.addEventListener('click', onWordClick);
   refs.transClose.addEventListener('click', hideTranslate);
   refs.transCopy.addEventListener('click', () => void copyTranslation());
@@ -1294,8 +1365,15 @@ export function closeViewer() {
 
   window.removeEventListener('keydown', onKeyDown, true);
   window.removeEventListener('resize', onResize);
-  document.removeEventListener('selectionchange', onSelectionChange);
+  document.removeEventListener('selectionchange', scheduleSelection);
   document.removeEventListener('copy', onCopy);
+  window.removeEventListener('pointerup', onSelectEnd);
+  window.removeEventListener('pointercancel', onSelectEnd);
+  if (selectionFrame) {
+    cancelAnimationFrame(selectionFrame);
+    selectionFrame = 0;
+  }
+  selectingDrag = false;
   window.clearTimeout(animationTimer);
   window.clearTimeout(toastTimer);
 
