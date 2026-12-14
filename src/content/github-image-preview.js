@@ -36,7 +36,7 @@
   const ANIMATION_MS = 220;
   const DEFAULT_HINT = '滚轮缩放 · 双击切换 · ← → 换图 · Esc 关闭 · T 识别文字 · E 标注';
   const TEXT_HINT = '划选文字即可复制 · 点词选中，可「选整行」· Ctrl+A 全选';
-  const ANNO_HINT = '选工具后在图上拖动 · 文字可拖动、拖边角拉伸 · 底部可复制或保存';
+  const ANNO_HINT = '选工具后在图上拖动 · 抠图可拖走、复制 · 吸管取色 · 底部可复制或保存';
   /** 文字层缓存上限：翻很多图时不至于一直占内存 */
   const TEXT_CACHE_MAX = 12;
 

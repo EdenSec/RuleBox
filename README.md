@@ -2,7 +2,7 @@
 
 <div align="center">
 
-![Version](https://img.shields.io/badge/version-2.9.10-blue) ![Chrome](https://img.shields.io/badge/Chrome-116%2B-green) ![Edge](https://img.shields.io/badge/Edge-116%2B-green) ![Manifest](https://img.shields.io/badge/Manifest-V3-3fb950) ![License](https://img.shields.io/badge/license-MIT-3fb950) ![Build](https://img.shields.io/badge/build-none-3fb950) ![Backend](https://img.shields.io/badge/backend-none-3fb950) ![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)
+![Version](https://img.shields.io/badge/version-2.10.0-blue) ![Chrome](https://img.shields.io/badge/Chrome-116%2B-green) ![Edge](https://img.shields.io/badge/Edge-116%2B-green) ![Manifest](https://img.shields.io/badge/Manifest-V3-3fb950) ![License](https://img.shields.io/badge/license-MIT-3fb950) ![Build](https://img.shields.io/badge/build-none-3fb950) ![Backend](https://img.shields.io/badge/backend-none-3fb950) ![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)
 
 **面向网络安全工程师的浏览器速取面板** — 测绘语法、安全测试 Payload、聚合查询、AI 助手、中英翻译、加解密工具箱、笔记本与 GitHub 图片预览，收进一个面板，一键复制。
 
@@ -28,10 +28,19 @@
 - 🤖 **AI 助手**（可选）：6 家预设 + 任意 OpenAI 兼容端点，自然语言生成定制语法与 Payload
 - 🌐 **翻译**：粘贴请求包 / 响应包 / 代码 / 文档里的英文，即时给出中文；Chrome 138+ 使用内置本地模型，离线、不上传原文，也可切换 AI 精翻；打开的是 PDF 时进入对照阅读页，左原页右译文逐页读完整篇论文；普通网页可以一键整页翻译，原文与译文逐段对照
 - 🧰 **加解密工具箱**：Base64 / URL / Hex / Base32 / Base58 / JWT / ROT13 等编码解码，MD5 / SHA / HMAC 哈希，AES / RC4 / XOR 加解密，支持哈希格式识别与可选的反查平台对接；另有公网 IP 查询（附内网 IP 查看指引）与当前站点 Cookie / Authorization 请求头提取
-- 📝 **笔记本**：面板顶部一键打开，随手记录知识点与研究笔记；默认阅读模式防误删，可切换编辑并撤销 / 重做，编辑内容自动草稿、弹窗关闭后也不丢；支持富文本、图片粘贴/上传/拖拽，点笔记里的图片直接打开查看器，缩放、旋转、同篇翻图，点文字按钮识别后可划选复制、插入正文，或在右侧面板里改完整理后一起拿走；图上还能直接涂鸦、写字、打马赛克、画箭头与框选，导出的带标注图片可复制或另存；内容存本机 IndexedDB，可搜索、阅读、删除，支持一键备份与恢复，并导出为 TXT / DOCX / PDF
-- 🖼️ **GitHub 图片预览**：在 GitHub 的 README、Issue、PR、Wiki 与 Gist 里点图片就地放大，不再跳到图片地址或 blob 页；支持滚轮 / 双指缩放、拖拽、旋转、同页多图切换与缩略图条、下载、复制地址和键盘快捷键，界面跟 GitHub 暗色阅读节奏一致；点文字按钮识别图中文字后可划选复制或翻译，右侧面板还能直接改、全选、复制识别出的全文；同样可以在图上标注与打码后导出
+- 📝 **笔记本**：面板顶部一键打开，随手记录知识点与研究笔记；默认阅读模式防误删，可切换编辑并撤销 / 重做，编辑内容自动草稿、弹窗关闭后也不丢；支持富文本、图片粘贴/上传/拖拽，点笔记里的图片直接打开查看器，缩放、旋转、同篇翻图，点文字按钮识别后可划选复制、插入正文，或在右侧面板里改完整理后一起拿走；图上还能直接涂鸦、写字、打马赛克、画箭头与框选，也能把画面里的一块抠下来、用吸管取色补底再写上新的数字（改金额这类活不用再借别的修图软件），导出的带标注图片可复制或另存；内容存本机 IndexedDB，可搜索、阅读、删除，支持一键备份与恢复，并导出为 TXT / DOCX / PDF
+- 🖼️ **GitHub 图片预览**：在 GitHub 的 README、Issue、PR、Wiki 与 Gist 里点图片就地放大，不再跳到图片地址或 blob 页；支持滚轮 / 双指缩放、拖拽、旋转、同页多图切换与缩略图条、下载、复制地址和键盘快捷键，界面跟 GitHub 暗色阅读节奏一致；点文字按钮识别图中文字后可划选复制或翻译，右侧面板还能直接改、全选、复制识别出的全文；同样可以在图上标注、抠图改字与打码后导出
 
 目前内置 **963 条语法、540 条 Payload、20 条 AI 提示词**，全部可搜索、可筛选、可收藏。
+
+### v2.10.0 新增：图上抠图改数字，100 改成 1 万
+
+- **抠图**：框住一块就抠下来，原位留白；按住抠下来的那块能拖到任意位置，浮条里可「复制」一份（Ctrl+D 同效），把「00」往后多拼几位就能把 100 拼成 1000、1 万
+- **填充**：框住一块填上当前颜色；点一下已有的底色，直接换成当前颜色，不用再对着边重新拖一次
+- **吸管**：点图上任意位置取色，文字和填充都用这个颜色，工具条末尾的小圆点显示当前色
+- **典型用法**：把金额那行抠走 → 吸管取旁边的背景色 → 点一下把白色空位补成背景色 → 把抠下来的数字拖回原位 → 需要更多位数就复制片段往后接 → 复制图片或保存 PNG
+- **导出照旧**：抠图、填充、复制的结果都会按顺序合成进复制 / 保存的 PNG；撤销、重做、清除对它们同样有效
+- **工具条分组**：抠图、填充、吸管单独一组排在最左，和原本的画笔、文字、马赛克之间有一条分隔线，窄屏折行时不会互相挤压
 
 ### v2.9.10 修复：改字不再叠一层，打字半途点别处不再丢字
 

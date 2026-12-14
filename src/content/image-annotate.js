@@ -34,7 +34,16 @@
     { value: '#ffffff', label: '白色' }
   ];
 
+  /** 抠下来的块留下的空位用什么颜色垫：白色最接近「拿走一块」的直觉 */
+  const HOLE_COLOR = '#ffffff';
+
+  /** P 图类工具单独排一组：先抠、再填、随时取色 */
+  const PAINT_TOOLS = ['cut', 'fill', 'pick'];
+
   const TOOLS = [
+    { id: 'cut', label: '抠图：框住一块就抠下来，原位留白；按住抠下来的块可以拖到别处，可复制多份' },
+    { id: 'fill', label: '填充：框住一块填上当前颜色；点一下已有的底色可以换成当前颜色' },
+    { id: 'pick', label: '吸管：点图上任意位置取色，之后文字和填充都用这个颜色' },
     { id: 'pen', label: '画笔：按住拖动即可涂鸦' },
     { id: 'text', label: '文字：点一下输入；拖动可移位，拖右下角小方块可放大缩小' },
     { id: 'mosaic', label: '马赛克：拖一个矩形盖住敏感内容' },
@@ -44,6 +53,15 @@
   ];
 
   const ICONS = {
+    cut: ['M5 10.2h4.2v4.4H5z', 'M11.4 8.4l3.2-3.2', 'M12.2 4.6h2.6v2.6'],
+    fill: [
+      'M8.4 4.6l6.2 6.2-4.2 4.2a1.5 1.5 0 0 1-2.1 0L3.9 11.6a1.5 1.5 0 0 1 0-2.1z',
+      'M15.4 12.4c.9 1.2 1.4 2 1.4 2.6a1.4 1.4 0 0 1-2.8 0c0-.6.5-1.4 1.4-2.6z'
+    ],
+    pick: [
+      'M14.4 5a1.9 1.9 0 0 1 0 2.7l-1 1-2.7-2.7 1-1a1.9 1.9 0 0 1 2.7 0z',
+      'M10.7 6l2.7 2.7-6 6H4.6v-2.8z'
+    ],
     pen: ['M4.5 15.5l.9-3.3 7.4-7.4a1.6 1.6 0 0 1 2.3 0l.1.1a1.6 1.6 0 0 1 0 2.3l-7.4 7.4-3.3.9z', 'M11.8 5.8l2.4 2.4'],
     text: ['M5 5.5h10', 'M10 5.5v9', 'M7.6 14.5h4.8'],
     mosaic: ['M4 4h4v4H4z', 'M11.5 4H16v4h-4.5z', 'M7.8 9.5h4.4v4H7.8z', 'M4 14.5h3.2v3.2H4z', 'M12 14.5h4v3.2h-4z'],
@@ -132,6 +150,12 @@
     let drawing = null;
     /** 当前选中的文字操作下标，null 表示没选 */
     let selectedText = null;
+    /** 当前选中的抠图片段下标，null 表示没选 */
+    let selectedPatch = null;
+    /** 正在拖动片段 */
+    let patchDrag = null;
+    /** 选中片段时浮在它上方的小工具条：复制、删除 */
+    let clipBar = null;
     /** 正在拖动或缩放文字 */
     let textDrag = null;
     /** 正在改写第几条文字，-1 表示新增 */
@@ -151,21 +175,25 @@
     /** 最近一次设置过的跟随变换，层晚于变换创建时补上 */
     let lastTransform = '';
     const mosaicTiles = document.createElement('canvas');
+    /** 吸管取色时用的合成画布，反复取色就反复用这一块 */
+    let pickBoard = null;
 
     /* ------------------------------ 界面 ------------------------------ */
 
     function buildBar() {
       if (bar || !rootNode) return;
 
-      const toolButtons = TOOLS.map((item) =>
+      const makeTool = (item) =>
         h('button', {
           type: 'button',
           class: 'rb-gip-anno-btn',
           'data-tool': item.id,
           title: item.label,
           'aria-label': item.label
-        }, icon(ICONS[item.id]))
-      );
+        }, icon(ICONS[item.id]));
+      // P 图工具（抠、填、吸管）和标注工具分开排，中间自然有一条分隔线
+      const paintButtons = TOOLS.filter((item) => PAINT_TOOLS.includes(item.id)).map(makeTool);
+      const toolButtons = TOOLS.filter((item) => !PAINT_TOOLS.includes(item.id)).map(makeTool);
 
       const colorButtons = COLORS.map((item) =>
         h('button', {
@@ -177,6 +205,12 @@
           style: `--rb-anno-color:${item.value}`
         })
       );
+      // 吸管取到的颜色不在预设里，单独留一个位置显示，不然会像“没选颜色”
+      const currentColor = h('span', {
+        class: 'rb-gip-anno-color rb-gip-anno-current',
+        'data-role': 'anno-color-current',
+        title: '当前颜色：吸管取到的颜色会显示在这里'
+      });
 
       const undo = h('button', {
         type: 'button',
@@ -230,8 +264,9 @@
         'aria-label': '图片标注工具',
         hidden: 'true'
       }, [
+        h('div', { class: 'rb-gip-anno-group' }, paintButtons),
         h('div', { class: 'rb-gip-anno-group' }, toolButtons),
-        h('div', { class: 'rb-gip-anno-group rb-gip-anno-colors' }, colorButtons),
+        h('div', { class: 'rb-gip-anno-group rb-gip-anno-colors' }, [...colorButtons, currentColor]),
         h('div', { class: 'rb-gip-anno-group' }, [undo, redo, clear]),
         h('div', { class: 'rb-gip-anno-group rb-gip-anno-actions' }, insert ? [copy, save, insert, done] : [copy, save, done])
       ]);
@@ -243,6 +278,7 @@
       bar.addEventListener('click', onBarClick);
       rootNode.append(bar);
       buildTextBar();
+      buildClipBar();
       syncBar();
     }
 
@@ -289,6 +325,8 @@
       bar.querySelectorAll('[data-color]').forEach((node) => {
         node.classList.toggle('is-active', node.getAttribute('data-color') === color);
       });
+      const current = bar.querySelector('[data-role="anno-color-current"]');
+      if (current) current.style.setProperty('--rb-anno-color', color);
       const disable = (action, disabled) => {
         const node = bar.querySelector(`[data-action="${action}"]`);
         if (node) node.disabled = Boolean(disabled);
@@ -412,6 +450,27 @@
       g.restore();
     }
 
+    /** 纯色填充：抠图留下的空位也用它垫底，改颜色就等于换底色 */
+    function paintFill(g, op) {
+      const rect = rectOf(op);
+      if (rect.w < 1 || rect.h < 1) return;
+      g.save();
+      g.fillStyle = op.color;
+      g.fillRect(rect.x, rect.y, rect.w, rect.h);
+      g.restore();
+    }
+
+    /** 抠下来的片段：从原图同一块取像素，画到当前落点，可以横向纵向拉伸 */
+    function paintPatch(g, op, source) {
+      if (!source) return;
+      const w = Number(op.w);
+      const h = Number(op.h);
+      if (!(w > 0) || !(h > 0)) return;
+      g.save();
+      g.drawImage(source, op.sx, op.sy, op.sw, op.sh, op.x, op.y, w, h);
+      g.restore();
+    }
+
     function paintPen(g, op) {
       const points = op.points || [];
       if (!points.length) return;
@@ -518,6 +577,13 @@
       else if (op.tool === 'rect' || op.tool === 'ellipse') paintShape(g, op);
       else if (op.tool === 'text') paintText(g, op);
       else if (op.tool === 'mosaic') paintMosaic(g, op, source);
+      else if (op.tool === 'fill') paintFill(g, op);
+      else if (op.tool === 'patch') paintPatch(g, op, source);
+    }
+
+    /** 有操作要读原图像素时才去合成底图：马赛克与抠图都需要 */
+    function needsSource() {
+      return ops.some((op) => op.tool === 'mosaic' || op.tool === 'patch') || draft?.tool === 'mosaic';
     }
 
     /* ------------------------------ 文字的选择与调整 ------------------------------ */
@@ -657,19 +723,176 @@
       return -1;
     }
 
+    /* ------------------------------ 抠图与填色 ------------------------------ */
+
+    function activePatch() {
+      const op = selectedPatch == null ? null : ops[selectedPatch];
+      return op && op.tool === 'patch' ? op : null;
+    }
+
+    /** 从后往前找按到的片段：后放的压在上面 */
+    function pickPatchAt(point) {
+      for (let at = ops.length - 1; at >= 0; at -= 1) {
+        const op = ops[at];
+        if (op.tool !== 'patch') continue;
+        if (
+          point.x >= op.x && point.x <= op.x + op.w &&
+          point.y >= op.y && point.y <= op.y + op.h
+        ) {
+          return at;
+        }
+      }
+      return -1;
+    }
+
+    /** 拖动的片段拿到最上面：之后填的底色不能把它压住 */
+    function bringToFront(index) {
+      if (index < 0 || index >= ops.length - 1) return index;
+      const [op] = ops.splice(index, 1);
+      ops.push(op);
+      return ops.length - 1;
+    }
+
+    /** 选中片段时画一圈虚线；片段本身就是画面，不画手柄免得挡住内容 */
+    function drawPatchSelection(g) {
+      const op = activePatch();
+      if (!op) return;
+      const size = handleSize();
+      g.save();
+      g.strokeStyle = 'rgba(88, 166, 255, 0.95)';
+      g.lineWidth = Math.max(1, 1.2 / viewScale());
+      g.setLineDash([size * 0.6, size * 0.5]);
+      g.strokeRect(op.x, op.y, op.w, op.h);
+      g.restore();
+    }
+
+    /** 抠图：原位垫一块白底，再盖一块从原图取来的画面，松手就能拖走 */
+    function commitCut(rect) {
+      if (!displaySource()) {
+        onToast('图片还没加载好，稍等一下再抠');
+        return;
+      }
+      ops.push({ tool: 'fill', color: HOLE_COLOR, x: rect.x, y: rect.y, w: rect.w, h: rect.h });
+      ops.push({
+        tool: 'patch',
+        x: rect.x,
+        y: rect.y,
+        w: rect.w,
+        h: rect.h,
+        sx: rect.x,
+        sy: rect.y,
+        sw: rect.w,
+        sh: rect.h
+      });
+      redoOps = [];
+      selectedText = null;
+      selectedPatch = ops.length - 1;
+      render();
+      changed();
+      onToast('抠下来了：按住这块可以拖走，工具条里能复制一份');
+    }
+
+    /** 复制一块同样的画面，默认往右挨着放，拼数字时不用再对半天 */
+    function duplicatePatch() {
+      const op = activePatch();
+      if (!op) return;
+      const maxX = Math.max(0, width - op.w);
+      let nextX = Math.min(maxX, op.x + op.w);
+      let nextY = op.y;
+      if (Math.abs(nextX - op.x) < 0.5) {
+        // 已经贴到右边：往左下一个身位，别和原来完全重叠
+        nextX = Math.max(0, op.x - op.w);
+        nextY = Math.min(Math.max(0, height - op.h), op.y + Math.max(2, op.h * 0.12));
+      }
+      ops.push({ ...op, x: nextX, y: nextY });
+      redoOps = [];
+      selectedPatch = ops.length - 1;
+      render();
+      changed();
+      onToast('已复制一块，拖到需要的位置');
+    }
+
+    function removeSelectedPatch() {
+      if (selectedPatch == null) return;
+      ops.splice(selectedPatch, 1);
+      redoOps = [];
+      selectedPatch = null;
+      render();
+      changed();
+    }
+
+    /** 点一下已有的底色：直接换成当前颜色，不用再对着边拖一次 */
+    function recolorFillAt(point) {
+      for (let at = ops.length - 1; at >= 0; at -= 1) {
+        const op = ops[at];
+        if (op.tool !== 'fill') continue;
+        if (point.x >= op.x && point.x <= op.x + op.w && point.y >= op.y && point.y <= op.y + op.h) {
+          op.color = color;
+          redoOps = [];
+          render();
+          changed();
+          onToast('这块底色已换成当前颜色');
+          return;
+        }
+      }
+      onToast('拖一个框圈住要填色的地方');
+    }
+
+    function rgbToHex(r, g, b) {
+      const hex = (value) => Math.max(0, Math.min(255, Math.round(Number(value) || 0))).toString(16).padStart(2, '0');
+      return `#${hex(r)}${hex(g)}${hex(b)}`;
+    }
+
+    /** 吸管：把看到的画面（原图 + 已有操作）合成一份，读那一点的像素 */
+    function pickColorAt(point) {
+      const source = displaySource();
+      if (!source) {
+        onToast('图片还没加载好，稍等一下再取色');
+        return;
+      }
+      // 取色是连着点的操作，画布留一份反复用，不每次都新申请一大块内存
+      if (!pickBoard) pickBoard = document.createElement('canvas');
+      if (pickBoard.width !== Math.max(1, width) || pickBoard.height !== Math.max(1, height)) {
+        pickBoard.width = Math.max(1, width);
+        pickBoard.height = Math.max(1, height);
+      }
+      const g = pickBoard.getContext('2d');
+      if (!g) return;
+      g.setTransform(1, 0, 0, 1, 0, 0);
+      g.clearRect(0, 0, pickBoard.width, pickBoard.height);
+      g.drawImage(source, 0, 0, width, height);
+      for (const op of ops) paintOp(g, op, source);
+      let data;
+      try {
+        data = g.getImageData(
+          Math.min(width - 1, Math.max(0, Math.floor(point.x))),
+          Math.min(height - 1, Math.max(0, Math.floor(point.y))),
+          1,
+          1
+        ).data;
+      } catch {
+        onToast('这张图来自外部站点，浏览器不允许读取像素颜色');
+        return;
+      }
+      color = rgbToHex(data[0], data[1], data[2]);
+      if (input) input.style.color = color;
+      syncBar();
+      onToast(`已取到颜色 ${color.toUpperCase()}`);
+    }
+
     function render() {
       if (!ctx || !width || !height) return;
       ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
       ctx.clearRect(0, 0, width, height);
-      const source = ops.some((op) => op.tool === 'mosaic') || draft?.tool === 'mosaic' ? displaySource() : null;
+      const source = needsSource() ? displaySource() : null;
       // 正在改的那条文字画布上先不画：输入框里就是它本身，否则看着像多叠了一层
       for (let at = 0; at < ops.length; at += 1) {
         if (input && at === editingIndex) continue;
         paintOp(ctx, ops[at], source);
       }
       if (draft) paintOp(ctx, draft, source);
-      // 拖马赛克时给一圈虚线，边界看得准一点
-      if (draft?.tool === 'mosaic') {
+      // 拖马赛克、填充、抠图时给一圈虚线，边界看得准一点
+      if (draft && ['mosaic', 'fill', 'cut'].includes(draft.tool)) {
         const rect = rectOf(draft);
         const size = handleSize();
         ctx.save();
@@ -680,7 +903,9 @@
         ctx.restore();
       }
       drawSelection(ctx);
+      drawPatchSelection(ctx);
       syncTextBar();
+      syncClipBar();
     }
 
     function changed() {
@@ -767,7 +992,39 @@
         openTextInput(point);
         return;
       }
+      if (tool === 'pick') {
+        selectedText = null;
+        selectedPatch = null;
+        pickColorAt(point);
+        render();
+        return;
+      }
+      if (tool === 'cut') {
+        // 已经抠下来的块：按住就拖走，不用再换工具
+        const hit = pickPatchAt(point);
+        if (hit >= 0) {
+          selectedText = null;
+          selectedPatch = bringToFront(hit);
+          const op = ops[selectedPatch];
+          patchDrag = {
+            index: selectedPatch,
+            startX: op.x,
+            startY: op.y,
+            originX: point.x,
+            originY: point.y
+          };
+          drawing = { pointerId: event.pointerId };
+          try {
+            canvas.setPointerCapture(event.pointerId);
+          } catch {
+            /* 不支持指针捕获时按普通拖动处理 */
+          }
+          render();
+          return;
+        }
+      }
       selectedText = null;
+      selectedPatch = null;
       draft = beginDraft(point);
       drawing = { pointerId: event.pointerId };
       try {
@@ -785,6 +1042,8 @@
         if (active && tool === 'text' && selectedText != null) {
           const handle = pickHandle(point);
           canvas.style.cursor = handle ? cursorForHandle(handle) : '';
+        } else if (active && tool === 'cut' && pickPatchAt(point) >= 0) {
+          canvas.style.cursor = 'move';
         } else if (canvas) {
           canvas.style.cursor = '';
         }
@@ -792,6 +1051,17 @@
       }
       event.preventDefault();
       event.stopPropagation();
+      if (patchDrag) {
+        const op = ops[patchDrag.index];
+        if (op) {
+          const maxX = Math.max(0, width - op.w);
+          const maxY = Math.max(0, height - op.h);
+          op.x = Math.min(maxX, Math.max(0, patchDrag.startX + (point.x - patchDrag.originX)));
+          op.y = Math.min(maxY, Math.max(0, patchDrag.startY + (point.y - patchDrag.originY)));
+          render();
+        }
+        return;
+      }
       if (textDrag) {
         const op = ops[textDrag.index];
         if (op) {
@@ -845,6 +1115,12 @@
         /* 指针已释放 */
       }
       drawing = null;
+      if (patchDrag) {
+        patchDrag = null;
+        render();
+        changed();
+        return;
+      }
       if (textDrag) {
         textDrag = null;
         render();
@@ -866,7 +1142,13 @@
           // 手滑点了一下没拖动，别留下一个看不见的标注
           if (rect.w >= 3 || rect.h >= 3) {
             if (op.tool === 'arrow') pushOp(op);
+            else if (op.tool === 'cut') commitCut(rect);
             else pushOp({ tool: op.tool, color: op.color, size: op.size, ...rect });
+          } else if (op.tool === 'fill') {
+            // 填充工具点一下就松手：把点到的底色换成当前颜色
+            recolorFillAt({ x: op.x1, y: op.y1 });
+          } else if (op.tool === 'cut') {
+            onToast('按住拖出一个框，框里的画面就能抠下来');
           }
         }
       }
@@ -1225,7 +1507,8 @@
       }
       if (!source) throw new Error('取不到原图');
       g.drawImage(source, 0, 0, width, height);
-      const sourceBoard = ops.some((op) => op.tool === 'mosaic') ? makeCanvas(source) : null;
+      const needsPixels = ops.some((op) => op.tool === 'mosaic' || op.tool === 'patch');
+      const sourceBoard = needsPixels ? makeCanvas(source) : null;
       drawAll(g, sourceBoard);
       return new Promise((resolve, reject) => {
         try {
@@ -1401,10 +1684,66 @@
       } else if (action === 'textRemove') removeActiveText();
     }
 
+    /* ------------------------------ 片段浮动工具条 ------------------------------ */
+
+    /** 选中抠下来的块时，在它上方浮一条小工具条：复制一份、删掉 */
+    function buildClipBar() {
+      if (clipBar || !rootNode) return;
+      clipBar = h('div', {
+        class: 'rb-gip-anno-textbar',
+        'data-role': 'anno-clipbar',
+        role: 'toolbar',
+        'aria-label': '抠图片段',
+        hidden: 'true'
+      }, [
+        h('button', { type: 'button', class: 'rb-gip-anno-tbtn', 'data-clip': 'copy', title: '照着这块再复制一份（Ctrl+D）' }, '复制'),
+        h('button', { type: 'button', class: 'rb-gip-anno-tbtn', 'data-clip': 'remove', title: '删掉这块（Delete）' }, '删除')
+      ]);
+      // 按住这条工具条不能把选中状态顶掉
+      clipBar.addEventListener('pointerdown', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+      });
+      clipBar.addEventListener('click', onClipBarClick);
+      rootNode.append(clipBar);
+    }
+
+    function onClipBarClick(event) {
+      const target = event.target instanceof Element ? event.target.closest('[data-clip]') : null;
+      if (!target) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const action = target.getAttribute('data-clip');
+      if (action === 'copy') duplicatePatch();
+      else if (action === 'remove') removeSelectedPatch();
+    }
+
+    function syncClipBar() {
+      if (!clipBar) return;
+      const op = activePatch();
+      if (!active || !op) {
+        if (!clipBar.hidden) clipBar.hidden = true;
+        return;
+      }
+      clipBar.hidden = false;
+      const anchor = imageToScreenPoint(op.x + op.w / 2, op.y);
+      if (!anchor) return;
+      const barRect = clipBar.getBoundingClientRect();
+      const left = Math.min(
+        window.innerWidth - barRect.width - 8,
+        Math.max(8, anchor.x - barRect.width / 2)
+      );
+      const top = Math.max(8, anchor.y - barRect.height - 16);
+      clipBar.style.left = `${left}px`;
+      clipBar.style.top = `${top}px`;
+    }
+
     /* ------------------------------ 对外接口 ------------------------------ */
 
     function setTool(next) {
       tool = TOOLS.some((item) => item.id === next) ? next : null;
+      // 片段的选中只在抠图工具里维持，换工具就收掉，免得框留在图上碍眼
+      if (tool !== 'cut') selectedPatch = null;
       if (tool !== 'text') {
         cancelTextInput();
         selectedText = null;
@@ -1425,6 +1764,8 @@
       if (!active) {
         tool = null;
         selectedText = null;
+        selectedPatch = null;
+        patchDrag = null;
         if (canvas) canvas.style.cursor = '';
         cancelTextInput();
         render();
@@ -1442,6 +1783,8 @@
       draft = null;
       drawing = null;
       selectedText = null;
+      selectedPatch = null;
+      patchDrag = null;
       textDrag = null;
       cancelTextInput();
       if (layer) {
@@ -1477,6 +1820,7 @@
       if (!ops.length) return;
       redoOps.push(ops.pop());
       selectedText = null;
+      selectedPatch = null;
       render();
       changed();
     }
@@ -1485,6 +1829,7 @@
       if (!redoOps.length) return;
       ops.push(redoOps.pop());
       selectedText = null;
+      selectedPatch = null;
       render();
       changed();
     }
@@ -1495,6 +1840,7 @@
       ops = [];
       redoOps = [];
       selectedText = null;
+      selectedPatch = null;
       render();
       changed();
     }
@@ -1513,6 +1859,12 @@
       }
       const mod = event.ctrlKey || event.metaKey;
       const key = String(event.key || '').toLowerCase();
+      // Ctrl+D 复制选中的片段，和画图软件里「再拉一份」一个意思
+      if (mod && key === 'd' && selectedPatch != null) {
+        event.preventDefault();
+        duplicatePatch();
+        return true;
+      }
       if (mod && key === 'z') {
         event.preventDefault();
         if (event.shiftKey) redo();
@@ -1541,6 +1893,11 @@
           render();
           return true;
         }
+        if (selectedPatch != null) {
+          selectedPatch = null;
+          render();
+          return true;
+        }
         return false;
       }
       if ((event.key === '[' || event.key === ']') && !input && selectedText != null) {
@@ -1553,6 +1910,11 @@
       if (event.key === 'Enter' && !input && selectedText != null) {
         event.preventDefault();
         openTextInput(null, selectedText);
+        return true;
+      }
+      if ((event.key === 'Delete' || event.key === 'Backspace') && selectedPatch != null) {
+        event.preventDefault();
+        removeSelectedPatch();
         return true;
       }
       if ((event.key === 'Delete' || event.key === 'Backspace') && selectedText != null) {
@@ -1579,6 +1941,10 @@
         textBar.remove();
         textBar = null;
       }
+      if (clipBar) {
+        clipBar.remove();
+        clipBar = null;
+      }
       if (bar) {
         bar.removeEventListener('click', onBarClick);
         bar.remove();
@@ -1595,6 +1961,9 @@
       redoOps = [];
       draft = null;
       drawing = null;
+      patchDrag = null;
+      selectedPatch = null;
+      pickBoard = null;
       displaySourceCache = null;
       width = 0;
       height = 0;

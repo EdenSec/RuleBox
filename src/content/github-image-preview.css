@@ -1149,6 +1149,14 @@ html.rb-gip-on .markdown-body img.rb-gip-zoomable {
   box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.86);
 }
 
+/* 吸管取到的颜色不在预设里，单独留一个圆点显示当前色；虚线边和预设色区分 */
+#rb-gip-root .rb-gip-anno-current {
+  border-style: dashed;
+  border-color: rgba(255, 255, 255, 0.62);
+  cursor: default;
+  box-shadow: none;
+}
+
 #rb-gip-root .rb-gip-anno-done {
   height: 32px;
   padding: 0 12px;
