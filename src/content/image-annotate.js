@@ -23,6 +23,7 @@
   /** 画布像素上限：整张图超过这个长边时缩小画布，标注坐标仍按原图算 */
   const CANVAS_MAX_SIDE = 4096;
   const COLORS = [
+    { value: '#111111', label: '黑色' },
     { value: '#e5484d', label: '红色' },
     { value: '#e3b341', label: '黄色' },
     { value: '#3fb950', label: '绿色' },
@@ -31,7 +32,7 @@
 
   const TOOLS = [
     { id: 'pen', label: '画笔：按住拖动即可涂鸦' },
-    { id: 'text', label: '文字：点一下要写说明的位置' },
+    { id: 'text', label: '文字：点一下输入；拖动可移位，拖右下角小方块可放大缩小' },
     { id: 'mosaic', label: '马赛克：拖一个矩形盖住敏感内容' },
     { id: 'arrow', label: '箭头：拖出指向重点的箭头' },
     { id: 'rect', label: '矩形：框住一块区域' },
@@ -124,6 +125,12 @@
     let redoOps = [];
     let draft = null;
     let drawing = null;
+    /** 当前选中的文字操作下标，null 表示没选 */
+    let selectedText = null;
+    /** 正在拖动或缩放文字 */
+    let textDrag = null;
+    /** 正在改写第几条文字，-1 表示新增 */
+    let editingIndex = -1;
     let displaySourceCache = null;
     let displaySourceFor = null;
     /** 最近一次设置过的跟随变换，层晚于变换创建时补上 */
@@ -284,6 +291,7 @@
       canvas.addEventListener('pointermove', onPointerMove);
       canvas.addEventListener('pointerup', onPointerEnd);
       canvas.addEventListener('pointercancel', onPointerEnd);
+      canvas.addEventListener('dblclick', onCanvasDoubleClick);
     }
 
     /* ------------------------------ 坐标与画布 ------------------------------ */
@@ -329,10 +337,25 @@
       return board;
     }
 
+    /** 形状类操作统一成矩形：拖动过程中只有对角两点，落笔后才存成 x/y/w/h */
+    function rectOf(op) {
+      if (Number.isFinite(op?.w) && Number.isFinite(op?.h)) {
+        return { x: op.x, y: op.y, w: op.w, h: op.h };
+      }
+      return core.annotationRect(
+        { x: op?.x1, y: op?.y1 },
+        { x: op?.x2, y: op?.y2 },
+        width,
+        height
+      );
+    }
+
     function paintMosaic(g, op, source) {
+      const rect = rectOf(op);
+      if (rect.w < 1 || rect.h < 1) return;
       const block = core.mosaicBlockSize(width, height);
-      const cols = Math.max(1, Math.ceil(op.w / block));
-      const rows = Math.max(1, Math.ceil(op.h / block));
+      const cols = Math.max(1, Math.ceil(rect.w / block));
+      const rows = Math.max(1, Math.ceil(rect.h / block));
       if (mosaicTiles.width !== cols || mosaicTiles.height !== rows) {
         mosaicTiles.width = cols;
         mosaicTiles.height = rows;
@@ -342,7 +365,7 @@
       if (source) {
         tileCtx.clearRect(0, 0, cols, rows);
         tileCtx.imageSmoothingEnabled = true;
-        tileCtx.drawImage(source, op.x, op.y, op.w, op.h, 0, 0, cols, rows);
+        tileCtx.drawImage(source, rect.x, rect.y, rect.w, rect.h, 0, 0, cols, rows);
       } else {
         // 取不到像素时退成实心块：打码场景下遮住比好看更要紧
         tileCtx.fillStyle = 'rgba(28, 30, 33, 1)';
@@ -350,7 +373,7 @@
       }
       g.save();
       g.imageSmoothingEnabled = false;
-      g.drawImage(mosaicTiles, 0, 0, cols, rows, op.x, op.y, op.w, op.h);
+      g.drawImage(mosaicTiles, 0, 0, cols, rows, rect.x, rect.y, rect.w, rect.h);
       g.restore();
     }
 
@@ -403,19 +426,21 @@
     }
 
     function paintShape(g, op) {
+      const rect = rectOf(op);
+      if (rect.w < 1 && rect.h < 1) return;
       g.save();
       g.strokeStyle = op.color;
       g.lineWidth = op.size;
       g.lineJoin = 'round';
       g.beginPath();
       if (op.tool === 'rect') {
-        g.rect(op.x, op.y, op.w, op.h);
+        g.rect(rect.x, rect.y, rect.w, rect.h);
       } else {
         g.ellipse(
-          op.x + op.w / 2,
-          op.y + op.h / 2,
-          Math.max(0.5, op.w / 2),
-          Math.max(0.5, op.h / 2),
+          rect.x + rect.w / 2,
+          rect.y + rect.h / 2,
+          Math.max(0.5, rect.w / 2),
+          Math.max(0.5, rect.h / 2),
           0,
           0,
           Math.PI * 2
@@ -454,6 +479,73 @@
       else if (op.tool === 'mosaic') paintMosaic(g, op, source);
     }
 
+    /* ------------------------------ 文字的选择与调整 ------------------------------ */
+
+    let measureCtx = null;
+
+    /** 量出文字在图上占的框，用于命中、拖动与缩放手柄 */
+    function textBoxOf(op) {
+      if (!measureCtx) measureCtx = document.createElement('canvas').getContext('2d');
+      const size = Number(op?.size) || 16;
+      const lines = String(op?.text || '').split('\n');
+      let widest = 0;
+      if (measureCtx) {
+        measureCtx.font = `${size}px ${FONT_STACK}`;
+        lines.forEach((line) => {
+          widest = Math.max(widest, measureCtx.measureText(line).width);
+        });
+      }
+      return {
+        x: Number(op?.x) || 0,
+        y: Number(op?.y) || 0,
+        w: Math.max(widest, size * 0.6),
+        h: Math.max(size, lines.length * size * 1.35)
+      };
+    }
+
+    function handleSize() {
+      return Math.max(10, Math.min(30, Math.min(width, height) * 0.022));
+    }
+
+    /** 选中框与右下角的缩放手柄，只画在画布上，不进操作列表也不进导出 */
+    function drawSelection(g) {
+      const op = selectedText == null ? null : ops[selectedText];
+      if (!op) return;
+      const box = textBoxOf(op);
+      const pad = Math.max(3, strokeSize() * 0.8);
+      const size = handleSize();
+      const left = box.x - pad;
+      const top = box.y - pad;
+      const right = box.x + box.w + pad;
+      const bottom = box.y + box.h + pad;
+      g.save();
+      g.strokeStyle = 'rgba(88, 166, 255, 0.95)';
+      g.lineWidth = Math.max(1, strokeSize() * 0.4);
+      g.setLineDash([size * 0.6, size * 0.45]);
+      g.strokeRect(left, top, right - left, bottom - top);
+      g.setLineDash([]);
+      g.fillStyle = 'rgba(88, 166, 255, 0.95)';
+      g.fillRect(right - size, bottom - size, size, size);
+      g.restore();
+    }
+
+    /** 命中已有文字：从后往前找，后画的压在上面 */
+    function pickTextAt(point) {
+      for (let at = ops.length - 1; at >= 0; at -= 1) {
+        const op = ops[at];
+        if (op.tool !== 'text') continue;
+        const box = textBoxOf(op);
+        const pad = Math.max(4, strokeSize());
+        if (
+          point.x >= box.x - pad && point.x <= box.x + box.w + pad &&
+          point.y >= box.y - pad && point.y <= box.y + box.h + pad
+        ) {
+          return at;
+        }
+      }
+      return -1;
+    }
+
     function render() {
       if (!ctx || !width || !height) return;
       ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
@@ -461,6 +553,18 @@
       const source = ops.some((op) => op.tool === 'mosaic') || draft?.tool === 'mosaic' ? displaySource() : null;
       for (const op of ops) paintOp(ctx, op, source);
       if (draft) paintOp(ctx, draft, source);
+      // 拖马赛克时给一圈虚线，边界看得准一点
+      if (draft?.tool === 'mosaic') {
+        const rect = rectOf(draft);
+        const size = handleSize();
+        ctx.save();
+        ctx.strokeStyle = 'rgba(88, 166, 255, 0.9)';
+        ctx.lineWidth = Math.max(1, strokeSize() * 0.35);
+        ctx.setLineDash([size * 0.5, size * 0.4]);
+        ctx.strokeRect(rect.x, rect.y, rect.w, rect.h);
+        ctx.restore();
+      }
+      drawSelection(ctx);
     }
 
     function changed() {
@@ -487,9 +591,48 @@
       event.stopPropagation();
       const point = toImagePoint(event);
       if (tool === 'text') {
+        const hit = pickTextAt(point);
+        if (hit >= 0) {
+          // 点到已有文字：按住拖动移位，按右下角小方块缩放
+          selectedText = hit;
+          const op = ops[hit];
+          const box = textBoxOf(op);
+          const size = handleSize();
+          const onHandle =
+            Math.abs(point.x - (box.x + box.w)) <= size * 0.9 &&
+            Math.abs(point.y - (box.y + box.h)) <= size * 0.9;
+          textDrag = onHandle
+            ? {
+                mode: 'scale',
+                index: hit,
+                startSize: op.size,
+                anchorX: box.x,
+                anchorY: box.y,
+                originX: point.x,
+                originY: point.y
+              }
+            : {
+                mode: 'move',
+                index: hit,
+                startX: op.x,
+                startY: op.y,
+                originX: point.x,
+                originY: point.y
+              };
+          drawing = { pointerId: event.pointerId };
+          try {
+            canvas.setPointerCapture(event.pointerId);
+          } catch {
+            /* 不支持指针捕获时按普通拖动处理 */
+          }
+          render();
+          return;
+        }
+        selectedText = null;
         openTextInput(point);
         return;
       }
+      selectedText = null;
       draft = beginDraft(point);
       drawing = { pointerId: event.pointerId };
       try {
@@ -501,10 +644,30 @@
     }
 
     function onPointerMove(event) {
-      if (!drawing || !draft) return;
+      if (!drawing) return;
       event.preventDefault();
       event.stopPropagation();
       const point = toImagePoint(event);
+      if (textDrag) {
+        const op = ops[textDrag.index];
+        if (op) {
+          if (textDrag.mode === 'move') {
+            const dx = point.x - textDrag.originX;
+            const dy = point.y - textDrag.originY;
+            op.x = Math.min(width, Math.max(0, textDrag.startX + dx));
+            op.y = Math.min(height, Math.max(0, textDrag.startY + dy));
+          } else {
+            // 按手柄相对左上角的水平距离等比放大，拖得越远字越大
+            const base = Math.max(1, textDrag.originX - textDrag.anchorX);
+            const factor = (point.x - textDrag.anchorX) / base;
+            const maxSize = Math.min(width, height) * 0.5;
+            op.size = Math.max(8, Math.min(maxSize, textDrag.startSize * Math.max(0.2, factor)));
+          }
+          render();
+        }
+        return;
+      }
+      if (!draft) return;
       if (draft.tool === 'pen') {
         const last = draft.points[draft.points.length - 1];
         if (Math.hypot(point.x - last.x, point.y - last.y) >= 1.5) draft.points.push(point);
@@ -525,6 +688,12 @@
         /* 指针已释放 */
       }
       drawing = null;
+      if (textDrag) {
+        textDrag = null;
+        render();
+        changed();
+        return;
+      }
       const op = draft;
       draft = null;
       if (op) {
@@ -548,6 +717,16 @@
       changed();
     }
 
+    /** 双击已有文字改内容，不用删了重写 */
+    function onCanvasDoubleClick(event) {
+      if (!active || !tool) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (tool !== 'text') return;
+      const hit = pickTextAt(toImagePoint(event));
+      if (hit >= 0) openTextInput(null, hit);
+    }
+
     function pushOp(op) {
       ops.push(op);
       redoOps = [];
@@ -556,11 +735,22 @@
 
     /* ------------------------------ 文字输入 ------------------------------ */
 
-    function openTextInput(point) {
+    /**
+     * 打开文字输入框。
+     * @param {{x: number, y: number}|null} point 新文字落点；改已有文字时传 null
+     * @param {number} [existing] 要改写的文字下标
+     */
+    function openTextInput(point, existing) {
       cancelTextInput();
       if (!layer) return;
-      const size = core.annotationFontSize(width, height);
-      inputPoint = { x: point.x, y: point.y };
+      const index = Number.isInteger(existing) ? existing : -1;
+      const target = index >= 0 ? ops[index] : null;
+      const size = target ? target.size : core.annotationFontSize(width, height);
+      const anchor = target ? { x: target.x, y: target.y } : point;
+      if (!anchor) return;
+      editingIndex = index;
+      selectedText = index >= 0 ? index : null;
+      inputPoint = { x: anchor.x, y: anchor.y };
       input = h('textarea', {
         class: 'rb-gip-anno-input',
         'data-role': 'anno-input',
@@ -568,20 +758,24 @@
         rows: '1',
         placeholder: '输入文字，回车确认'
       });
-      input.style.left = `${point.x}px`;
-      input.style.top = `${point.y}px`;
+      if (target) input.value = target.text || '';
+      input.style.left = `${anchor.x}px`;
+      input.style.top = `${anchor.y}px`;
       input.style.fontSize = `${size}px`;
       input.style.lineHeight = '1.35';
-      input.style.color = color;
-      input.style.minWidth = `${Math.max(120, Math.min(width - point.x, size * 14))}px`;
+      input.style.color = target ? target.color : color;
+      input.style.minWidth = `${Math.max(120, Math.min(width - anchor.x, size * 14))}px`;
       layer.append(input);
       input.addEventListener('input', autoGrow);
       input.addEventListener('keydown', onInputKey);
       input.addEventListener('blur', () => commitTextInput());
+      render();
       requestAnimationFrame(() => {
         if (!input) return;
         input.focus({ preventScroll: true });
         autoGrow();
+        // 改写时全选原有内容，直接打字就替换
+        if (target) input.select();
       });
     }
 
@@ -608,12 +802,20 @@
     function commitTextInput() {
       if (!input) return;
       const value = String(input.value || '').trim();
-      const size = core.annotationFontSize(width, height);
       const point = inputPoint;
       const textColor = color;
+      const index = editingIndex;
+      const target = index >= 0 ? ops[index] : null;
+      const size = target ? target.size : core.annotationFontSize(width, height);
       removeInput();
       if (!value || !point) return;
-      ops.push({ tool: 'text', x: point.x, y: point.y, text: value, size, color: textColor });
+      if (target) {
+        target.text = value;
+        selectedText = index;
+      } else {
+        ops.push({ tool: 'text', x: point.x, y: point.y, text: value, size, color: textColor });
+        selectedText = ops.length - 1;
+      }
       redoOps = [];
       render();
       changed();
@@ -630,7 +832,7 @@
       const node = input;
       input = null;
       inputPoint = null;
-      node.removeEventListener('blur', commitTextInput);
+      editingIndex = -1;
       node.remove();
     }
 
@@ -726,8 +928,12 @@
 
     function setTool(next) {
       tool = TOOLS.some((item) => item.id === next) ? next : null;
-      if (tool !== 'text') cancelTextInput();
+      if (tool !== 'text') {
+        cancelTextInput();
+        selectedText = null;
+      }
       if (canvas) canvas.classList.toggle('is-drawing', Boolean(tool) && active);
+      render();
       syncBar();
     }
 
@@ -738,7 +944,9 @@
       if (canvas) canvas.classList.toggle('is-drawing', Boolean(tool) && active);
       if (!active) {
         tool = null;
+        selectedText = null;
         cancelTextInput();
+        render();
         syncBar();
       }
     }
@@ -752,6 +960,8 @@
       redoOps = [];
       draft = null;
       drawing = null;
+      selectedText = null;
+      textDrag = null;
       cancelTextInput();
       if (layer) {
         layer.hidden = !width;
@@ -770,6 +980,7 @@
     function undo() {
       if (!ops.length) return;
       redoOps.push(ops.pop());
+      selectedText = null;
       render();
       changed();
     }
@@ -777,6 +988,7 @@
     function redo() {
       if (!redoOps.length) return;
       ops.push(redoOps.pop());
+      selectedText = null;
       render();
       changed();
     }
@@ -786,6 +998,7 @@
       cancelTextInput();
       ops = [];
       redoOps = [];
+      selectedText = null;
       render();
       changed();
     }
@@ -816,13 +1029,26 @@
         return true;
       }
       if (event.key === 'Escape') {
-        // 正在输入文字时先收输入框；其余情况交给上层直接退出标注模式，
-        // 别让用户按两次才出得去
+        // 选中的文字先取消选中，再往外退：收输入框 → 取消选中 → 退出标注模式
         if (input) {
           cancelTextInput();
           return true;
         }
+        if (selectedText != null) {
+          selectedText = null;
+          render();
+          return true;
+        }
         return false;
+      }
+      if ((event.key === 'Delete' || event.key === 'Backspace') && selectedText != null) {
+        event.preventDefault();
+        ops.splice(selectedText, 1);
+        redoOps = [];
+        selectedText = null;
+        render();
+        changed();
+        return true;
       }
       // 编辑中左右键不再翻图：辛苦画的标注会跟着换图一起丢
       if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {
