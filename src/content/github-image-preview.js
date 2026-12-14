@@ -601,6 +601,8 @@
     computeFit();
     applyTransform(false);
     updateInfo();
+    // 面板尺寸可能在图片解码之后才定下来，再对一次适应窗口
+    onResize();
     // 打开就识别：跟微信桌面版一样，点开图直接划词就能选中，不用先按按钮
     void ensureTextLayer(true);
   }
@@ -670,19 +672,30 @@
     return Math.min(fit, MIN_SCALE);
   }
 
+  /** 顶栏与底栏的实际高度：适应窗口时把它们让出来，整张图才完整露在外面 */
+  function barInsets() {
+    const root = refs?.host;
+    if (!root) return { top: 0, bottom: 0 };
+    const top = root.querySelector('.rb-gip-topbar');
+    const bottom = root.querySelector('.rb-gip-footer');
+    return { top: top ? top.offsetHeight : 0, bottom: bottom ? bottom.offsetHeight : 0 };
+  }
+
   function computeFit() {
     const size = viewportSize();
+    const insets = barInsets();
     fit = core.fitScale({
       imageWidth: naturalWidth,
       imageHeight: naturalHeight,
       viewportWidth: size.width,
-      viewportHeight: size.height,
+      viewportHeight: Math.max(80, size.height - insets.top - insets.bottom),
       rotation,
       maxUpscale: 2
     });
     scale = fit;
     tx = 0;
-    ty = 0;
+    // 上下两栏高度一般不等，把图往可用区域的中间带一点，别贴着某一栏
+    ty = (insets.top - insets.bottom) / 2;
   }
 
   function resetView(animate) {
@@ -720,6 +733,10 @@
     const low = minScale();
     refs.zoomOut.disabled = scale <= low + 0.0001;
     refs.zoomIn.disabled = scale >= MAX_SCALE - 0.0001;
+    // 放大超过适应比例后收起工具栏，图片不再被上下两栏挡住；缩回来再显示
+    const immersive = scale > fit * 1.02;
+    refs.host.classList.toggle('is-immersive', immersive);
+    if (!immersive) refs.host.classList.remove('is-bars');
   }
 
   function updateInfo() {
@@ -830,6 +847,11 @@
 
   function onPointerMove(event) {
     if (!open) return;
+    // 沉浸模式下把鼠标移到上下边缘，才把工具栏叫回来
+    if (refs?.host?.classList.contains('is-immersive')) {
+      const nearEdge = event.clientY <= 96 || event.clientY >= window.innerHeight - 130;
+      refs.host.classList.toggle('is-bars', nearEdge);
+    }
     if (!pointers.has(event.pointerId)) return;
     pointers.set(event.pointerId, { x: event.clientX, y: event.clientY, type: event.pointerType });
 

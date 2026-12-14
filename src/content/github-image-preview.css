@@ -67,7 +67,9 @@ html.rb-gip-on .markdown-body img.rb-gip-zoomable {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 10px 12px;
+  padding: 10px 12px 20px;
+  /* 图片现在铺到顶栏下面，加一层到底透明的渐隐，文字才压得住亮图 */
+  background: linear-gradient(180deg, rgba(9, 11, 14, 0.94), rgba(9, 11, 14, 0.74) 70%, rgba(9, 11, 14, 0));
   transition: transform 0.18s ease, opacity 0.18s ease;
 }
 
@@ -176,9 +178,11 @@ html.rb-gip-on .markdown-body img.rb-gip-zoomable {
 
 /* ------------------------------ 图片区域 ------------------------------ */
 
+/* 图片铺满整个窗口，工具栏与底栏浮在图片上；这样大图能按高度吃满，
+   放大后也不会有上下两条被固定挡住的实心竖带 */
 #rb-gip-root .rb-gip-stage {
   position: absolute;
-  inset: 64px 0 112px;
+  inset: 0;
   z-index: 1;
   overflow: hidden;
   touch-action: none;
@@ -335,13 +339,28 @@ html.rb-gip-on .markdown-body img.rb-gip-zoomable {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 8px 12px 12px;
+  padding: 20px 12px 12px;
+  /* 底栏同样渐隐，图片放大后贴到边缘也不会被硬切一条 */
+  background: linear-gradient(0deg, rgba(9, 11, 14, 0.94), rgba(9, 11, 14, 0.74) 70%, rgba(9, 11, 14, 0));
   transition: transform 0.18s ease, opacity 0.18s ease;
 }
 
 #rb-gip-root:not(.is-open) .rb-gip-footer {
   opacity: 0;
   transform: translateY(8px);
+}
+
+/* 放大之后收起上下两栏，图片不再被挡住；鼠标靠近边缘时再叫回来 */
+#rb-gip-root.is-immersive .rb-gip-topbar,
+#rb-gip-root.is-immersive .rb-gip-footer {
+  opacity: 0;
+  pointer-events: none;
+}
+
+#rb-gip-root.is-immersive.is-bars .rb-gip-topbar,
+#rb-gip-root.is-immersive.is-bars .rb-gip-footer {
+  opacity: 1;
+  pointer-events: auto;
 }
 
 #rb-gip-root .rb-gip-footer-main {
@@ -514,6 +533,13 @@ html.rb-gip-on .markdown-body img.rb-gip-zoomable {
   color: transparent;
 }
 
+/* 词框往外放一点，字缩得很小时也划得中；只扩命中区，不影响排版 */
+#rb-gip-root .rb-gip-word::before {
+  content: '';
+  position: absolute;
+  inset: -3px -4px;
+}
+
 #rb-gip-root .rb-gip-textbtn.is-active {
   border-color: rgba(88, 166, 255, 0.45);
   background: rgba(88, 166, 255, 0.18);
@@ -674,7 +700,7 @@ html.rb-gip-on .markdown-body img.rb-gip-zoomable {
   }
 
   #rb-gip-root .rb-gip-stage {
-    inset: 104px 0 150px;
+    inset: 0;
   }
 
   #rb-gip-root .rb-gip-nav {
