@@ -2,7 +2,7 @@
 
 <div align="center">
 
-![Version](https://img.shields.io/badge/version-2.10.0-blue) ![Chrome](https://img.shields.io/badge/Chrome-116%2B-green) ![Edge](https://img.shields.io/badge/Edge-116%2B-green) ![Manifest](https://img.shields.io/badge/Manifest-V3-3fb950) ![License](https://img.shields.io/badge/license-MIT-3fb950) ![Build](https://img.shields.io/badge/build-none-3fb950) ![Backend](https://img.shields.io/badge/backend-none-3fb950) ![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)
+![Version](https://img.shields.io/badge/version-2.10.1-blue) ![Chrome](https://img.shields.io/badge/Chrome-116%2B-green) ![Edge](https://img.shields.io/badge/Edge-116%2B-green) ![Manifest](https://img.shields.io/badge/Manifest-V3-3fb950) ![License](https://img.shields.io/badge/license-MIT-3fb950) ![Build](https://img.shields.io/badge/build-none-3fb950) ![Backend](https://img.shields.io/badge/backend-none-3fb950) ![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)
 
 **面向网络安全工程师的浏览器速取面板** — 测绘语法、安全测试 Payload、聚合查询、AI 助手、中英翻译、加解密工具箱、笔记本与 GitHub 图片预览，收进一个面板，一键复制。
 
@@ -32,6 +32,14 @@
 - 🖼️ **GitHub 图片预览**：在 GitHub 的 README、Issue、PR、Wiki 与 Gist 里点图片就地放大，不再跳到图片地址或 blob 页；支持滚轮 / 双指缩放、拖拽、旋转、同页多图切换与缩略图条、下载、复制地址和键盘快捷键，界面跟 GitHub 暗色阅读节奏一致；点文字按钮识别图中文字后可划选复制或翻译，右侧面板还能直接改、全选、复制识别出的全文；同样可以在图上标注、抠图改字与打码后导出
 
 目前内置 **963 条语法、540 条 Payload、20 条 AI 提示词**，全部可搜索、可筛选、可收藏。
+
+### v2.10.1 修复：抠图与复制后原位多出一道白边
+
+- **白边没了**：抠图垫的白底和抠下来的片段边缘都是半像素抗锯齿，两者叠在一起会混出一道浅色缝，看着像画面被割开。现在底色按设备像素对齐、片段四周多取一像素，边缘不再露白
+- **复制不发虚**：抠图落点与片段拖动松手都对齐到整像素，复制的片段前后拼接时边缘清晰
+- **浮条不压内容**：片段贴着图片顶部时，复制 / 删除浮条改到片段下方显示
+- **提示更直白**：抠完直接说明白色空位用填充点一下补色
+- 回归覆盖填充、点一下换底色、吸管、抠图、拖动、复制、撤销重做、删除、矩形、画笔、文字、马赛克、清除与窄屏布局
 
 ### v2.10.0 新增：图上抠图改数字，100 改成 1 万
 

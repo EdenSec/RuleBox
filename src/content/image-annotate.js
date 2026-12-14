@@ -454,20 +454,46 @@
     function paintFill(g, op) {
       const rect = rectOf(op);
       if (rect.w < 1 || rect.h < 1) return;
+      // 铺色按设备像素对齐：留半个像素的羽化，叠在片段边缘就会显出一道浅色缝
+      const matrix = g.getTransform();
+      const scaleX = matrix.a || 1;
+      const scaleY = matrix.d || 1;
+      const left = Math.floor(rect.x * scaleX);
+      const top = Math.floor(rect.y * scaleY);
+      const right = Math.ceil((rect.x + rect.w) * scaleX);
+      const bottom = Math.ceil((rect.y + rect.h) * scaleY);
       g.save();
+      g.setTransform(1, 0, 0, 1, 0, 0);
       g.fillStyle = op.color;
-      g.fillRect(rect.x, rect.y, rect.w, rect.h);
+      g.fillRect(left, top, Math.max(1, right - left), Math.max(1, bottom - top));
       g.restore();
     }
 
-    /** 抠下来的片段：从原图同一块取像素，画到当前落点，可以横向纵向拉伸 */
+    /**
+     * 抠下来的片段：从原图同一块取像素，画到当前落点，可以横向纵向拉伸。
+     * 四周多取一像素：片段压在白底上时，边缘那半格抗锯齿会和白底混成一道浅线，
+     * 往外多画一像素，混的就是旁边的原图，看上去才是一整块。
+     */
     function paintPatch(g, op, source) {
       if (!source) return;
       const w = Number(op.w);
       const h = Number(op.h);
       if (!(w > 0) || !(h > 0)) return;
+      const pad = 1;
+      const padX = (Number(op.sw) / w) * pad;
+      const padY = (Number(op.sh) / h) * pad;
       g.save();
-      g.drawImage(source, op.sx, op.sy, op.sw, op.sh, op.x, op.y, w, h);
+      g.drawImage(
+        source,
+        op.sx - padX,
+        op.sy - padY,
+        op.sw + padX * 2,
+        op.sh + padY * 2,
+        op.x - pad,
+        op.y - pad,
+        w + pad * 2,
+        h + pad * 2
+      );
       g.restore();
     }
 
@@ -772,24 +798,21 @@
         onToast('图片还没加载好，稍等一下再抠');
         return;
       }
-      ops.push({ tool: 'fill', color: HOLE_COLOR, x: rect.x, y: rect.y, w: rect.w, h: rect.h });
-      ops.push({
-        tool: 'patch',
-        x: rect.x,
-        y: rect.y,
-        w: rect.w,
-        h: rect.h,
-        sx: rect.x,
-        sy: rect.y,
-        sw: rect.w,
-        sh: rect.h
-      });
+      // 对齐到整像素：片段复制多份往后接时，边缘不会因半像素重采样发虚
+      const box = {
+        x: Math.round(rect.x),
+        y: Math.round(rect.y),
+        w: Math.max(1, Math.round(rect.w)),
+        h: Math.max(1, Math.round(rect.h))
+      };
+      ops.push({ tool: 'fill', color: HOLE_COLOR, ...box });
+      ops.push({ tool: 'patch', ...box, sx: box.x, sy: box.y, sw: box.w, sh: box.h });
       redoOps = [];
       selectedText = null;
       selectedPatch = ops.length - 1;
       render();
       changed();
-      onToast('抠下来了：按住这块可以拖走，工具条里能复制一份');
+      onToast('抠下来了：按住可拖走，白色空位用填充点一下补色');
     }
 
     /** 复制一块同样的画面，默认往右挨着放，拼数字时不用再对半天 */
@@ -813,7 +836,8 @@
     }
 
     function removeSelectedPatch() {
-      if (selectedPatch == null) return;
+      const op = activePatch();
+      if (!op) return;
       ops.splice(selectedPatch, 1);
       redoOps = [];
       selectedPatch = null;
@@ -1116,6 +1140,12 @@
       }
       drawing = null;
       if (patchDrag) {
+        // 松手时对齐整像素：片段复制多份往后接，边缘不会发虚
+        const op = ops[patchDrag.index];
+        if (op) {
+          op.x = Math.round(op.x);
+          op.y = Math.round(op.y);
+        }
         patchDrag = null;
         render();
         changed();
@@ -1147,8 +1177,6 @@
           } else if (op.tool === 'fill') {
             // 填充工具点一下就松手：把点到的底色换成当前颜色
             recolorFillAt({ x: op.x1, y: op.y1 });
-          } else if (op.tool === 'cut') {
-            onToast('按住拖出一个框，框里的画面就能抠下来');
           }
         }
       }
@@ -1733,7 +1761,12 @@
         window.innerWidth - barRect.width - 8,
         Math.max(8, anchor.x - barRect.width / 2)
       );
-      const top = Math.max(8, anchor.y - barRect.height - 16);
+      let top = anchor.y - barRect.height - 16;
+      // 片段贴着图片顶部时上方没地方，就翻到片段下面，别压住要拖的东西
+      if (top < 8) {
+        const bottom = imageToScreenPoint(op.x + op.w / 2, op.y + op.h);
+        top = bottom ? bottom.y + 16 : 8;
+      }
       clipBar.style.left = `${left}px`;
       clipBar.style.top = `${top}px`;
     }
