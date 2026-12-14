@@ -271,10 +271,30 @@ export function createNotebook() {
     return previous;
   }
 
-  /** 代码块后面是否缺一行普通段落（键盘、粘贴、点击留白都靠这行落光标） */
-  function needsParagraphAfter(pre) {
-    const block = topLevelBlock(pre);
-    return Boolean(block) && !isPlainParagraph(block.nextElementSibling);
+  /**
+   * 找出“以这个代码块收尾”的顶层块。
+   * 粘贴进来的代码块经常被包成 <div><pre>…</pre></div>，此时顶层块虽然是 div，
+   * 光标点进去仍会落到 pre 里面，所以不能把这种包装层当成“可以写正文的普通段落”。
+   * 代码块后面还有真内容（文字、图片、别的块）时返回 null，表示光标天然落在代码块外面。
+   */
+  function topLevelBlockEndingWithPre(pre) {
+    let node = pre;
+    while (node && node !== editor) {
+      for (let sibling = node.nextSibling; sibling; sibling = sibling.nextSibling) {
+        if (sibling.nodeType === Node.TEXT_NODE) {
+          if (sibling.nodeValue.trim()) return null;
+          continue;
+        }
+        if (sibling.nodeType !== Node.ELEMENT_NODE) return null;
+        if (sibling.tagName === 'BR') continue;
+        // 空的包装 div 不算内容，会一并被当成“代码块还在收尾”
+        if (!sibling.textContent.trim() && !sibling.querySelector('img')) continue;
+        return null;
+      }
+      if (node.parentElement === editor) return node;
+      node = node.parentElement;
+    }
+    return null;
   }
 
   /**
@@ -499,8 +519,14 @@ export function createNotebook() {
   function ensureCodeBlockNeighbors() {
     let changed = false;
     for (const pre of Array.from(editor.querySelectorAll('pre'))) {
-      if (needsParagraphAfter(pre)) changed = true;
-      ensureParagraphAfter(pre);
+      // 代码块被 <div> 包住时，包装层看起来是普通段落，实际上光标进去仍会落在 pre 里，
+      // 所以按“以代码块收尾的顶层块”判断，在它后面单独补一行
+      const block = topLevelBlockEndingWithPre(pre);
+      if (!block || isPlainParagraph(block.nextElementSibling)) continue;
+      const paragraph = document.createElement('div');
+      paragraph.appendChild(document.createElement('br'));
+      block.after(paragraph);
+      changed = true;
     }
     const last = editor.lastElementChild;
     if (last && !isPlainParagraph(last)) {
@@ -920,15 +946,31 @@ export function createNotebook() {
       openNoteImage(image);
     });
 
-    // 点在正文最下方的留白处：把光标放进末尾的普通段落，而不是留在最后一个代码块里
+    // 点击兜底：光标落在代码块里、而点击位置在代码块下边缘以外时，主动退出去。
+    // 粘贴来的代码块常被包成 <div><pre>…</pre></div>，浏览器会把落点吸附回 pre 末尾，
+    // 只靠“末尾补普通段落”覆盖不到这种情况，必须在点击后按实际光标位置再判一次。
     editor.addEventListener('click', (event) => {
-      if (!editing || event.target !== editor) return;
+      if (!editing || event.clientY <= 0) return;
+      const selection = window.getSelection();
+      if (!selection || !selection.rangeCount) return;
+      const pre = closestBlock(selection.getRangeAt(0).startContainer, new Set(['PRE']));
+      if (pre) {
+        if (event.clientY >= pre.getBoundingClientRect().bottom) exitCodeBlock(pre);
+        return;
+      }
+      if (event.target !== editor) return;
       const last = editor.lastElementChild;
       if (!last) return;
       // 只处理“点在最后一个块下面”的情况，点正文上方的留白仍按浏览器默认落到开头
       if (event.clientY < last.getBoundingClientRect().bottom) return;
       const paragraph = ensureTrailingParagraph();
       if (!paragraph) return;
+      // 包装层里还藏着代码块时不能按“普通段落末尾”落光标，否则又会钻进 pre
+      const nestedPre = paragraph.querySelector('pre');
+      if (nestedPre) {
+        exitCodeBlock(nestedPre);
+        return;
+      }
       // 空段落把光标放在开头（末尾的占位 <br> 之后输入会多出一行空行）
       if (paragraph.textContent.trim()) placeCaretAtEnd(paragraph);
       else placeCaretIn(paragraph, true);
