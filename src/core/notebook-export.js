@@ -91,10 +91,17 @@ const BLOCK_TAGS = new Set([
   'BLOCKQUOTE', 'PRE', 'TABLE', 'TR', 'SECTION', 'ARTICLE', 'HR'
 ]);
 
-/** 富文本转纯文本，供预览、搜索与 TXT 导出使用 */
-export function htmlToPlainText(html) {
+/**
+ * 富文本转纯文本，供预览、搜索与 TXT 导出使用。
+ * options.codeIndent 给代码块加缩进、options.quoteMark 给引用加 > 前缀：
+ * TXT 没有格式，只能靠缩进和符号把代码、引用和正文区分开。
+ */
+export function htmlToPlainText(html, options = {}) {
   if (!html) return '';
   const doc = new DOMParser().parseFromString(String(html), 'text/html');
+  const codeIndent = typeof options.codeIndent === 'string' ? options.codeIndent : '';
+  const quoteMark = options.quoteMark === true;
+  const keepLinks = options.keepLinks === true;
 
   const walk = (node, list = null) => {
     let out = '';
@@ -113,6 +120,24 @@ export function htmlToPlainText(html) {
         const alt = child.getAttribute('alt');
         // 截图单独占一行：笔记里的截图多夹在步骤文字中间，挤在同一行会让 TXT 导出难以阅读
         out += `\n${alt ? `[图片：${alt}]` : '[图片]'}\n`;
+        continue;
+      }
+      if (tag === 'PRE' && codeIndent) {
+        // 代码块前后各空一行，每行缩进，和正文一眼分得开
+        const lines = String(child.textContent || '').replace(/\r\n?/g, '\n').replace(/[ \t]+$/gm, '').split('\n');
+        out += `\n${lines.map((line) => `${codeIndent}${line}`).join('\n')}\n\n`;
+        continue;
+      }
+      if (tag === 'BLOCKQUOTE' && quoteMark) {
+        const text = walk(child, list).replace(/^\n+|\n+$/g, '');
+        if (text) out += `\n${text.split('\n').map((line) => (line ? `> ${line}` : '>')).join('\n')}\n\n`;
+        continue;
+      }
+      if (tag === 'A' && keepLinks) {
+        // 纯文本里链接只剩文字就断了，把地址补在括号里
+        const href = String(child.getAttribute('href') || '').trim();
+        const text = walk(child, list);
+        out += href && SAFE_LINK.test(href) && !text.includes(href) ? `${text} (${href})` : text;
         continue;
       }
       // 每层列表单独计数：嵌套列表的序号不能接着外层的编号往下排
@@ -204,7 +229,11 @@ async function writeTarget(target, data, filename, mime) {
 function buildTxt(note) {
   const title = exportTitle(note);
   // 先清洗再转文本：避免脚本内容被当作正文导出，远程图片也不会混进 TXT
-  const body = htmlToPlainText(sanitizeNoteHtml(note?.html || ''));
+  const body = htmlToPlainText(sanitizeNoteHtml(note?.html || ''), {
+    codeIndent: '    ',
+    quoteMark: true,
+    keepLinks: true
+  });
   const heading = title && !titleEchoesBody(title, body) ? `${title}\n\n` : '';
   // 开头写 BOM：Windows 记事本、Excel 这类老工具不会把中文认成乱码
   return `\uFEFF${heading}${body}\n`;
