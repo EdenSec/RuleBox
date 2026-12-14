@@ -160,6 +160,43 @@ test('第二遍补充结果只补没识别到的位置，并过滤低置信噪�
   assert.equal(base[1].top, 0.9);
 });
 
+test('孤立的小字符行当图标碎屑丢掉，置信度高的单字保留', () => {
+  const blocks = [
+    {
+      paragraphs: [
+        {
+          lines: [
+            {
+              // 气泡旁的小箭头被识成一个字，置信度也低
+              text: '由',
+              confidence: 40,
+              bbox: { x0: 700, y0: 500, x1: 720, y1: 530 },
+              words: [word('由', 38, 700, 500, 720, 530)]
+            },
+            {
+              // 编号里的单个数字有实际含义，留着
+              text: '9',
+              confidence: 88,
+              bbox: { x0: 100, y0: 300, x1: 120, y1: 330 },
+              words: [word('9', 88, 100, 300, 120, 330)]
+            },
+            {
+              text: '百事可乐',
+              confidence: 90,
+              bbox: { x0: 100, y0: 400, x1: 220, y1: 430 },
+              words: [word('百事可乐', 90, 100, 400, 220, 430)]
+            }
+          ]
+        }
+      ]
+    }
+  ];
+  const lines = ocr.flattenBlocks(blocks, WIDTH, HEIGHT);
+  assert.equal(lines.length, 2);
+  assert.equal(lines.some((line) => line.text === '由'), false);
+  assert.equal(lines.some((line) => line.text === '9'), true);
+});
+
 test('重叠比例按面积较小的一方算，完全错开不算重复', () => {
   const a = { x: 0.1, y: 0.1, w: 0.2, h: 0.1 };
   assert.equal(ocr.overlapRatio(a, { x: 0.1, y: 0.1, w: 0.2, h: 0.1 }), 1);

@@ -866,12 +866,31 @@ function fillTextPanel() {
   }
 }
 
-/** 面板打开时给图片让出右侧空间，宽屏下图片仍然完整露出来 */
+/** 面板打开时给图片让出空间：宽屏收窄右侧，窄屏抬高底边，图片都能完整露出来 */
 function syncPanelLayout() {
   if (!refs) return;
-  const open = Boolean(refs.panel && !refs.panel.hidden);
-  refs.root.classList.toggle('has-textpanel', open);
-  onResize();
+  const visible = Boolean(refs.panel && !refs.panel.hidden);
+  refs.root.classList.toggle('has-textpanel', visible);
+  // 面板刚显示时高度还没定下来，等下一帧量准了再重排图片
+  requestAnimationFrame(() => {
+    if (!refs) return;
+    updatePanelInset();
+    onResize();
+  });
+}
+
+/** 窄屏下把抽屉高度写进变量，stage 的底边按它让位，避免整块盖住图片 */
+function updatePanelInset() {
+  if (!refs?.root || !refs?.panel) return;
+  if (refs.panel.hidden) {
+    refs.root.style.removeProperty('--rb-panel-h');
+    return;
+  }
+  const hostRect = refs.root.getBoundingClientRect();
+  const panelRect = refs.panel.getBoundingClientRect();
+  if (!panelRect.height) return;
+  const inset = Math.max(0, Math.round(hostRect.bottom - panelRect.top) + 8);
+  refs.root.style.setProperty('--rb-panel-h', `${inset}px`);
 }
 
 function showTextPanel() {
@@ -1621,9 +1640,10 @@ function onStageClick(event) {
   const target = event.target;
   if (target !== refs.stage && target !== refs.img) return;
   if (Date.now() - lastDragEnd < 300) return;
-  // 划词松手时浏览器会按“按下与松开位置的共同祖先”补一个 click，这里不当成点空白，
-  // 否则一松手选区就被清掉，复制 / 翻译按钮根本点不到
-  if (Date.now() - lastSelectAt < 800) return;
+  // 划词松手时浏览器会按“按下与松开位置的共同祖先”补一个 click，这里不当成点空白。
+  // 只挡松手那一瞬（补发的 click 与 mouseup 同一个事件循环），窗口给大了会让
+  // 用户划完想立刻点空白取消选区时点了没反应。
+  if (Date.now() - lastSelectAt < 200) return;
   // 点得离某个词很近（小字在适应比例下就这么大）就选中它，别当成点空白
   const near = pickWordNear(event.clientX, event.clientY);
   if (near) {
@@ -1641,6 +1661,8 @@ function onStageClick(event) {
 
 function onResize() {
   if (!refs || !naturalWidth) return;
+  // 窗口或面板尺寸变了，先把让位高度更新，再按新的可用区域重排
+  updatePanelInset();
   // 只有还停在适应比例时才跟着重排，用户自己放过大的图不打断
   if (scale > fit * 1.02) return;
   computeFit();

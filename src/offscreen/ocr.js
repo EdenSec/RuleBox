@@ -292,7 +292,18 @@
         }
       }
     }
-    return lines;
+    return lines.filter((line) => !isIsolatedCharLine(line));
+  }
+
+  /**
+   * 整行只有一个孤立的小字符，多半是图标碎屑、返回箭头、竖线被切开的一笔，
+   * 单独成行复制出去没有任何用处。置信度高的单字（键位、序号）保留。
+   */
+  function isIsolatedCharLine(line) {
+    const words = Array.isArray(line?.words) ? line.words : [];
+    if (words.length !== 1) return false;
+    const text = String(words[0].text || '').trim();
+    return text.length === 1 && Number(words[0].conf || 0) < 60;
   }
 
   /** 两个词框的重叠比例，取面积较小的一方作分母，用来判断是不是同一处文字 */
@@ -447,7 +458,8 @@
       sortLines,
       overlapRatio,
       isNoiseWord,
-      isDuplicateWord
+      isDuplicateWord,
+      isIsolatedCharLine
     };
   }
 })();

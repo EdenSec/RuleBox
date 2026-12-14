@@ -777,15 +777,26 @@ html.rb-gip-on .markdown-body img.rb-gip-zoomable {
   }
 }
 
-/* 窄屏：面板改成底部抽屉，图片区域不动，手指够得着 */
+/* 窄屏：面板改成底部抽屉，图片区域同步让出抽屉高度，不再压住图片 */
 @media (max-width: 900px) {
   #rb-gip-root .rb-gip-panel {
     top: auto;
     left: 8px;
     right: 8px;
-    bottom: 96px;
+    bottom: 88px;
     width: auto;
-    height: 42vh;
+    height: auto;
+    max-height: 38vh;
+  }
+
+  #rb-gip-root .rb-gip-panel-text {
+    min-height: 108px;
+    max-height: 30vh;
+  }
+
+  /* 抽屉高度由脚本量出来写进变量，stage 让出这一段，图片在上方重新适应 */
+  #rb-gip-root.has-textpanel .rb-gip-stage {
+    bottom: var(--rb-panel-h, 0px);
   }
 }
 
