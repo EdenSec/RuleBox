@@ -676,6 +676,119 @@ html.rb-gip-on .markdown-body img.rb-gip-zoomable {
   }
 }
 
+/* ------------------------------ 文字面板 ------------------------------ */
+
+/* 识别出的全文放在图片右侧，可以直接改、全选、复制；
+   宽屏时把图片区域让出来，图片仍然完整露在左边，不会被面板压住 */
+#rb-gip-root .rb-gip-panel {
+  position: absolute;
+  top: 76px;
+  right: 12px;
+  bottom: 128px;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(360px, 34vw);
+  padding: 10px;
+  border: 1px solid var(--rb-gip-line);
+  border-radius: 10px;
+  background: rgba(18, 22, 26, 0.94);
+}
+
+#rb-gip-root .rb-gip-panel[hidden] {
+  display: none;
+}
+
+#rb-gip-root .rb-gip-panel-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+#rb-gip-root .rb-gip-panel-head .rb-gip-btn {
+  width: 26px;
+  height: 26px;
+  margin-left: auto;
+}
+
+#rb-gip-root .rb-gip-panel-head .rb-gip-btn svg {
+  width: 14px;
+  height: 14px;
+}
+
+#rb-gip-root .rb-gip-panel-title {
+  flex: none;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--rb-gip-text);
+}
+
+#rb-gip-root .rb-gip-panel-meta {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 11px;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+  color: var(--rb-gip-faint);
+}
+
+#rb-gip-root .rb-gip-panel-text {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  padding: 10px;
+  border: 1px solid var(--rb-gip-line);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--rb-gip-text);
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 21px;
+  resize: none;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+#rb-gip-root .rb-gip-panel-text:focus {
+  outline: 1px solid rgba(88, 166, 255, 0.55);
+  outline-offset: 0;
+}
+
+#rb-gip-root .rb-gip-panel-text::placeholder {
+  color: var(--rb-gip-faint);
+}
+
+#rb-gip-root .rb-gip-panel-foot {
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+  flex: none;
+  flex-wrap: wrap;
+}
+
+/* 宽屏：面板占右侧一条，图片区域同时收窄，不互相遮挡 */
+@media (min-width: 901px) {
+  #rb-gip-root.has-textpanel .rb-gip-stage {
+    right: 384px;
+  }
+}
+
+/* 窄屏：面板改成底部抽屉，图片区域不动，手指够得着 */
+@media (max-width: 900px) {
+  #rb-gip-root .rb-gip-panel {
+    top: auto;
+    left: 8px;
+    right: 8px;
+    bottom: 96px;
+    width: auto;
+    height: 42vh;
+  }
+}
+
 /* ------------------------------ 响应式 ------------------------------ */
 
 @media (max-width: 640px) {

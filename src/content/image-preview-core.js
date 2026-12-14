@@ -337,6 +337,81 @@
     return true;
   }
 
+  /** 两个词框的垂直重叠比例，分母取较矮的一方 */
+  function verticalOverlapRatio(a, b) {
+    const top = Math.max(Number(a?.y) || 0, Number(b?.y) || 0);
+    const bottom = Math.min(
+      (Number(a?.y) || 0) + Math.max(0, Number(a?.h) || 0),
+      (Number(b?.y) || 0) + Math.max(0, Number(b?.h) || 0)
+    );
+    if (bottom <= top) return 0;
+    const own = Math.min(Math.max(0, Number(a?.h) || 0), Math.max(0, Number(b?.h) || 0));
+    return own > 0 ? (bottom - top) / own : 0;
+  }
+
+  /**
+   * 按词框实际位置重新分「逻辑行」。
+   *
+   * 引擎给的行是按版面分析切的，同一行里的两段内容（例如消息和时间戳、
+   * 头像旁的名字和下面的说明）偶尔会被并进一行，复制出来就成了
+   * 「重新编辑＋人名」这种连写。这里不看引擎的行号，只看框的位置：
+   * 垂直方向重叠过半才算同一行，其余另起一行。返回与入参同序的行号。
+   */
+  function assignRows(items, options = {}) {
+    const list = Array.isArray(items) ? items : [];
+    const ratio = Number(options?.overlap);
+    const threshold = ratio > 0 && ratio <= 1 ? ratio : 0.5;
+    const order = list
+      .map((item, at) => ({
+        at,
+        y: Number(item?.y) || 0,
+        h: Math.max(1, Number(item?.h) || 1)
+      }))
+      .sort((a, b) => a.y + a.h / 2 - (b.y + b.h / 2));
+    const rows = new Array(list.length).fill(0);
+    let current = -1;
+    let box = null;
+    for (const entry of order) {
+      const item = { y: entry.y, h: entry.h };
+      if (!box || verticalOverlapRatio(box, item) < threshold) {
+        current += 1;
+        box = { y: item.y, h: item.h };
+      } else {
+        const top = Math.min(box.y, item.y);
+        const bottom = Math.max(box.y + box.h, item.y + item.h);
+        box = { y: top, h: bottom - top };
+      }
+      rows[entry.at] = current;
+    }
+    return rows;
+  }
+
+  /**
+   * 同一个逻辑行里两个词之间要不要补空格。
+   * 中文之间本来就不空格（哪怕原图里字距宽一点，多半是排版留白），
+   * 中英交界处按中文排版惯例补一个空格；西文单词之间一律补。
+   * @param {string} previous 前面已拼进结果的文本
+   * @param {string} next 当前词
+   * @param {number} gap 两个词框之间的水平间隙（图片像素）
+   * @param {number} size 参考字号（取两个词框较矮的高度，图片像素）
+   */
+  function needsSpace(previous, next, gap, size) {
+    const prev = String(previous || '');
+    const value = String(next || '');
+    if (!prev || !value) return false;
+    if (NO_SPACE_TAIL.test(prev) || NO_SPACE_HEAD.test(value)) return false;
+    const tailCjk = CJK_RE.test(prev.slice(-1));
+    const headCjk = CJK_RE.test(value.slice(0, 1));
+    const unit = Math.max(1, Number(size) || 1);
+    const distance = Math.max(0, Number(gap) || 0);
+    if (tailCjk && headCjk) {
+      // 中文字对字不空格；只有拉开一整个字宽以上（表格分栏）才当两段处理
+      return distance >= unit * 1.2;
+    }
+    // 中英交界与西文单词之间补空格，中文排版本来就该有这道缝
+    return true;
+  }
+
   function pickKey(pick) {
     return `${Number(pick?.line)}:${Number(pick?.word)}`;
   }
@@ -486,6 +561,8 @@
     ocrPicksInRect,
     ocrComposeText,
     shouldJoinWithSpace,
+    assignRows,
+    needsSpace,
     wordHitPad,
     wordHitPadX,
     selectionBoxes,

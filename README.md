@@ -2,7 +2,7 @@
 
 <div align="center">
 
-![Version](https://img.shields.io/badge/version-2.8.25-blue) ![Chrome](https://img.shields.io/badge/Chrome-116%2B-green) ![Edge](https://img.shields.io/badge/Edge-116%2B-green) ![Manifest](https://img.shields.io/badge/Manifest-V3-3fb950) ![License](https://img.shields.io/badge/license-MIT-3fb950) ![Build](https://img.shields.io/badge/build-none-3fb950) ![Backend](https://img.shields.io/badge/backend-none-3fb950) ![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)
+![Version](https://img.shields.io/badge/version-2.9.0-blue) ![Chrome](https://img.shields.io/badge/Chrome-116%2B-green) ![Edge](https://img.shields.io/badge/Edge-116%2B-green) ![Manifest](https://img.shields.io/badge/Manifest-V3-3fb950) ![License](https://img.shields.io/badge/license-MIT-3fb950) ![Build](https://img.shields.io/badge/build-none-3fb950) ![Backend](https://img.shields.io/badge/backend-none-3fb950) ![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)
 
 **面向网络安全工程师的浏览器速取面板** — 测绘语法、安全测试 Payload、聚合查询、AI 助手、中英翻译、加解密工具箱、笔记本与 GitHub 图片预览，收进一个面板，一键复制。
 
@@ -28,10 +28,20 @@
 - 🤖 **AI 助手**（可选）：6 家预设 + 任意 OpenAI 兼容端点，自然语言生成定制语法与 Payload
 - 🌐 **翻译**：粘贴请求包 / 响应包 / 代码 / 文档里的英文，即时给出中文；Chrome 138+ 使用内置本地模型，离线、不上传原文，也可切换 AI 精翻；打开的是 PDF 时进入对照阅读页，左原页右译文逐页读完整篇论文；普通网页可以一键整页翻译，原文与译文逐段对照
 - 🧰 **加解密工具箱**：Base64 / URL / Hex / Base32 / Base58 / JWT / ROT13 等编码解码，MD5 / SHA / HMAC 哈希，AES / RC4 / XOR 加解密，支持哈希格式识别与可选的反查平台对接；另有公网 IP 查询（附内网 IP 查看指引）与当前站点 Cookie / Authorization 请求头提取
-- 📝 **笔记本**：面板顶部一键打开，随手记录知识点与研究笔记；默认阅读模式防误删，可切换编辑并撤销 / 重做，编辑内容自动草稿、弹窗关闭后也不丢；支持富文本、图片粘贴/上传/拖拽，点笔记里的图片直接打开查看器，缩放、旋转、同篇翻图，图上划选文字可复制或插入正文；内容存本机 IndexedDB，可搜索、阅读、删除，支持一键备份与恢复，并导出为 TXT / DOCX / PDF
-- 🖼️ **GitHub 图片预览**：在 GitHub 的 README、Issue、PR、Wiki 与 Gist 里点图片就地放大，不再跳到图片地址或 blob 页；支持滚轮 / 双指缩放、拖拽、旋转、同页多图切换与缩略图条、下载、复制地址和键盘快捷键，界面跟 GitHub 暗色阅读节奏一致；图片里有文字时，打开就直接划选复制，或对选中的部分翻译（跟微信桌面版一致）
+- 📝 **笔记本**：面板顶部一键打开，随手记录知识点与研究笔记；默认阅读模式防误删，可切换编辑并撤销 / 重做，编辑内容自动草稿、弹窗关闭后也不丢；支持富文本、图片粘贴/上传/拖拽，点笔记里的图片直接打开查看器，缩放、旋转、同篇翻图，点文字按钮识别后可划选复制、插入正文，或在右侧面板里改完整理后一起拿走；内容存本机 IndexedDB，可搜索、阅读、删除，支持一键备份与恢复，并导出为 TXT / DOCX / PDF
+- 🖼️ **GitHub 图片预览**：在 GitHub 的 README、Issue、PR、Wiki 与 Gist 里点图片就地放大，不再跳到图片地址或 blob 页；支持滚轮 / 双指缩放、拖拽、旋转、同页多图切换与缩略图条、下载、复制地址和键盘快捷键，界面跟 GitHub 暗色阅读节奏一致；点文字按钮识别图中文字后可划选复制或翻译，右侧面板还能直接改、全选、复制识别出的全文
 
 目前内置 **963 条语法、540 条 Payload、20 条 AI 提示词**，全部可搜索、可筛选、可收藏。
+
+### v2.9.0 优化：文字按需识别，旁边多一块可改的文字面板
+
+- **打开图片不再自动识别**：识别要占 CPU，大图点开会先卡一下，没文字的图还白跑一遍。现在点右上角的文字按钮才识别；同一次查看里你主动要过文字后，翻到别的图会自动跟上，不用一张张点
+- **点空白不再关掉查看器**：现在图上能划词，划错了总要能点一下重来。空白处单击只取消选区并收起文字面板，关闭统一走右上角 × 和 Esc；Esc 还是一次退一层（译文 → 选区 → 面板 → 查看器）
+- **右侧文字面板**：识别完在旁边列出全部文字，可以直接改、全选、复制，也能一键插入到笔记；噪声字和识别错的字就地删掉再拿走，不用先复制再去找地方改。宽屏时图片区域自动让出右侧空间，窄屏时面板变成底部抽屉
+- **复制出来的文字更干净**：装饰符号、图标被识成的一两个字母不再混进结果；两遍识别在同一位置产出的重复词只留一份；换行改按词框实际垂直位置排，引擎把两段并成一行时不会再粘成「重新编辑＋人名」这种连写
+- **空格按原图排版补**：中文之间不插空格，中英交界处补一个空格，西文单词之间照常补；拉开一整个字宽以上（表格分栏）才当两段
+- **浅色小字不再缺半句**：一行的词被置信度砍掉一大半时整行兜底，正文不会只露出前半句
+- 笔记图片查看器与 GitHub 页内预览两处同步调整
 
 ### v2.8.25 优化：拖选自己接管，跟手不跳字
 

@@ -37,6 +37,12 @@
   const PSM_SPARSE = '11';
   /** 第二遍只为补漏，只收置信度够高的词，避免把图标当成字 */
   const SPARSE_MIN_CONF = 35;
+  /** 纯符号、没有字母数字的词一律当成装饰元素 */
+  const SYMBOL_ONLY_RE = /^[^\p{L}\p{N}]+$/u;
+  /** 以标点开头的短词多半是图标被识成了字母，例如 "'y" 这类 */
+  const PUNCT_LEAD_RE = /^[^\p{L}\p{N}]/u;
+  /** 汉字：这类字不按长度当成噪声，单字也有实际含义 */
+  const CJK_RE = /[\u3400-\u9fff]/;
 
   let enginePromise = null;
   let queue = Promise.resolve();
@@ -194,6 +200,46 @@
   }
 
   /**
+   * 图标、表情、装饰线条被识成一两个字符时，置信度普遍偏低。
+   * 直接按置信度阈值一刀切会连真实的单个数字一起丢掉，
+   * 所以只处理三类最典型的噪声，其余交给渲染层让用户自己删改。
+   */
+  function isNoiseWord(text, confidence) {
+    const value = String(text || '');
+    if (!value) return true;
+    const conf = Number(confidence) || 0;
+    if (SYMBOL_ONLY_RE.test(value)) return true;
+    // 汉字的单字词有实际含义（「会」「的」），不按长度与置信度丢
+    if (value.length <= 2 && conf < LOW_CONFIDENCE + 15 && !CJK_RE.test(value)) return true;
+    if (value.length <= 3 && PUNCT_LEAD_RE.test(value) && conf < 60) return true;
+    return false;
+  }
+
+  /**
+   * 整行兜底：把一个行的框换成等大的词，让这一行至少划得中、复制得全。
+   * 词被置信度砍掉一部分时也用它，否则一行只露出半句，用户拿到的正文缺字。
+   */
+  function pushLineFallback(lines, lineText, box, width, height, confidence) {
+    const x = ratio(box?.x0, width);
+    const y = ratio(box?.y0, height);
+    const w = Math.max(0, ratio(box?.x1, width) - x);
+    const h = Math.max(0, ratio(box?.y1, height) - y);
+    if (w <= 0 || h <= 0) return;
+    lines.push({
+      text: lineText,
+      words: [{
+        text: lineText,
+        x: round(x, 5),
+        y: round(y, 5),
+        w: round(w, 5),
+        h: round(h, 5),
+        conf: Math.round(confidence)
+      }],
+      top: round(y, 5)
+    });
+  }
+
+  /**
    * 把 Tesseract 的 blocks / paragraphs / lines / words 拍平成「行 + 词」，
    * 坐标换算成相对整张图的 0~1 比例，上层不需要知道识别时用了多大尺寸。
    */
@@ -208,6 +254,7 @@
             const text = String(word?.text || '').replace(/\s+/g, ' ').trim();
             if (!text) continue;
             if (Number(word?.confidence || 0) < LOW_CONFIDENCE) continue;
+            if (isNoiseWord(text, word?.confidence)) continue;
             const box = word?.bbox || {};
             const x = ratio(box.x0, width);
             const y = ratio(box.y0, height);
@@ -224,32 +271,24 @@
             });
             top = Math.min(top, y);
           }
+
+          const lineText = String(line?.text || '').replace(/\s+/g, ' ').trim();
+          const lineConf = Number(line?.confidence) || 0;
           if (words.length) {
+            // 词被砍掉一大半（低对比度的小字最容易这样），整行兜底保证不漏字
+            const kept = words.map((item) => item.text.replace(/\s+/g, '')).join('');
+            const whole = lineText.replace(/\s+/g, '');
+            const partial = whole.length > kept.length && kept.length / whole.length < 0.6;
+            if (partial && lineConf >= LINE_FALLBACK_CONF) {
+              pushLineFallback(lines, lineText, line?.bbox, width, height, lineConf);
+              continue;
+            }
             lines.push({ text: words.map((item) => item.text).join(' '), words, top: round(top, 5) });
             continue;
           }
           // 词全被置信度过滤掉：整行框兜底，否则这一行在图上完全划不中
-          const lineText = String(line?.text || '').replace(/\s+/g, ' ').trim();
-          const lineConf = Number(line?.confidence) || 0;
           if (!lineText || lineConf < LINE_FALLBACK_CONF) continue;
-          const box = line?.bbox || {};
-          const x = ratio(box.x0, width);
-          const y = ratio(box.y0, height);
-          const w = Math.max(0, ratio(box.x1, width) - x);
-          const h = Math.max(0, ratio(box.y1, height) - y);
-          if (w <= 0 || h <= 0) continue;
-          lines.push({
-            text: lineText,
-            words: [{
-              text: lineText,
-              x: round(x, 5),
-              y: round(y, 5),
-              w: round(w, 5),
-              h: round(h, 5),
-              conf: Math.round(lineConf)
-            }],
-            top: round(y, 5)
-          });
+          pushLineFallback(lines, lineText, line?.bbox, width, height, lineConf);
         }
       }
     }
@@ -266,21 +305,42 @@
     return (overlapW * overlapH) / own;
   }
 
-  /** 把第二遍的补充行并进来：已经识别到的位置不再重复添加 */
+  /** 同一位置的词算重复：重叠过半一定是同一处；文字相同、重叠超过四分之一也是 */
+  function isDuplicateWord(a, b) {
+    const overlap = overlapRatio(a, b);
+    if (overlap >= 0.5) return true;
+    return overlap >= 0.25 && String(a.text || '') === String(b.text || '');
+  }
+
+  /**
+   * 把第二遍的补充行并进来：已经识别到的位置不再重复添加。
+   * 两遍识别在彩色图和灰度图上的框会略有出入，重叠四分之一以上且文字相同
+   * 的同样视为同一处，否则复制出来会出现一模一样的第二份。
+   */
   function mergeExtraLines(baseLines, extraLines, minConf = 0) {
     const taken = [];
-    baseLines.forEach((line) => (line.words || []).forEach((word) => taken.push(word)));
+    baseLines.forEach((line) => {
+      line.words = (line.words || []).filter((word) => {
+        if (taken.some((item) => isDuplicateWord(item, word))) return false;
+        taken.push(word);
+        return true;
+      });
+    });
     extraLines.forEach((line) => {
       const words = (line.words || []).filter(
         (word) =>
           Number(word.conf || 0) >= minConf &&
-          taken.every((item) => overlapRatio(item, word) <= 0.5)
+          !taken.some((item) => isDuplicateWord(item, word))
       );
       if (!words.length) return;
       words.forEach((word) => taken.push(word));
       const top = Math.min(...words.map((word) => word.y));
       baseLines.push({ text: words.map((item) => item.text).join(' '), words, top });
     });
+    // 词被整块去重后可能剩下空行，留着会多出空行高亮
+    for (let i = baseLines.length - 1; i >= 0; i -= 1) {
+      if (!baseLines[i].words?.length) baseLines.splice(i, 1);
+    }
   }
 
   /** 行按从上到下、从左到右排：渲染顺序稳定，跨行拼接也跟着正常 */
@@ -385,7 +445,9 @@
       flattenBlocks,
       mergeExtraLines,
       sortLines,
-      overlapRatio
+      overlapRatio,
+      isNoiseWord,
+      isDuplicateWord
     };
   }
 })();

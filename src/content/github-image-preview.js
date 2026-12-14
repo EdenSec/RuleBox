@@ -34,7 +34,7 @@
   const SWIPE_DISTANCE = 80;
   const DOUBLE_TAP_MS = 320;
   const ANIMATION_MS = 220;
-  const DEFAULT_HINT = '滚轮缩放 · 双击切换 · ← → 换图 · Esc 关闭';
+  const DEFAULT_HINT = '滚轮缩放 · 双击切换 · ← → 换图 · Esc 关闭 · T 识别文字';
   const TEXT_HINT = '划选文字即可复制 · 点词选中，可「选整行」· Ctrl+A 全选';
   /** 文字层缓存上限：翻很多图时不至于一直占内存 */
   const TEXT_CACHE_MAX = 12;
@@ -93,6 +93,8 @@
   let lastSelectAt = 0;
   /** 一次查看里只在第一次识别出文字时提示，翻图不反复弹 */
   let textHintShown = false;
+  /** 本次查看中用户主动要过文字：之后翻到别的图就自动跟上，别再一张张点 */
+  let ocrRequested = false;
   let builtinTranslator = null;
   let lastTranslation = '';
 
@@ -413,6 +415,40 @@
     // 选区高亮自己画：原生 ::selection 按整个行框涂色，压在网页截图上又粗又糊
     const highlight = h('canvas', { class: 'rb-gip-highlight', 'data-role': 'highlight', 'aria-hidden': 'true' });
 
+    // 识别出的全文放在右侧面板：可改、可全选、可复制，噪声就地删掉再拿走
+    const panelMeta = h('span', { class: 'rb-gip-panel-meta', 'data-role': 'panel-meta' });
+    const panelClose = h('button', {
+      type: 'button',
+      class: 'rb-gip-btn',
+      'data-role': 'panel-close',
+      title: '收起文字面板（文字层保留）',
+      'aria-label': '收起文字面板'
+    }, icon(ICONS.close));
+    const panelText = h('textarea', {
+      class: 'rb-gip-panel-text',
+      'data-role': 'panel-text',
+      spellcheck: 'false',
+      autocapitalize: 'off',
+      autocomplete: 'off',
+      placeholder: '这张图里没有识别到文字'
+    });
+    const panelCopy = h('button', { type: 'button', class: 'rb-gip-action', 'data-role': 'panel-copy' }, '复制全部');
+    const panelRetry = h('button', {
+      type: 'button',
+      class: 'rb-gip-action',
+      'data-role': 'panel-retry',
+      title: '丢掉这次的识别结果重跑一遍'
+    }, '重新识别');
+    const panel = h('div', { class: 'rb-gip-panel', 'data-role': 'panel', hidden: true }, [
+      h('div', { class: 'rb-gip-panel-head' }, [
+        h('span', { class: 'rb-gip-panel-title', text: '图中文字' }),
+        panelMeta,
+        panelClose
+      ]),
+      panelText,
+      h('div', { class: 'rb-gip-panel-foot' }, [panelCopy, panelRetry])
+    ]);
+
     host = h('div', {
       id: HOST_ID,
       class: 'rb-gip',
@@ -420,7 +456,7 @@
       'aria-modal': 'true',
       'aria-label': '图片预览',
       hidden: true
-    }, [backdrop, stage, highlight, topbar, prev, next, footer, selBar, trans, toast]);
+    }, [backdrop, stage, highlight, topbar, prev, next, footer, selBar, trans, panel, toast]);
 
     (document.body || document.documentElement).append(host);
 
@@ -460,6 +496,12 @@
       transText,
       transCopy,
       transClose,
+      panel,
+      panelMeta,
+      panelText,
+      panelCopy,
+      panelRetry,
+      panelClose,
       toast
     };
 
@@ -467,7 +509,6 @@
   }
 
   function bindUi() {
-    refs.backdrop.addEventListener('click', () => closePreview());
     refs.close.addEventListener('click', () => closePreview());
     refs.prev.addEventListener('click', (event) => {
       event.stopPropagation();
@@ -504,15 +545,18 @@
       }
       // 点图片本身不做任何事，避免双击放大时第一下就把预览关掉
       if (event.target !== refs.stage) return;
-      // 有选区时点空白只取消选区，不关灯箱
-      if (refs.selbar && !refs.selbar.hidden) {
-        clearSelection();
-        return;
-      }
-      closePreview();
+      // 空白处单击只用来取消选区：划错了能点一下重来，不会顺手把预览关掉。
+      // 关闭统一走右上角的 × 和 Esc。
+      clearSelection();
+      clearHighlight();
+      hideTextPanel();
     });
 
     refs.text.addEventListener('click', () => void toggleTextLayer());
+    refs.panelClose.addEventListener('click', hideTextPanel);
+    refs.panelCopy.addEventListener('click', () => void copyPanelText());
+    refs.panelRetry.addEventListener('click', () => void retryOcr());
+    refs.panelText.addEventListener('input', () => syncPanelMeta());
     refs.selLine.addEventListener('click', selectWholeLines);
     refs.selCopy.addEventListener('click', () => void copySelection());
     refs.selTrans.addEventListener('click', () => void translateSelection());
@@ -566,6 +610,7 @@
     host.classList.remove('is-closing');
 
     textHintShown = false;
+    ocrRequested = false;
     renderItem();
     if (!wasOpen) {
       window.requestAnimationFrame(() => {
@@ -634,8 +679,9 @@
     updateInfo();
     // 面板尺寸可能在图片解码之后才定下来，再对一次适应窗口
     onResize();
-    // 打开就识别：跟微信桌面版一样，点开图直接划词就能选中，不用先按按钮
-    void ensureTextLayer(true);
+    // 打开图片不自动识别：识别要占 CPU，大图会先卡一下。
+    // 只有用户这次查看里主动要过文字，翻到别的图才自动跟上。
+    if (ocrRequested) void ensureTextLayer(true);
   }
 
   function onImageError() {
@@ -1196,7 +1242,31 @@
     wordNodes.forEach((entry) => {
       entry.gap = gaps.get(entry.line) || 0;
     });
+    layoutWordRows();
     refreshWordHitAreas();
+  }
+
+  /**
+   * 按词框实际位置排一次逻辑行，并算出同相邻词的水平间隙。
+   * 复制时的换行与空格都按这两个值走，跟识别引擎怎么切行无关。
+   */
+  function layoutWordRows() {
+    if (!wordNodes.length || !core) return;
+    const rows = core.assignRows(wordNodes.map((entry) => ({ y: entry.y, h: entry.h })));
+    const byRow = new Map();
+    wordNodes.forEach((entry, at) => {
+      entry.row = rows[at];
+      if (!byRow.has(entry.row)) byRow.set(entry.row, []);
+      byRow.get(entry.row).push(entry);
+    });
+    byRow.forEach((list) => {
+      list.sort((a, b) => a.x - b.x);
+      list.forEach((entry, at) => {
+        const prev = list[at - 1];
+        entry.gapBefore = prev ? Math.max(0, entry.x - (prev.x + prev.w)) : 0;
+        entry.sizeBefore = prev ? Math.min(prev.h, entry.h) : entry.h;
+      });
+    });
   }
 
   /** 每行到相邻行的最小间隙；只有一行时返回空表，命中区按目标高度走 */
@@ -1242,6 +1312,69 @@
     refs.hint.textContent = TEXT_HINT;
     // 立即同步一次变换，文字层与图片从第一帧就重合
     applyTransform(false);
+    fillTextPanel();
+    showTextPanel();
+  }
+
+  /* ------------------------------ 文字面板 ------------------------------ */
+
+  /** 识别出来的全文按逻辑行填进面板，用户直接在框里改掉噪声再复制 */
+  function fillTextPanel() {
+    if (!refs?.panelText) return;
+    const list = orderedWords().map((entry) => ({
+      ...entry,
+      text: String(entry.node.textContent || '')
+    }));
+    refs.panelText.value = composeWords(list);
+    syncPanelMeta();
+  }
+
+  function syncPanelMeta() {
+    const value = String(refs?.panelText?.value || '');
+    if (!refs?.panelMeta) return;
+    const lines = value ? value.split('\n').length : 0;
+    refs.panelMeta.textContent = value ? `${lines} 行 · ${value.length} 字` : '';
+  }
+
+  /** 面板打开时给图片让出右侧空间，宽屏下图片仍然完整露出来 */
+  function syncPanelLayout() {
+    if (!refs) return;
+    const visible = Boolean(refs.panel && !refs.panel.hidden);
+    refs.host.classList.toggle('has-textpanel', visible);
+    onResize();
+  }
+
+  function showTextPanel() {
+    if (!refs?.panel) return;
+    refs.panel.hidden = false;
+    syncPanelLayout();
+  }
+
+  function hideTextPanel() {
+    if (!refs?.panel || refs.panel.hidden) return;
+    refs.panel.hidden = true;
+    syncPanelLayout();
+  }
+
+  async function copyPanelText() {
+    const value = String(refs?.panelText?.value || '').trim();
+    if (!value) {
+      toast('面板里还没有文字');
+      return;
+    }
+    const ok = await copyText(value);
+    toast(ok ? `已复制 ${value.length} 字` : '复制失败，请手动全选复制');
+  }
+
+  /** 重新识别：丢掉这张图的缓存，再跑一遍 */
+  async function retryOcr() {
+    if (!open || !naturalWidth || text.loading) return;
+    const source = ocrSourceFor(gallery[index]);
+    if (source) textCache.delete(source);
+    clearTextLayer();
+    ocrRequested = true;
+    toast('正在重新识别…', 3000);
+    await ensureTextLayer(false);
   }
 
   /** 关掉文字层方便纯看图；识别结果留在缓存里，再打开不用重新识别 */
@@ -1251,6 +1384,7 @@
     wordNodes = [];
     clearSelection();
     clearHighlight();
+    hideTextPanel();
     if (!refs) return;
     refs.textlayer.replaceChildren();
     refs.textlayer.hidden = true;
@@ -1261,6 +1395,8 @@
     refs.text.setAttribute('aria-pressed', 'false');
     refs.text.title = '识别图片文字，可直接划选复制（T）';
     refs.hint.textContent = DEFAULT_HINT;
+    refs.panelText.value = '';
+    if (refs.panelMeta) refs.panelMeta.textContent = '';
   }
 
   /** 清掉画布上的选区：只在选区落在文字层里时才动，别影响页面自己的选区 */
@@ -1287,28 +1423,55 @@
   /* ------------------------------ 选区操作条 ------------------------------ */
 
   /**
-   * 按行把选中的词拼回文字：浏览器原生选区不会自己补空格与换行。
+   * 按逻辑行从上到下、行内从左到右排一遍，复制顺序才跟人读的一致。
+   * 引擎给的行号只用来渲染，复制一律按词框位置重排。
+   */
+  function orderedWords() {
+    return wordNodes.slice().sort((a, b) => (a.row - b.row) || (a.x - b.x));
+  }
+
+  /** 同一逻辑行里两个词之间的水平间隙（图片像素）；跨行按 0 算 */
+  function gapBetween(from, to) {
+    if (!from || !to || from.row !== to.row) return 0;
+    return Math.max(0, to.x - (from.x + from.w));
+  }
+
+  /**
+   * 把一串词拼成可粘贴的文本：行号变了就换行，同一行按原图间隙补空格。
+   * 划词、自绘拖选、文字面板三处都走这一份，口径不会再各算一套。
+   */
+  function composeWords(words) {
+    let output = '';
+    let previous = null;
+    (Array.isArray(words) ? words : []).forEach((word) => {
+      const value = String(word?.text || '');
+      if (!value) return;
+      if (previous && word.row !== previous.row) {
+        output += '\n';
+      } else if (output) {
+        const gap = previous ? gapBetween(previous, word) : 0;
+        const size = Math.min(previous?.h || word.h || 1, word.h || 1);
+        if (core.needsSpace(output, value, gap, size)) output += ' ';
+      }
+      output += value;
+      previous = word;
+    });
+    return output.trim();
+  }
+
+  /**
+   * 按词把选中的部分拼回文字：浏览器原生选区不会自己补空格与换行。
    * 每个词只取真正划到的那几个字——之前整词取用，划 "Alice" 会把整块
    * "Alice Wang" 一起复制出去。
    */
   function selectionToText(range) {
-    const layer = refs?.textlayer;
-    if (!layer) return '';
-    let output = '';
-    let previousLine = -1;
-    layer.querySelectorAll('.rb-gip-word').forEach((node) => {
-      const value = core.clipWordText(range, node);
-      if (!value) return;
-      const line = Number(node.dataset.line);
-      if (previousLine >= 0 && line !== previousLine) {
-        output += '\n';
-      } else if (output && core.shouldJoinWithSpace(output, value)) {
-        output += ' ';
-      }
-      output += value;
-      previousLine = line;
+    if (!refs?.textlayer) return '';
+    const picked = [];
+    orderedWords().forEach((entry) => {
+      const value = core.clipWordText(range, entry.node);
+      if (value) picked.push({ ...entry, text: value });
     });
-    return output.trim();
+    return composeWords(picked);
   }
 
   function hideSelbar() {
@@ -1605,22 +1768,16 @@
     paintPicks(picks);
   }
 
-  /** 按行拼接自绘选中的词段，空格规则与原生选区保持一致 */
+  /** 按逻辑行拼接自绘选中的词段，空格规则与划词完全一致 */
   function composePicks(picks) {
-    let output = '';
-    let previousLine = -1;
-    picks.forEach(({ entry, from, to }) => {
-      const value = String(entry.node.textContent || '').slice(from, to);
-      if (!value) return;
-      if (previousLine >= 0 && entry.line !== previousLine) {
-        output += '\n';
-      } else if (output && core.shouldJoinWithSpace(output, value)) {
-        output += ' ';
-      }
-      output += value;
-      previousLine = entry.line;
-    });
-    return output.trim();
+    const list = (Array.isArray(picks) ? picks : [])
+      .map(({ entry, from, to }) => ({
+        ...entry,
+        text: String(entry.node.textContent || '').slice(from, to)
+      }))
+      .filter((item) => item.text)
+      .sort((a, b) => (a.row - b.row) || (a.x - b.x));
+    return composeWords(list);
   }
 
   /** 松手：把自绘的选区落成一次原生 Range，复制与翻译都走原来的逻辑 */
@@ -1660,23 +1817,34 @@
 
   /* ------------------------------ 识别 ------------------------------ */
 
-  /** 工具栏的文字按钮：关掉文字层方便纯看图，再点一次直接从缓存恢复 */
+  /**
+   * 工具栏的文字按钮。
+   * 识别按需触发：打开图片时不跑引擎，图大时先卡几秒不值得；
+   * 用户点过一次之后，本次查看里翻到别的图会自动跟上（ocrRequested）。
+   * 文字层开着但面板收起了，再点一次只把面板叫回来。
+   */
   async function toggleTextLayer() {
     if (!open || !naturalWidth || text.loading) return;
     if (text.enabled) {
-      clearTextLayer();
+      if (refs.panel?.hidden) showTextPanel();
+      else clearTextLayer();
       return;
     }
     if (!ocrSourceFor(gallery[index])) {
       toast('取不到图片地址，这张图暂不支持识别');
       return;
     }
+    ocrRequested = true;
+    if (!textHintShown) {
+      textHintShown = true;
+      toast('正在识别图中文字…', 3000);
+    }
     await ensureTextLayer(false);
   }
 
   /**
-   * 打开图片就自动识别：跟微信桌面版一样，点开图直接划词，不用先按任何按钮。
-   * 同一张图识别过一次就复用，来回切图不会反复跑引擎。
+   * 运行一次文字识别：同一张图只跑一次，结果按图片地址缓存，来回切图不会重复跑引擎。
+   * auto 为 true 表示是翻图时自动补跑，失败与“没识别到文字”都不打扰用户。
    */
   async function ensureTextLayer(auto) {
     if (!open || !naturalWidth || text.loading || text.enabled) return;
@@ -1712,10 +1880,6 @@
       }
       textCache.set(source, result);
       applyTextLayer(result);
-      if (auto && !textHintShown) {
-        textHintShown = true;
-        toast('图中文字可以直接划选复制', 2800);
-      }
     } catch (error) {
       if (open && token === loadToken) toast(error?.message || '文字识别失败，请稍后重试', 3200);
     } finally {
@@ -1835,6 +1999,15 @@
 
   function onKeyDown(event) {
     if (!open) return;
+    // 光标在文字面板里时，输入、全选、方向键都该按输入框的规矩来
+    if (isTextField(event.target)) {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        hideTextPanel();
+      }
+      return;
+    }
     if (event.key === 'Tab') {
       trapFocus(event);
       return;
@@ -1859,9 +2032,10 @@
     switch (event.key) {
       case 'Escape':
         event.preventDefault();
-        // 先关译文，再清选区，都没有才关灯箱
+        // 逐层退：先关译文，再清选区，再收面板，都没有才关预览
         if (refs.trans && !refs.trans.hidden) hideTranslate();
         else if (refs.selbar && !refs.selbar.hidden) clearSelection();
+        else if (refs.panel && !refs.panel.hidden) hideTextPanel();
         else closePreview();
         break;
       case 'ArrowLeft':
@@ -1987,6 +2161,7 @@
     selectingDrag = false;
     dragSelect = null;
     dragCommit = null;
+    ocrRequested = false;
     window.clearTimeout(animationTimer);
     refs.stage.classList.remove('is-grabbing');
 
@@ -2034,6 +2209,13 @@
     document.documentElement.style.overflow = scrollLock.overflow;
     if (document.body) document.body.style.paddingRight = scrollLock.paddingRight;
     scrollLock = null;
+  }
+
+  /** 光标是不是落在输入类控件里：这时候快捷键要让位给输入框自己 */
+  function isTextField(node) {
+    if (!(node instanceof HTMLElement)) return false;
+    const tag = node.tagName;
+    return tag === 'TEXTAREA' || tag === 'INPUT' || node.isContentEditable;
   }
 
   function round(value, digits = 2) {

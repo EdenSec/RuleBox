@@ -55,6 +55,49 @@ test('识别结果按行拍平，坐标换算成整图比例', () => {
   assert.equal(lines[0].top, 0.05);
 });
 
+test('一行只保住半句时用整行兜底，正文不再缺字', () => {
+  const blocks = [
+    {
+      paragraphs: [
+        {
+          lines: [
+            {
+              // 浅灰小字：前半句置信度够，后半句被逐词判低置信，整行仍然可信
+              text: '这条消息已撤回',
+              confidence: 78,
+              bbox: { x0: 100, y0: 500, x1: 700, y1: 540 },
+              words: [
+                word('这条消息', 82, 100, 500, 400, 540),
+                word('已', 12, 410, 500, 470, 540),
+                word('撤回', 14, 480, 500, 700, 540)
+              ]
+            },
+            {
+              // 只丢了一小段，保留逐词结果，划词粒度更细
+              text: 'Alice Wang 邀请',
+              confidence: 90,
+              bbox: { x0: 100, y0: 100, x1: 400, y1: 140 },
+              words: [
+                word('Alice', 92, 100, 100, 180, 140),
+                word('Wang', 88, 200, 100, 300, 140),
+                word('邀请', 10, 310, 100, 400, 140)
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ];
+  const lines = ocr.flattenBlocks(blocks, WIDTH, HEIGHT);
+  assert.equal(lines.length, 2);
+  const whole = lines.find((line) => line.text.includes('撤回'));
+  assert.equal(whole.words.length, 1);
+  assert.equal(whole.words[0].text, '这条消息已撤回');
+  const partial = lines.find((line) => line.text.includes('Alice'));
+  assert.equal(partial.words.length, 2);
+  assert.equal(partial.text, 'Alice Wang');
+});
+
 test('词置信度太低时用整行框兜底，整行也不可信才丢掉', () => {
   const blocks = [
     {
@@ -123,6 +166,33 @@ test('重叠比例按面积较小的一方算，完全错开不算重复', () =>
   assert.equal(ocr.overlapRatio(a, { x: 0.5, y: 0.1, w: 0.2, h: 0.1 }), 0);
   // 大部分重叠视为同一处
   assert.ok(ocr.overlapRatio(a, { x: 0.11, y: 0.1, w: 0.2, h: 0.1 }) > 0.5);
+});
+
+test('装饰符号与图标误识的文字当噪声丢掉，真实内容保留', () => {
+  // 竖线、圆点这类装饰被识成纯符号
+  assert.equal(ocr.isNoiseWord('|', 90), true);
+  assert.equal(ocr.isNoiseWord('·', 80), true);
+  // 图标被识成一两个低置信字母
+  assert.equal(ocr.isNoiseWord('y', 30), true);
+  assert.equal(ocr.isNoiseWord("'y", 45), true);
+  // 真实内容：单个数字、单个大写键名、正常词都保留
+  assert.equal(ocr.isNoiseWord('9', 88), false);
+  assert.equal(ocr.isNoiseWord('B', 72), false);
+  assert.equal(ocr.isNoiseWord('Alice', 90), false);
+  assert.equal(ocr.isNoiseWord('重新编辑', 88), false);
+  assert.equal(ocr.isNoiseWord('', 90), true);
+});
+
+test('同一位置文字相同也算重复，位置略偏不会复制出第二份', () => {
+  const a = { text: 'Alice', x: 0.1, y: 0.1, w: 0.1, h: 0.02 };
+  // 两遍识别的框略有出入，重叠三成左右，文字一样
+  assert.equal(ocr.isDuplicateWord(a, { text: 'Alice', x: 0.118, y: 0.102, w: 0.1, h: 0.02 }), true);
+  // 同一处但识别成不同的字，仍然只留一份，避免同一行出现两个近似的词
+  assert.equal(ocr.isDuplicateWord(a, { text: 'Alicf', x: 0.118, y: 0.102, w: 0.1, h: 0.02 }), true);
+  // 只擦到一点边、文字又不相同，当成两个不同的词
+  assert.equal(ocr.isDuplicateWord(a, { text: 'Alicf', x: 0.17, y: 0.1, w: 0.1, h: 0.02 }), false);
+  // 位置完全错开的同名文字是图上真有两处
+  assert.equal(ocr.isDuplicateWord(a, { text: 'Alice', x: 0.6, y: 0.1, w: 0.1, h: 0.02 }), false);
 });
 
 test('行按从上到下排序，同一高度的按从左到右', () => {

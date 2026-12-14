@@ -245,6 +245,36 @@ test('拼接规则与查看器共用一套：西文补空格，中文与标点�
   assert.equal(core.shouldJoinWithSpace('', 'Wang'), false);
 });
 
+test('逻辑行按词框垂直位置重排，不看识别引擎切的行', () => {
+  // 引擎把「重新编辑」和同一块里的人名并进了一行，垂直位置其实差一整行
+  const rows = core.assignRows([
+    { y: 100, h: 20 },
+    { y: 140, h: 20 },
+    { y: 104, h: 18 },
+    { y: 180, h: 20 }
+  ]);
+  assert.deepEqual(Array.from(rows), [0, 1, 0, 2]);
+  // 同一行的两个词框高度略有出入，仍然归到同一行
+  assert.deepEqual(Array.from(core.assignRows([{ y: 50, h: 20 }, { y: 52, h: 24 }])), [0, 0]);
+  assert.deepEqual(Array.from(core.assignRows([])), []);
+});
+
+test('同行空格看原图间隙：分开的两段补空格，紧邻不加', () => {
+  // 西文单词之间一律补
+  assert.equal(core.needsSpace('Alice', 'Wang', 1, 20), true);
+  // 中文之间不补，字距宽一点也不补
+  assert.equal(core.needsSpace('重新', '编辑', 1, 20), false);
+  assert.equal(core.needsSpace('重新', '编辑', 6, 20), false);
+  // 拉开一整个字宽以上（表格分栏）才当两段
+  assert.equal(core.needsSpace('姓名', '年龄', 30, 20), true);
+  // 中英交界补空格，跟中文排版惯例一致
+  assert.equal(core.needsSpace('重新编辑', 'Alice', 1, 20), true);
+  assert.equal(core.needsSpace('编辑于', '05:16', 8, 20), true);
+  // 标点两侧永远不加
+  assert.equal(core.needsSpace('你好', '，世界', 9, 20), false);
+  assert.equal(core.needsSpace('', 'Alice', 9, 20), false);
+});
+
 test('词框命中留白：屏幕字太小时补足，但不越过行距', () => {
   // 914×2000 的截图在 22% 下，一行字在屏幕上不到三像素，留白要补到十几个屏幕像素
   assert.equal(core.wordHitPad({ height: 11, lineGap: 60, scale: 0.22 }), 24);
