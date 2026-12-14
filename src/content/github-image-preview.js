@@ -35,7 +35,7 @@
   const DOUBLE_TAP_MS = 320;
   const ANIMATION_MS = 220;
   const DEFAULT_HINT = '滚轮缩放 · 双击切换 · ← → 换图 · Esc 关闭';
-  const TEXT_HINT = '直接划选图中文字，或点一下选中整词 · Ctrl+A 全选';
+  const TEXT_HINT = '划选文字即可复制 · 点词选中，可「选整行」· Ctrl+A 全选';
   /** 文字层缓存上限：翻很多图时不至于一直占内存 */
   const TEXT_CACHE_MAX = 12;
 
@@ -371,6 +371,7 @@
 
     // 选中文字后浮在选区上方的操作条，划完就出现
     const selStatus = h('span', { class: 'rb-gip-sel-status', 'data-role': 'sel-status' });
+    const selLine = h('button', { type: 'button', class: 'rb-gip-action', 'data-role': 'sel-line', title: '把选区扩到整行' }, '选整行');
     const selCopy = h('button', { type: 'button', class: 'rb-gip-action', 'data-role': 'sel-copy' }, '复制');
     const selTrans = h('button', { type: 'button', class: 'rb-gip-action', 'data-role': 'sel-trans' }, '翻译');
     const selBar = h('div', {
@@ -379,7 +380,7 @@
       role: 'toolbar',
       'aria-label': '选中文字操作',
       hidden: true
-    }, [selStatus, selCopy, selTrans]);
+    }, [selStatus, selLine, selCopy, selTrans]);
 
     const transText = h('p', { class: 'rb-gip-trans-text', 'data-role': 'trans-text' });
     const transCopy = h('button', { type: 'button', class: 'rb-gip-action', 'data-role': 'trans-copy' }, '复制译文');
@@ -441,6 +442,7 @@
       textlayer,
       selbar: selBar,
       selStatus,
+      selLine,
       selCopy,
       selTrans,
       trans,
@@ -478,11 +480,19 @@
     refs.errorOpen.addEventListener('click', openOriginal);
     // stage 铺满可视区，空白处点击由它接住；拖动结束后的 click 不当作关闭
     refs.stage.addEventListener('click', (event) => {
-      if (event.target !== refs.stage) return;
+      if (event.target !== refs.stage && event.target !== refs.img) return;
       if (Date.now() - lastDragEnd < 300) return;
       // 划词松手时浏览器会按“按下与松开位置的共同祖先”补一个 click，这里不当成点空白，
       // 否则一松手选区就被清掉，复制 / 翻译按钮根本点不到
       if (Date.now() - lastSelectAt < 800) return;
+      // 点得离某个词很近（小字在适应比例下就这么大）就选中它，别当成点空白
+      const near = pickWordNear(event.clientX, event.clientY);
+      if (near) {
+        selectWords([near]);
+        return;
+      }
+      // 点图片本身不做任何事，避免双击放大时第一下就把预览关掉
+      if (event.target !== refs.stage) return;
       // 有选区时点空白只取消选区，不关灯箱
       if (refs.selbar && !refs.selbar.hidden) {
         clearSelection();
@@ -492,6 +502,7 @@
     });
 
     refs.text.addEventListener('click', () => void toggleTextLayer());
+    refs.selLine.addEventListener('click', selectWholeLines);
     refs.selCopy.addEventListener('click', () => void copySelection());
     refs.selTrans.addEventListener('click', () => void translateSelection());
     // 点操作条上的按钮时保住选区，别让 mousedown 把选中清掉
@@ -1104,15 +1115,12 @@
    * 蓝底高亮、双击选词、Shift 扩展、Ctrl+C 都是浏览器原生行为。
    */
   let wordNodes = [];
-  /** 相邻两行的最小间距（图片原始像素），用来限制词框上下留白不串行 */
-  let hitGap = 0;
 
   function renderTextLayer() {
     const layer = refs?.textlayer;
     if (!layer) return;
     layer.replaceChildren();
     wordNodes = [];
-    hitGap = 0;
     if (!naturalWidth || !naturalHeight) return;
     layer.style.width = `${naturalWidth}px`;
     layer.style.height = `${naturalHeight}px`;
@@ -1142,27 +1150,34 @@
         const measured = measureText(value, `${round(fontSize)}px ${TEXT_FONT_STACK}`);
         if (measured > 0) node.style.transform = `scaleX(${round(width / measured, 4)})`;
         fragment.append(node);
-        wordNodes.push({ node, height });
+        wordNodes.push({ node, line: li, height, gap: 0, x: left, y: topPx, w: width, h: height });
         top = Math.min(top, topPx);
         bottom = Math.max(bottom, topPx + height);
       });
-      if (Number.isFinite(top) && Number.isFinite(bottom)) lineBoxes.push({ top, bottom });
+      if (Number.isFinite(top) && Number.isFinite(bottom)) lineBoxes.push({ li, top, bottom });
     });
     layer.append(fragment);
-    hitGap = measureLineGap(lineBoxes);
+    const gaps = measureLineGaps(lineBoxes);
+    wordNodes.forEach((entry) => {
+      entry.gap = gaps.get(entry.line) || 0;
+    });
     refreshWordHitAreas();
   }
 
-  /** 行距取相邻两行上下边界的最小正值；只有一行时留空，命中区按目标高度走 */
-  function measureLineGap(boxes) {
-    if (!Array.isArray(boxes) || boxes.length < 2) return 0;
+  /** 每行到相邻行的最小间隙；只有一行时返回空表，命中区按目标高度走 */
+  function measureLineGaps(boxes) {
+    const gaps = new Map();
+    if (!Array.isArray(boxes) || !boxes.length) return gaps;
     const sorted = [...boxes].sort((a, b) => a.top - b.top);
-    let gap = Infinity;
-    for (let i = 1; i < sorted.length; i += 1) {
-      const value = sorted[i].top - sorted[i - 1].bottom;
-      if (value > 0) gap = Math.min(gap, value);
-    }
-    return Number.isFinite(gap) ? gap : 0;
+    sorted.forEach((box, i) => {
+      const prev = sorted[i - 1];
+      const next = sorted[i + 1];
+      const above = prev ? box.top - prev.bottom : 0;
+      const below = next ? next.top - box.bottom : 0;
+      const values = [above, below].filter((value) => value > 0);
+      gaps.set(box.li, values.length ? Math.min(...values) : 0);
+    });
+    return gaps;
   }
 
   /**
@@ -1173,7 +1188,7 @@
     if (!wordNodes.length || !core) return;
     const padX = `${round(core.wordHitPadX(scale))}px`;
     wordNodes.forEach((entry) => {
-      const padY = core.wordHitPad({ height: entry.height, lineGap: hitGap, scale });
+      const padY = core.wordHitPad({ height: entry.height, lineGap: entry.gap, scale });
       entry.node.style.setProperty('--rb-pad-y', `${round(padY)}px`);
       entry.node.style.setProperty('--rb-pad-x', padX);
     });
@@ -1199,7 +1214,6 @@
     text.enabled = false;
     text.lines = [];
     wordNodes = [];
-    hitGap = 0;
     clearSelection();
     if (!refs) return;
     refs.textlayer.replaceChildren();
@@ -1305,6 +1319,20 @@
     refs.selbar.style.top = `${round(top)}px`;
   }
 
+  /** 选中给定的词节点（按 DOM 顺序连续的一段） */
+  function selectWords(nodes) {
+    const list = (Array.isArray(nodes) ? nodes : []).filter(Boolean);
+    if (!list.length) return;
+    const selection = window.getSelection();
+    if (!selection) return;
+    const range = document.createRange();
+    range.setStartBefore(list[0]);
+    range.setEndAfter(list[list.length - 1]);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    onSelectionChange();
+  }
+
   /**
    * 点一下词就选中整个词。
    * 适应窗口时一行字在屏幕上可能只有两三像素，拖选很难对准，
@@ -1321,11 +1349,46 @@
     // 刚拖选完的那一段保留用户的选区，不要换成单个词
     if (!selection.isCollapsed && refs.textlayer.contains(selection.anchorNode)) return;
     if (Date.now() - lastDragEnd < 300) return;
-    const range = document.createRange();
-    range.selectNodeContents(node);
-    selection.removeAllRanges();
-    selection.addRange(range);
-    onSelectionChange();
+    selectWords([node]);
+  }
+
+  /** 把选区扩到它覆盖到的整行：一行里有 Alice 和 Wang 两个词，一次就能整行复制 */
+  function selectWholeLines() {
+    if (!open || !refs || !text.enabled) return;
+    const selection = window.getSelection();
+    if (!selection || selection.isCollapsed || !selection.rangeCount) return;
+    const range = selection.getRangeAt(0);
+    const nodes = [...refs.textlayer.querySelectorAll('.rb-gip-word')];
+    const lines = new Set();
+    nodes.forEach((node) => {
+      if (core.clipWordText(range, node)) lines.add(node.dataset.line);
+    });
+    if (!lines.size) return;
+    selectWords(nodes.filter((node) => lines.has(node.dataset.line)));
+  }
+
+  /** 小字在屏幕上只有两三像素高，屏幕上离词框这么近也算点中 */
+  const NEAR_WORD_PX = 10;
+
+  function pickWordNear(clientX, clientY) {
+    if (!open || !text.enabled || !wordNodes.length || rotation) return null;
+    const layer = refs?.textlayer;
+    if (!layer) return null;
+    // 用文字层自己的外框换算：它和图片共用同一串变换，左上角就是图片左上角
+    const box = layer.getBoundingClientRect();
+    if (!box.width || !box.height) return null;
+    const localX = (clientX - box.left) / scale;
+    const localY = (clientY - box.top) / scale;
+    const tolerance = NEAR_WORD_PX / Math.max(scale, 0.01);
+    let best = null;
+    wordNodes.forEach((entry) => {
+      const dx = Math.max(entry.x - localX, 0, localX - (entry.x + entry.w));
+      const dy = Math.max(entry.y - localY, 0, localY - (entry.y + entry.h));
+      const distance = Math.hypot(dx, dy);
+      if (distance > tolerance) return;
+      if (!best || distance < best.distance) best = { entry, distance };
+    });
+    return best ? best.entry.node : null;
   }
 
   /* ------------------------------ 识别 ------------------------------ */

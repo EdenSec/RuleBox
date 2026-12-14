@@ -33,11 +33,10 @@
    * 自动分页（默认的 PSM 3）会把气泡、彩色底上的文字当成图片整块跳过。
    */
   const PSM_BLOCK = '6';
-  /** 稀疏模式兜底：海报、商品图这类零散文字，单块模式容易漏 */
+  /** 稀疏模式兜底：海报、商品图、彩色气泡这类零散文字，单块模式容易漏 */
   const PSM_SPARSE = '11';
-  /** 第一遍字符数 / 词数低于该值时，再补一遍稀疏模式并合并 */
-  const WEAK_TEXT_LENGTH = 40;
-  const WEAK_WORD_COUNT = 10;
+  /** 第二遍只为补漏，只收置信度够高的词，避免把图标当成字 */
+  const SPARSE_MIN_CONF = 35;
 
   let enginePromise = null;
   let queue = Promise.resolve();
@@ -165,6 +164,26 @@
     return canvas;
   }
 
+  /**
+   * 灰度副本：彩色底（绿色气泡、彩色海报）上的字在彩色图上容易被
+   * 版面分析当图片跳过，转灰度后二值化更稳定，稀疏模式那一遍用这张。
+   */
+  function toGrayCanvas(canvas) {
+    const gray = document.createElement('canvas');
+    gray.width = canvas.width;
+    gray.height = canvas.height;
+    const context = gray.getContext('2d');
+    if (!context) return canvas;
+    try {
+      // Chrome 支持 canvas 滤镜；不支持时退回原图，识别效果退化但不报错
+      context.filter = 'grayscale(1)';
+      context.drawImage(canvas, 0, 0);
+    } finally {
+      context.filter = 'none';
+    }
+    return gray;
+  }
+
   /* ------------------------------ 结果整理 ------------------------------ */
 
   function ratio(value, total) {
@@ -248,12 +267,14 @@
   }
 
   /** 把第二遍的补充行并进来：已经识别到的位置不再重复添加 */
-  function mergeExtraLines(baseLines, extraLines) {
+  function mergeExtraLines(baseLines, extraLines, minConf = 0) {
     const taken = [];
     baseLines.forEach((line) => (line.words || []).forEach((word) => taken.push(word)));
     extraLines.forEach((line) => {
       const words = (line.words || []).filter(
-        (word) => taken.every((item) => overlapRatio(item, word) <= 0.5)
+        (word) =>
+          Number(word.conf || 0) >= minConf &&
+          taken.every((item) => overlapRatio(item, word) <= 0.5)
       );
       if (!words.length) return;
       words.forEach((word) => taken.push(word));
@@ -271,10 +292,6 @@
       const bx = Number(b.words?.[0]?.x) || 0;
       return ax - bx;
     });
-  }
-
-  function countWords(lines) {
-    return lines.reduce((total, line) => total + (Array.isArray(line?.words) ? line.words.length : 0), 0);
   }
 
   function round(value, digits) {
@@ -305,25 +322,20 @@
     const bitmap = await decodeImage(blob);
     const canvas = toCanvas(bitmap);
     const size = { width: canvas.width, height: canvas.height };
-    const dataUrl = canvas.toDataURL('image/png');
+    const colorUrl = canvas.toDataURL('image/png');
+    const grayCanvas = toGrayCanvas(canvas);
+    const grayUrl = grayCanvas === canvas ? colorUrl : grayCanvas.toDataURL('image/png');
 
     const worker = await getEngine();
-    const primary = await runPass(worker, dataUrl, PSM_BLOCK, size);
-    let text = primary.text;
+    // 第一遍按截图排版走单块模式；第二遍在灰度图上用稀疏模式补彩色底、零散处的字
+    const primary = await runPass(worker, colorUrl, PSM_BLOCK, size);
+    const extra = await runPass(worker, grayUrl, PSM_SPARSE, size).catch(() => null);
+    if (extra) mergeExtraLines(primary.lines, extra.lines, SPARSE_MIN_CONF);
 
-    // 单块模式认出的内容太少，再补一遍稀疏模式并合并：
-    // 商品图、海报这类零散文字，单块模式常常只拿到一两行
-    if (text.length < WEAK_TEXT_LENGTH || countWords(primary.lines) < WEAK_WORD_COUNT) {
-      const extra = await runPass(worker, dataUrl, PSM_SPARSE, size).catch(() => null);
-      if (extra) {
-        mergeExtraLines(primary.lines, extra.lines);
-        if (extra.text.length > text.length) text = extra.text;
-      }
-    }
-
+    const extraText = String(extra?.text || '');
     return {
       ok: true,
-      text,
+      text: extraText.length > primary.text.length ? extraText : primary.text,
       lines: sortLines(primary.lines),
       width: size.width,
       height: size.height,
@@ -373,8 +385,7 @@
       flattenBlocks,
       mergeExtraLines,
       sortLines,
-      overlapRatio,
-      countWords
+      overlapRatio
     };
   }
 })();

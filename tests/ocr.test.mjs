@@ -88,7 +88,7 @@ test('词置信度太低时用整行框兜底，整行也不可信才丢掉', ()
   assert.equal(lines[0].words[0].conf, 70);
 });
 
-test('第二遍补充结果只补没识别到的位置', () => {
+test('第二遍补充结果只补没识别到的位置，并过滤低置信噪声', () => {
   const base = [
     {
       text: 'Alice',
@@ -98,17 +98,19 @@ test('第二遍补充结果只补没识别到的位置', () => {
   ];
   const extra = [
     {
-      text: 'Alice 百事可乐',
+      text: 'Alice 百事可乐 会',
       top: 0.05,
       words: [
         // 与第一遍同一处文字，重复
         { text: 'Alice', x: 0.1, y: 0.05, w: 0.08, h: 0.02, conf: 90 },
         // 第一遍漏掉的绿色气泡文字
-        { text: '百事可乐', x: 0.6, y: 0.9, w: 0.1, h: 0.02, conf: 93 }
+        { text: '百事可乐', x: 0.6, y: 0.9, w: 0.1, h: 0.02, conf: 93 },
+        // 状态栏图标被误读成字，置信度不够高，不收
+        { text: '会', x: 0.3, y: 0.02, w: 0.02, h: 0.02, conf: 22 }
       ]
     }
   ];
-  ocr.mergeExtraLines(base, extra);
+  ocr.mergeExtraLines(base, extra, 35);
   assert.equal(base.length, 2);
   assert.equal(base[1].words.length, 1);
   assert.equal(base[1].words[0].text, '百事可乐');
@@ -135,9 +137,4 @@ test('行按从上到下排序，同一高度的按从左到右', () => {
   assert.equal(sorted[2].top, 0.5);
   // 不改动原数组，缓存里的顺序保持稳定
   assert.equal(lines[0].top, 0.5);
-});
-
-test('词数统计用于判断要不要补第二遍识别', () => {
-  assert.equal(ocr.countWords([]), 0);
-  assert.equal(ocr.countWords([{ words: [{}, {}] }, { words: [{}] }, {}]), 3);
 });

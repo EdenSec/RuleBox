@@ -2,7 +2,7 @@
 
 <div align="center">
 
-![Version](https://img.shields.io/badge/version-2.8.21-blue) ![Chrome](https://img.shields.io/badge/Chrome-116%2B-green) ![Edge](https://img.shields.io/badge/Edge-116%2B-green) ![Manifest](https://img.shields.io/badge/Manifest-V3-3fb950) ![License](https://img.shields.io/badge/license-MIT-3fb950) ![Build](https://img.shields.io/badge/build-none-3fb950) ![Backend](https://img.shields.io/badge/backend-none-3fb950) ![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)
+![Version](https://img.shields.io/badge/version-2.8.22-blue) ![Chrome](https://img.shields.io/badge/Chrome-116%2B-green) ![Edge](https://img.shields.io/badge/Edge-116%2B-green) ![Manifest](https://img.shields.io/badge/Manifest-V3-3fb950) ![License](https://img.shields.io/badge/license-MIT-3fb950) ![Build](https://img.shields.io/badge/build-none-3fb950) ![Backend](https://img.shields.io/badge/backend-none-3fb950) ![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)
 
 **面向网络安全工程师的浏览器速取面板** — 测绘语法、安全测试 Payload、聚合查询、AI 助手、中英翻译、加解密工具箱、笔记本与 GitHub 图片预览，收进一个面板，一键复制。
 
@@ -32,6 +32,14 @@
 - 🖼️ **GitHub 图片预览**：在 GitHub 的 README、Issue、PR、Wiki 与 Gist 里点图片就地放大，不再跳到图片地址或 blob 页；支持滚轮 / 双指缩放、拖拽、旋转、同页多图切换与缩略图条、下载、复制地址和键盘快捷键，界面跟 GitHub 暗色阅读节奏一致；图片里有文字时，打开就直接划选复制，或对选中的部分翻译（跟微信桌面版一致）
 
 目前内置 **963 条语法、540 条 Payload、20 条 AI 提示词**，全部可搜索、可筛选、可收藏。
+
+### v2.8.22 修复：彩色底上的中文与「整行一次复制」
+
+- **中文漏识别找到根因**：拿一张聊天截图实测，彩色气泡里的中文在单块模式下完全不出字（气泡被当成图片整块跳过）。现在第二遍改在**灰度图**上用稀疏模式跑，同一张图能认出气泡里的四个字，置信度 92～96；两遍结果按位置去重合并，第二遍只收置信度 35 以上的词，避免把状态栏图标当成字
+- **点得中才算**：小字在适应比例下只有两三像素高，现在屏幕上离词框 10 像素以内都算点中，点歪一点也能选中那行字
+- **留白按行算**：之前用全图最小行距限制所有词框，行距大的地方也跟着变得很窄；现在每行按自己相邻行的间隙算，气泡那种孤立的一行能补足命中区
+- **新增「选整行」**：点任意词选中它，再点操作条上的「选整行」，一行里的多个词（比如 Alice Wang）一次选中复制，不用放大后一段段划
+- **新增回归**：灰度补漏的合并门槛（同一处不重复、低置信不收）加入测试（共 86 项）
 
 ### v2.8.21 修复：图上划词只取划到的那几个字
 
