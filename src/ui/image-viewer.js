@@ -532,6 +532,8 @@ function onPointerDown(event) {
   const target = event.target;
   if (target instanceof Element) {
     if (target.closest('.rb-gip-btn, .rb-gip-nav, .rb-gip-selbar, .rb-gip-trans')) return;
+    // 开始新的划选 / 拖动前先把浮条收起来，别压着图挡手，松手后按新选区再出现
+    if (refs.selbar && !refs.selbar.hidden) hideSelbar();
     // 点在识别出来的词上就交给浏览器原生选区，既不拦事件也不拖图
     if (target.closest('.rb-gip-word')) {
       lastSelectAt = Date.now();
@@ -848,9 +850,12 @@ function onSelectionChange() {
   const barHeight = refs.selbar.offsetHeight;
   const maxLeft = Math.max(8, window.innerWidth - barWidth - 8);
   const left = Math.min(Math.max(8, picked.rect.left + picked.rect.width / 2 - barWidth / 2), maxLeft);
-  // 默认贴在选区末行上方，上面放不下就翻到下方
-  let top = picked.rect.top - barHeight - 10;
-  if (top < 8) top = Math.min(window.innerHeight - barHeight - 8, picked.rect.bottom + 10);
+  // 选在上半部分就放到选区下方，选在下半部分就放上方：尽量不压住正在看的那几行
+  const spaceAbove = picked.rect.top - 8;
+  const spaceBelow = window.innerHeight - picked.rect.bottom - 8;
+  const preferBelow = picked.rect.top < window.innerHeight * 0.45 || spaceAbove < barHeight + 10;
+  let top = preferBelow && spaceBelow >= barHeight + 10 ? picked.rect.bottom + 10 : picked.rect.top - barHeight - 10;
+  top = Math.min(Math.max(8, top), Math.max(8, window.innerHeight - barHeight - 8));
   refs.selbar.style.left = `${round(left)}px`;
   refs.selbar.style.top = `${round(top)}px`;
 }

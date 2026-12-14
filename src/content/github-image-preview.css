@@ -565,6 +565,12 @@ html.rb-gip-on .markdown-body img.rb-gip-zoomable {
   border-radius: 9px;
   background: rgba(22, 26, 30, 0.96);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  /* 浮条背景不吃鼠标：压在图上时也能从它上面直接起划，只有按钮可点 */
+  pointer-events: none;
+}
+
+#rb-gip-root .rb-gip-selbar .rb-gip-action {
+  pointer-events: auto;
 }
 
 #rb-gip-root .rb-gip-selbar[hidden] {
