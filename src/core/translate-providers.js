@@ -11,7 +11,15 @@
  * - 所有请求带超时与取消信号，结果只返回纯文本。
  */
 
-import { detectDirection, protectMath, restoreMath } from './translate.js';
+import {
+  detectDirection,
+  protectMath,
+  restoreMath,
+  placeholdersIntact,
+  splitMathSegments,
+  joinMathSegments,
+  hasTranslatableLetters
+} from './translate.js';
 
 /** 在线引擎可用 ID 列表（与内置 local、ai 一起构成完整引擎集合） */
 export const ONLINE_PROVIDER_IDS = ['google', 'deepl', 'libretranslate'];
@@ -330,6 +338,37 @@ async function translateChunks(providerId, chunks, direction, settings, signal) 
   throw new TranslateProviderError('不支持的在线翻译引擎', 'config');
 }
 
+/** 翻译不带占位符的纯文本：分块、请求、按原分隔符拼回 */
+async function translatePlainText(providerId, text, direction, config, signal) {
+  const chunks = splitOnlineChunks(text, ONLINE_CHUNK_CHARS);
+  if (!chunks.length) return '';
+  const translatedChunks = await translateChunks(
+    providerId,
+    chunks.map((chunk) => chunk.text),
+    direction,
+    { translate: config },
+    signal
+  );
+  return translatedChunks.map((part, index) => `${index === 0 ? '' : chunks[index].sep}${part}`).join('');
+}
+
+/** 占位符丢失或错位时的兜底：数学片段原样保留，只翻译非空正文片段 */
+async function translateSegmentsOnline(providerId, text, direction, config, signal) {
+  const parts = splitMathSegments(text);
+  const translations = [];
+  for (const part of parts) {
+    if (part.math) continue;
+    const piece = String(part.text || '').trim();
+    if (!piece) continue;
+    if (!hasTranslatableLetters(piece)) {
+      translations.push(piece);
+      continue;
+    }
+    translations.push(await translatePlainText(providerId, piece, direction, config, signal));
+  }
+  return joinMathSegments(parts, translations);
+}
+
 /**
  * 使用在线引擎翻译整段文本。
  * @param {string} providerId google | deepl | libretranslate
@@ -369,7 +408,10 @@ export async function translateOnline(providerId, text, options = {}) {
 
   // 按切块时记下的分隔符拼回：换行处补换行，单行硬切处直接拼接
   const joined = translatedChunks.map((part, index) => `${index === 0 ? '' : chunks[index].sep}${part}`).join('');
-  const restored = restoreMath(joined, guarded.tokens);
+  // 引擎偶尔会吞掉占位符或调换位置，这时退回按公式片段切开、只翻正文片段
+  const restored = placeholdersIntact(joined, guarded.tokens.length)
+    ? restoreMath(joined, guarded.tokens)
+    : await translateSegmentsOnline(providerId, raw, direction, config, options.signal);
 
   if (typeof options.onChunk === 'function') {
     try {

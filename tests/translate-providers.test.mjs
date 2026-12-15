@@ -260,6 +260,24 @@ test('在线引擎分块：单行超长硬切不凭空多出换行，且不会�
   });
 });
 
+test('在线引擎：占位符被吞掉时退回按公式片段翻译，不丢公式', async () => {
+  const sent = [];
+  await withFetch(async (url, options) => {
+    const q = decodeURIComponent(options.body.replace(/^q=/, ''));
+    sent.push(q);
+    if (sent.length === 1) {
+      // 第一次带占位符的整句请求，模拟引擎把 ⟦M1⟧ 吞掉
+      return jsonResponse([[[ '计算的值', q, null, null, 10 ]]]);
+    }
+    return jsonResponse([[[ `T(${q})`, q, null, null, 10 ]]]);
+  }, async () => {
+    const result = await translateOnline('google', '计算 α + β 的值', { settings: settingsWith({}) });
+    assert.equal(result.text, 'T(计算) α + β T(的值)');
+    assert.equal(sent.length, 3);
+    assert.ok(!result.text.includes('⟦'));
+  });
+});
+
 test('在线引擎：空白输入直接返回，不发请求', async () => {
   let called = false;
   await withFetch(async () => {

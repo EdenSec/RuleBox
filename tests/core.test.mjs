@@ -33,7 +33,7 @@ import {
 } from '../src/core/pdf-text.js';
 import {
   planTextBatches, AI_BATCH_CHARS, BATCH_SEPARATOR, buildBatchTranslateSystemPrompt, mathDensity,
-  splitMathSegments, joinMathSegments, placeholdersIntact
+  splitMathSegments, joinMathSegments, placeholdersIntact, hasTranslatableLetters
 } from '../src/core/translate.js';
 
 /* ------------------------------------------------------------------ */
@@ -688,6 +688,15 @@ test('公式片段：按数学片段切分，正文与符号顺序不变', () =>
   assert.equal(joined.includes('the second component'), false);
   // 没有公式的普通段落只有一段正文
   assert.deepEqual(splitMathSegments('plain english sentence'), [{ math: false, text: 'plain english sentence' }]);
+});
+
+test('公式片段：拼回时保留正文片段两侧空白，避免译文与符号粘连', () => {
+  const parts = splitMathSegments('计算 α + β 的值');
+  const pieces = parts.filter((part) => !part.math && part.text.trim()).map((part) => part.text.trim());
+  const joined = joinMathSegments(parts, pieces.map((piece) => `T(${piece})`));
+  assert.equal(joined, 'T(计算) α T(+) β T(的值)');
+  assert.equal(hasTranslatableLetters(' + '), false);
+  assert.equal(hasTranslatableLetters('计算'), true);
 });
 
 test('公式片段：占位符丢失或错位时判定为需要重翻', () => {

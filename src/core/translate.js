@@ -223,10 +223,15 @@ export function joinMathSegments(parts, translations) {
   let index = 0;
   return (parts || []).map((part) => {
     if (part.math) return part.text;
-    if (!String(part.text || '').trim()) return part.text;
+    const raw = String(part.text || '');
+    if (!raw.trim()) return part.text;
     const translated = translations[index];
     index += 1;
-    return translated === undefined || translated === null || translated === '' ? part.text : translated;
+    if (translated === undefined || translated === null || translated === '') return part.text;
+    // 保留片段两端的空白：中英文混排时公式前后的空格不能丢，否则译文会和符号粘在一起
+    const lead = raw.match(/^\s*/)?.[0] || '';
+    const trail = raw.match(/\s*$/)?.[0] || '';
+    return `${lead}${String(translated).trim()}${trail}`;
   }).join('');
 }
 
@@ -293,15 +298,24 @@ async function translateChunkWithMath(translator, chunk) {
   return translateSegmentsLocally(translator, chunk);
 }
 
-/** 按片段翻：数学片段原样保留，只把正文片段送去翻译 */
+/** 片段里是否有需要翻译的字母：纯空白、运算符、数字不送翻译，避免符号被引擎改写 */
+export function hasTranslatableLetters(text) {
+  return /\p{L}/u.test(String(text || ''));
+}
+
+/** 按片段翻：数学片段与纯符号原样保留，只把含字母的正文片段送去翻译 */
 async function translateSegmentsLocally(translator, chunk) {
   const parts = splitMathSegments(chunk);
   const translations = [];
   for (const part of parts) {
     if (part.math) continue;
     const piece = String(part.text || '').trim();
-    // 空白片段不送去翻译，也不占译文位；拼回时原样保留
+    // 空白片段不送翻译，也不占译文位；纯符号片段原样占位，保证译文与片段顺序对齐
     if (!piece) continue;
+    if (!hasTranslatableLetters(piece)) {
+      translations.push(piece);
+      continue;
+    }
     translations.push(await translateChunkSafe(translator, piece));
   }
   return joinMathSegments(parts, translations);
