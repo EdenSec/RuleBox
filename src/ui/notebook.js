@@ -1299,10 +1299,14 @@ export function createNotebook() {
   /* 打开 / 关闭 / 加载                                                  */
   /* ------------------------------------------------------------------ */
 
-  async function open() {
+  async function open({ noteId = '' } = {}) {
+    const targetId = String(noteId || '');
     build();
     if (!overlay.hidden) {
-      if (editing) focusEditorEnd();
+      // 面板已打开：刷新列表；带 noteId 时顺便定位到刚存入的笔记
+      await refreshList();
+      if (targetId) await revealNote(targetId);
+      else if (editing) focusEditorEnd();
       return;
     }
 
@@ -1314,6 +1318,32 @@ export function createNotebook() {
 
     await refreshList();
     await restoreDraftOrEmpty();
+    if (targetId) await revealNote(targetId);
+  }
+
+  /**
+   * 定位到刚从阅读页存入的笔记，给用户“存进来立刻能看到”的反馈。
+   * 手上还有未保存草稿时不覆盖草稿，只刷新列表并提示；搜索过滤隐藏了目标时清掉关键词。
+   */
+  async function revealNote(noteId) {
+    const target = notes.find((note) => note.id === noteId);
+    if (!target) return;
+    if (editing || dirty) {
+      toast('新笔记已保存，当前草稿未覆盖', 'info', 2600);
+      return;
+    }
+    if (keyword && !`${target.title || ''}\n${target.text || ''}`.toLowerCase().includes(keyword)) {
+      keyword = '';
+      if (searchInput) searchInput.value = '';
+      renderList();
+    }
+    if (target.id === current.id) {
+      loadNote(target);
+    } else {
+      await openNote(target);
+    }
+    showDetail(true);
+    renderList();
   }
 
   async function close() {

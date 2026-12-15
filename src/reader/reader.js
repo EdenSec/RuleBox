@@ -76,6 +76,11 @@ import {
 } from '../core/annotation-model.js';
 import { putNote } from '../core/notebook-store.js';
 import {
+  canOpenNotebookSidePanel,
+  openNotebookPanel,
+  announceNotebookSaved
+} from '../core/notebook-bridge.js';
+import {
   sanitizeNoteHtml,
   htmlToPlainText,
   exportNoteAsTxt,
@@ -197,6 +202,7 @@ const el = {
   translateAll: document.getElementById('btn-translate-all'),
   toolsBtn: document.getElementById('btn-tools'),
   toolsMenu: document.getElementById('tools-menu'),
+  notebookBtn: document.getElementById('btn-notebook'),
   localFile: document.getElementById('local-file'),
   searchBar: document.getElementById('search-bar'),
   searchInput: document.getElementById('search-input'),
@@ -385,9 +391,17 @@ function setToolsMenuOpen(open) {
   el.toolsBtn.setAttribute('aria-expanded', String(Boolean(open)));
 }
 
+/** 打开侧边栏笔记本；浏览器不支持侧边栏时退回标签页打开，保证功能可用 */
+async function openReaderNotebook() {
+  const mode = await openNotebookPanel({ settings: state.settings, fallbackTab: true });
+  if (mode === 'tab') showToast('已在新标签页打开笔记本');
+  else if (mode === 'failed') showToast('打开笔记本失败，请检查浏览器是否支持侧边栏', 'danger');
+}
+
 function handleTool(tool) {
   setToolsMenuOpen(false);
-  if (tool === 'save-page') void savePageToNotebook();
+  if (tool === 'open-notebook') void openReaderNotebook();
+  else if (tool === 'save-page') void savePageToNotebook();
   else if (tool === 'save-doc') void saveDocToNotebook();
   else if (tool === 'export') openExportDialog();
   else if (tool === 'glossary') openGlossaryDialog();
@@ -1850,6 +1864,12 @@ function showSelectionBar(payload) {
 }
 
 function refreshSelectionUi() {
+  // 标注模式下原页只保留批注层，划词浮条与词框会让画面打架
+  if (state.annot.active) {
+    hideSelectionBar();
+    hideWordHighlight();
+    return;
+  }
   applySelectionHighlight();
   // 弹窗打开时选区仍然留在正文里，但浮条不能盖在弹窗背后继续显示
   if (!el.dialog.hidden) {
@@ -2084,6 +2104,10 @@ async function renderCanvas(pageNo) {
   await page.render({ canvasContext: canvas.getContext('2d'), viewport: renderViewport }).promise;
   if (token !== state.renderToken || state.doc !== doc) return;
 
+  // 缩放/自适应重绘会整块替换画布节点：正在编辑的文字批注先提交落库，
+  // 否则输入框会随旧节点一起被丢掉，state.annot.editor 也会悬空
+  if (state.annot.editor) removeAnnotEditor({ commit: true });
+
   const wrap = document.createElement('div');
   wrap.className = 'rb-reader-canvas-wrap';
   wrap.style.width = `${Math.floor(cssViewport.width)}px`;
@@ -2130,9 +2154,12 @@ async function renderCanvas(pageNo) {
   // 翻页、缩放、改窗口都会重画原页，覆盖层是新建的：
   // 把仍然有效的划选高亮补回来，否则用户选中的词框会在重绘后凭空消失。
   // 这里不重新滚动定位，避免重绘把用户的阅读位置拽走。
-  applySelectionHighlight({ center: false });
+  // 标注模式下不叠加词框与段落框，避免绿色高亮盖住刚画的批注。
+  if (!state.annot.active) {
+    applySelectionHighlight({ center: false });
+  }
 
-  if (state.activeUnit && state.activeUnit.pageNo === pageNo && !currentSelectionInfo()) {
+  if (!state.annot.active && state.activeUnit && state.activeUnit.pageNo === pageNo && !currentSelectionInfo()) {
     updateCanvasHighlight();
     if (state.pendingHighlightScroll) {
       state.pendingHighlightScroll = false;
@@ -3880,8 +3907,13 @@ function makeNote(title, rawHtml) {
 }
 
 async function saveNoteToNotebook(note) {
+  // 打开侧边栏必须在用户点击的同步调用栈里触发，Chrome 才认可手势，所以放在写入之前
+  if (canOpenNotebookSidePanel(state.settings)) {
+    void openNotebookPanel({ settings: state.settings, fallbackTab: false });
+  }
   try {
     await putNote(note);
+    void announceNotebookSaved(note.id);
     showToast(`已存入笔记：${note.title}`);
   } catch (error) {
     showToast(`存入笔记失败：${describeError(error)}`, 'danger');
@@ -4316,6 +4348,7 @@ function updateRegionMarquee(drag) {
 
 function startRegionDrag(event) {
   if (!state.region.active || !state.canvasInfo) return;
+  if (event.pointerType === 'mouse' && event.button !== 0) return;
   const info = state.canvasInfo;
   const rect = info.wrap.getBoundingClientRect();
   if (!rect.width || !rect.height) return;
@@ -4358,7 +4391,14 @@ function cropCanvasRegion(source, box) {
   return piece;
 }
 
-async function finishRegionDrag(event) {
+async function cancelRegionDrag(event) {
+  const drag = state.region.drag;
+  if (!drag) return;
+  if (Number.isFinite(event?.pointerId) && event.pointerId !== drag.id) return;
+  clearRegionMarquee();
+}
+
+function finishRegionDrag(event) {
   const drag = state.region.drag;
   if (!drag || (Number.isFinite(event?.pointerId) && event.pointerId !== drag.id)) return;
   const box = normalizeRegionBox(drag);
@@ -4513,6 +4553,8 @@ function drawAnnotationsOverlay() {
 
 async function loadPageAnnotations(pageNo) {
   const a = state.annot;
+  // 切页/重建批注状态前把未提交的文字批注收尾，避免输入内容丢失
+  if (a.editor) removeAnnotEditor({ commit: true });
   const fingerprint = state.fingerprint;
   const key = annotKey(fingerprint, pageNo);
   const seq = a.loadSeq + 1;
@@ -4575,9 +4617,22 @@ function setAnnotationMode(on) {
   const next = Boolean(on) && Boolean(state.doc);
   if (next && state.region.active) setRegionMode(false);
   const a = state.annot;
+  if (next) {
+    // 进入标注前清掉框选残留、划词浮条、词框、段落框与原生选区，
+    // 否则原页上会留下旧的高亮/虚线框，和批注层叠在一起
+    clearRegionMarquee();
+    hideSelectionBar();
+    hideWordHighlight();
+    hideCanvasHighlight();
+    window.getSelection()?.removeAllRanges?.();
+    state.selection = null;
+  }
   a.active = next;
   if (!next) {
     removeAnnotEditor({ commit: true });
+    if (state.activeUnit && state.activeUnit.pageNo === state.pageNo && !currentSelectionInfo()) {
+      updateCanvasHighlight({ flash: false });
+    }
     if (a.drawing) {
       // 中途退出时丢弃未完成的笔画与未提交的擦除
       if (a.drawing.type === 'eraser' && a.beforeErase) a.annotations = a.beforeErase;
@@ -4669,12 +4724,15 @@ function removeAnnotEditor({ commit = false } = {}) {
   }
   const trimmed = text.trim();
   if (editor.editingId) {
-    const exists = state.annot.annotations.some((item) => item.id === editor.editingId);
-    if (exists) {
-      pushAnnotUndo();
+    const original = state.annot.annotations.find((item) => item.id === editor.editingId);
+    if (original) {
+      // 只点开又原样确认时不产生无意义的撤销记录
       if (!trimmed) {
+        pushAnnotUndo();
         state.annot.annotations = state.annot.annotations.filter((item) => item.id !== editor.editingId);
-      } else {
+        flushAnnotationsSave();
+      } else if (trimmed !== original.text) {
+        pushAnnotUndo();
         const next = state.annot.annotations.map((item) => {
           if (item.id !== editor.editingId) return item;
           return createTextAnnotation({
@@ -4686,8 +4744,8 @@ function removeAnnotEditor({ commit = false } = {}) {
           }) || item;
         });
         state.annot.annotations = sanitizeAnnotations(next);
+        flushAnnotationsSave();
       }
-      flushAnnotationsSave();
     }
     drawAnnotationsOverlay();
     updateAnnotUi();
@@ -4734,7 +4792,9 @@ function openAnnotEditor(point, { editing = null } = {}) {
   input.style.left = `${x * 100}%`;
   input.style.top = `${y * 100}%`;
   input.style.color = color;
-  input.style.width = `${Math.max(80, Math.min(info.cssWidth * 0.45, info.cssWidth * (1 - x) - 10))}px`;
+  // 输入框宽度取「可用宽度」与「半页宽」的较小值，窄屏时也不会顶出原页右边界
+  const availableWidth = info.cssWidth * (1 - x) - 10;
+  input.style.width = `${Math.max(56, Math.min(info.cssWidth * 0.45, availableWidth))}px`;
   if (isEditing) input.value = editing.text;
   info.wrap.appendChild(input);
   const editor = {
@@ -4803,6 +4863,8 @@ function startAnnotationPointer(event) {
     showToast('批注还在加载，请稍候');
     return;
   }
+  // 已有笔画或擦除在进行时忽略第二根手指，避免两套指针互相覆盖
+  if (a.drawing) return;
   if (event.pointerType === 'mouse' && event.button !== 0) return;
   event.preventDefault();
   event.stopPropagation();
@@ -4862,6 +4924,30 @@ function moveAnnotationPointer(event) {
   if (points.length >= 4000) return;
   points.push([point.x, point.y]);
   drawAnnotationsOverlay();
+}
+
+/** 指针被系统打断（来电、手势冲突、切窗口）时丢弃当前笔画，不提交半截内容 */
+function cancelAnnotationPointer(event) {
+  const a = state.annot;
+  if (!a.drawing) return;
+  if (Number.isFinite(event?.pointerId) && event.pointerId !== a.drawPointerId) return;
+  const info = state.canvasInfo;
+  const pointerId = a.drawPointerId;
+  const drawing = a.drawing;
+  a.drawing = null;
+  a.drawPointerId = null;
+  if (info?.annot && Number.isFinite(pointerId)) {
+    try {
+      info.annot.releasePointerCapture(pointerId);
+    } catch {
+      // 忽略未捕获的指针
+    }
+  }
+  if (drawing.type === 'eraser' && a.beforeErase) a.annotations = a.beforeErase;
+  a.beforeErase = null;
+  invalidateAnnotCache();
+  drawAnnotationsOverlay();
+  updateAnnotUi();
 }
 
 function endAnnotationPointer(event) {
@@ -5021,6 +5107,9 @@ function bindEvents() {
     if (el.toolsMenu.contains(event.target) || el.toolsBtn.contains(event.target)) return;
     setToolsMenuOpen(false);
   });
+  if (el.notebookBtn) {
+    el.notebookBtn.addEventListener('click', () => void openReaderNotebook());
+  }
 
   el.dialogClose.addEventListener('click', closeDialog);
   el.dialog.addEventListener('click', (event) => {
@@ -5198,13 +5287,13 @@ function bindEvents() {
   el.canvasHost.addEventListener('pointerdown', startRegionDrag);
   window.addEventListener('pointermove', moveRegionDrag);
   window.addEventListener('pointerup', (event) => void finishRegionDrag(event));
-  window.addEventListener('pointercancel', (event) => void finishRegionDrag(event));
+  window.addEventListener('pointercancel', cancelRegionDrag);
 
   // 标注覆盖层走指针事件，支持鼠标、触屏与手写笔
   el.canvasHost.addEventListener('pointerdown', startAnnotationPointer);
   window.addEventListener('pointermove', moveAnnotationPointer);
   window.addEventListener('pointerup', endAnnotationPointer);
-  window.addEventListener('pointercancel', endAnnotationPointer);
+  window.addEventListener('pointercancel', cancelAnnotationPointer);
 
   // 划选译文时在原页上框出对应原文，并弹出问 AI / 存入笔记 / 复制浮条；
   // 防抖是为了拖选过程中不反复重排

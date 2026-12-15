@@ -2,7 +2,7 @@
 
 <div align="center">
 
-![Version](https://img.shields.io/badge/version-2.11.6-blue) ![Chrome](https://img.shields.io/badge/Chrome-116%2B-green) ![Edge](https://img.shields.io/badge/Edge-116%2B-green) ![Manifest](https://img.shields.io/badge/Manifest-V3-3fb950) ![License](https://img.shields.io/badge/license-MIT-3fb950) ![Build](https://img.shields.io/badge/build-none-3fb950) ![Backend](https://img.shields.io/badge/backend-none-3fb950) ![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)
+![Version](https://img.shields.io/badge/version-2.11.7-blue) ![Chrome](https://img.shields.io/badge/Chrome-116%2B-green) ![Edge](https://img.shields.io/badge/Edge-116%2B-green) ![Manifest](https://img.shields.io/badge/Manifest-V3-3fb950) ![License](https://img.shields.io/badge/license-MIT-3fb950) ![Build](https://img.shields.io/badge/build-none-3fb950) ![Backend](https://img.shields.io/badge/backend-none-3fb950) ![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)
 
 **面向网络安全工程师的浏览器速取面板** — 测绘语法、安全测试 Payload、聚合查询、AI 助手、中英翻译、加解密工具箱、笔记本与 GitHub 图片预览，收进一个面板，一键复制。
 
@@ -32,6 +32,15 @@
 - 🖼️ **GitHub 图片预览**：在 GitHub 的 README、Issue、PR、Wiki 与 Gist 里点图片就地放大，不再跳到图片地址或 blob 页；支持滚轮 / 双指缩放、拖拽、旋转、同页多图切换与缩略图条、下载、复制地址和键盘快捷键，界面跟 GitHub 暗色阅读节奏一致；点文字按钮识别图中文字后可划选复制或翻译，右侧面板还能直接改、全选、复制识别出的全文；同样可以在图上标注、抠图改字与打码后导出
 
 目前内置 **963 条语法、540 条 Payload、20 条 AI 提示词**，全部可搜索、可筛选、可收藏。
+
+### v2.11.7 改进：存笔记自动联动侧边栏、译文划词收紧与批注细节修复
+
+- **存笔记自动打开侧边栏**：在对照阅读页执行划词、段落、整页、整篇、问 AI、原页或插图等任意「存入笔记」操作时，自动打开浏览器侧边栏并切到笔记本，直接定位到刚保存的那条笔记；侧边栏未初始化完成就收到保存通知时，通过待处理标记与延迟复检兜底，不会漏掉
+- **笔记本入口**：阅读页顶部操作栏新增「笔记本」按钮，工具菜单第一项也可打开侧边栏笔记本；操作栏在窄屏自动换行，按钮不再挤出面板
+- **译文划词映射更准**：译文把英文片段改写、合并或漏空格（例如把两个词并成一个词）时，用忽略空格的模糊词锚点加选区词数预算收紧映射范围，只框出真正的原文词，不再连带整行；仍找不到英文锚点时按选区长度吸附到完整单词
+- **标注模式清理残留**：进入标注时清掉原页框选虚线框、划词浮条、词框与段落高亮，原页只保留批注层；标注模式下划词逻辑不再抢事件
+- **标注细节修复**：缩放或窗口变化重建原页前先提交正在编辑的文字批注，切页/切文档同样兜底；框选区域指针被系统打断时只取消选框，不再误弹保存对话框；正在书写或擦除时忽略第二根指针；文字批注原样确认不再产生空的撤销记录，窄屏输入框不再顶出原页右边界
+- **验证**：单元测试 118 项通过；真实 Edge 加载扩展端到端验证划词只框出对应 3 个原文词、摘录与笔记一致，点击存入笔记后笔记落库且侧边栏打开并定位新笔记，标注模式无残留选框，画笔与文字批注可落库、缩放自动提交文字、翻页返回后正常恢复
 
 ### v2.11.6 改进：原页批注可改字、落笔即存与快捷键
 

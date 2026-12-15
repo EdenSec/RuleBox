@@ -33,6 +33,8 @@
       </label>
       <button id="btn-outline" class="rb-btn rb-btn--sm" type="button" aria-pressed="false">目录</button>
       <button id="btn-search" class="rb-btn rb-btn--sm" type="button" aria-pressed="false">搜索</button>
+      <button id="btn-notebook" class="rb-btn rb-btn--sm" type="button"
+        title="打开侧边栏笔记本，实时查看刚存入的笔记">笔记本</button>
       <button id="btn-bilingual" class="rb-btn rb-btn--sm" type="button" aria-pressed="false">显示原文</button>
       <button id="btn-text-only" class="rb-btn rb-btn--sm" type="button" aria-pressed="false"
         title="隐藏公式与表格碎片，只读正文">只看正文</button>
@@ -43,6 +45,7 @@
         <button id="btn-tools" class="rb-btn rb-btn--sm" type="button" aria-haspopup="menu"
           aria-expanded="false">工具 ▾</button>
         <div id="tools-menu" class="rb-reader-menu" role="menu" hidden>
+          <button class="rb-reader-menu-item" type="button" role="menuitem" data-tool="open-notebook">打开侧边栏笔记本</button>
           <button class="rb-reader-menu-item" type="button" role="menuitem" data-tool="save-page">存入笔记（本页）</button>
           <button class="rb-reader-menu-item" type="button" role="menuitem" data-tool="save-doc">存入笔记（整篇）</button>
           <button class="rb-reader-menu-item" type="button" role="menuitem" data-tool="export">导出译文…</button>

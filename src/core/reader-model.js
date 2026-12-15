@@ -484,9 +484,166 @@ function keepConsistentAnchors(anchors, srcStart, srcEnd, transStart, transEnd) 
   });
 }
 
+/** 译文里原样保留了英文术语、编号或公式片段时，判断选区是否属于这类拉丁字符片段 */
+function isLatinOnlySelection(text) {
+  const picked = String(text || '').trim();
+  if (!picked || picked.length > 40) return false;
+  if (/[\u3000-\u9fff]/.test(picked)) return false;
+  if (!/^[\x20-\x7e\u0370-\u03ff]+$/.test(picked)) return false;
+  return /[A-Za-z0-9\u0370-\u03ff]/.test(picked);
+}
+
+/** 在原文里按字符位置取中心点最近的同形片段，重复词按选区在句中的相对位置挑最可能的一处 */
+function closestTokenMatch(haystack, needle, slice, base, rel, srcLen) {
+  const matches = [];
+  let cursor = 0;
+  while (cursor <= haystack.length) {
+    const index = haystack.indexOf(needle, cursor);
+    if (index < 0) break;
+    matches.push({ start: base + index, end: base + index + needle.length });
+    cursor = index + Math.max(1, needle.length);
+  }
+  if (!matches.length) return null;
+  matches.sort((a, b) => Math.abs(((a.start + a.end) / 2 - base) / srcLen - rel)
+    - Math.abs(((b.start + b.end) / 2 - base) / srcLen - rel));
+  return matches[0];
+}
+
+/**
+ * 译文把英文术语翻成“连写/变体”形式时（例如原文 n never begun 被写成 nnever started），
+ * 同形检索会落空。这里用选区里的长英文词做模糊锚点：忽略空格后在原文查同形片段，
+ * 再按锚点长度比例向两侧外推，得到接近原词长度的源文区间，而不是整句按中英比例放大。
+ */
+function findFuzzyTokenRange(selectedText, source, srcStart, srcEnd, transStart, transEnd, from, to) {
+  const raw = String(selectedText || '');
+  const picked = raw.trim();
+  if (!isLatinOnlySelection(picked)) return null;
+  const lead = raw.length - raw.trimStart().length;
+  const pickFrom = from + lead;
+  const pickTo = pickFrom + picked.length;
+  const slice = source.slice(srcStart, srcEnd);
+  const compact = [];
+  for (let i = 0; i < slice.length; i += 1) {
+    const ch = slice[i].toLowerCase();
+    if (/[a-z0-9\u0370-\u03ff]/.test(ch)) compact.push({ ch, index: i });
+  }
+  if (!compact.length) return null;
+  const compactText = compact.map((item) => item.ch).join('');
+  const tokenPattern = /[a-z0-9\u0370-\u03ff]{3,}/g;
+  const transLen = Math.max(1, transEnd - transStart);
+  const srcLen = Math.max(1, srcEnd - srcStart);
+  const anchors = [];
+  let match;
+  while ((match = tokenPattern.exec(picked.toLowerCase())) !== null) {
+    const token = match[0];
+    const tokenFrom = pickFrom + match.index;
+    const tokenTo = tokenFrom + token.length;
+    const rel = ((tokenFrom + tokenTo) / 2 - transStart) / transLen;
+    const median = srcStart + rel * srcLen;
+    const occurrences = [];
+    let pos = 0;
+    while (pos <= compactText.length) {
+      const index = compactText.indexOf(token, pos);
+      if (index < 0) break;
+      const sStart = srcStart + compact[index].index;
+      const sEnd = srcStart + compact[index + token.length - 1].index + 1;
+      occurrences.push({ sStart, sEnd, distance: Math.abs((sStart + sEnd) / 2 - median) });
+      pos = index + 1;
+    }
+    if (!occurrences.length) continue;
+    occurrences.sort((a, b) => a.distance - b.distance);
+    const best = occurrences[0];
+    if (anchors.some((anchor) => anchor.tStart < tokenTo && anchor.tEnd > tokenFrom)) continue;
+    const matchedWords = source.slice(best.sStart, best.sEnd).match(/[A-Za-z0-9\u0370-\u03ff]+/g) || [];
+    anchors.push({
+      tStart: tokenFrom,
+      tEnd: tokenTo,
+      sStart: best.sStart,
+      sEnd: best.sEnd,
+      // 选区里的一个连写词可能对应原文多个词（如 nnever ↔ n never），记下多出来的词数
+      extraWords: Math.max(0, matchedWords.length - 1),
+      scale: Math.max(0.5, Math.min(2, (best.sEnd - best.sStart) / Math.max(1, tokenTo - tokenFrom)))
+    });
+  }
+  if (!anchors.length) return null;
+  anchors.sort((a, b) => a.tStart - b.tStart);
+  const ordered = [];
+  for (const anchor of anchors) {
+    const last = ordered[ordered.length - 1];
+    if (last && (anchor.sStart < last.sEnd || anchor.tStart < last.tEnd)) continue;
+    ordered.push(anchor);
+  }
+  if (!ordered.length) return null;
+  const mapOffset = (offset) => {
+    for (const anchor of ordered) {
+      if (offset >= anchor.tStart && offset <= anchor.tEnd) {
+        return anchor.sStart + (offset - anchor.tStart) * anchor.scale;
+      }
+    }
+    const first = ordered[0];
+    if (offset < first.tStart) return first.sStart - (first.tStart - offset) * first.scale;
+    const last = ordered[ordered.length - 1];
+    if (offset > last.tEnd) return last.sEnd + (offset - last.tEnd) * last.scale;
+    let prev = first;
+    let next = last;
+    for (let i = 0; i < ordered.length - 1; i += 1) {
+      if (offset > ordered[i].tEnd && offset < ordered[i + 1].tStart) {
+        prev = ordered[i];
+        next = ordered[i + 1];
+        break;
+      }
+    }
+    const gapT = next.tStart - prev.tEnd;
+    const gapS = next.sStart - prev.sEnd;
+    const ratio = gapT > 0 ? gapS / gapT : (prev.scale + next.scale) / 2;
+    return prev.sEnd + (offset - prev.tEnd) * ratio;
+  };
+  let start = Math.round(mapOffset(pickFrom));
+  let end = Math.round(mapOffset(pickTo));
+  start = Math.max(srcStart, Math.min(srcEnd, start));
+  end = Math.max(start, Math.min(srcEnd, end));
+  if (end === start) end = Math.min(srcEnd, start + 1);
+  // 锚点外推时尾部容易被拉到相邻词上（例如 nnever started 把后面的 assumes 蹭进来），
+  // 这里按“选区词数 + 锚点合并多出的词数”收紧到完整单词，避免高亮范围越界
+  const selectedWordCount = (picked.match(/[A-Za-z0-9\u0370-\u03ff]+/g) || []).length || 1;
+  const extraWords = ordered.reduce((sum, anchor) => sum + anchor.extraWords, 0);
+  return trimToWordBudget(source, start, end, selectedWordCount + extraWords);
+}
+
+/** 把模糊映射得到的字符区间收紧到至多 maxWords 个完整单词，优先保留与区间重叠过半的词 */
+function trimToWordBudget(source, start, end, maxWords) {
+  const words = [];
+  const pattern = /[A-Za-z0-9\u0370-\u03ff]+/g;
+  let match;
+  while ((match = pattern.exec(source)) !== null) {
+    words.push({ start: match.index, end: match.index + match[0].length });
+  }
+  if (!words.length) return snapToWordBounds(source, start, end);
+  const from = Math.max(0, Math.min(source.length, start));
+  const to = Math.max(from, Math.min(source.length, end));
+  const overlapping = words.filter((word) => word.end > from && word.start < to);
+  const strong = overlapping.filter((word) => {
+    const overlap = Math.min(to, word.end) - Math.max(from, word.start);
+    return overlap / Math.max(1, word.end - word.start) >= 0.5;
+  });
+  const picked = (strong.length ? strong : overlapping).slice(0, Math.max(1, maxWords));
+  if (!picked.length) {
+    const center = (from + to) / 2;
+    let nearest = words[0];
+    for (const word of words) {
+      if (Math.abs((word.start + word.end) / 2 - center) < Math.abs((nearest.start + nearest.end) / 2 - center)) {
+        nearest = word;
+      }
+    }
+    return { start: nearest.start, end: nearest.end };
+  }
+  return { start: picked[0].start, end: picked[picked.length - 1].end };
+}
+
 /** 选中的内容如果本身就是原样保留的编号、英文词或公式片段，优先在原句里找同形片段 */
 function findExactTokenRange(selectedText, source, srcStart, srcEnd, transStart, transEnd, from, to) {
-  const picked = String(selectedText || '').trim();
+  const raw = String(selectedText || '');
+  const picked = raw.trim();
   if (!picked || picked.length > 40) return null;
   // 只处理英文、数字与希腊字母组成的片段；中文选区走基准映射
   if (/[\u3000-\u9fff]/.test(picked)) return null;
@@ -495,21 +652,31 @@ function findExactTokenRange(selectedText, source, srcStart, srcEnd, transStart,
   const slice = source.slice(srcStart, srcEnd);
   const haystack = slice.toLowerCase();
   const needle = picked.toLowerCase();
-  const matches = [];
-  let cursor = 0;
-  while (cursor <= haystack.length) {
-    const index = haystack.indexOf(needle, cursor);
-    if (index < 0) break;
-    matches.push({ start: srcStart + index, end: srcStart + index + picked.length });
-    cursor = index + Math.max(1, picked.length);
-  }
-  if (!matches.length) return null;
   const transLen = Math.max(1, transEnd - transStart);
   const rel = ((from + to) / 2 - transStart) / transLen;
   const srcLen = Math.max(1, srcEnd - srcStart);
-  matches.sort((a, b) => Math.abs(((a.start + a.end) / 2 - srcStart) / srcLen - rel)
-    - Math.abs(((b.start + b.end) / 2 - srcStart) / srcLen - rel));
-  return matches[0];
+  const exact = closestTokenMatch(haystack, needle, slice, srcStart, rel, srcLen);
+  if (exact) return exact;
+  return findFuzzyTokenRange(selectedText, source, srcStart, srcEnd, transStart, transEnd, from, to);
+}
+
+/** 把源文区间两端吸附到完整单词边界，避免只框住半个词 */
+function snapToWordBounds(source, start, end) {
+  const isWordChar = (ch) => /[A-Za-z0-9\u0370-\u03ff]/.test(ch || '');
+  let from = Math.max(0, Math.min(source.length, start));
+  let to = Math.max(from, Math.min(source.length, end));
+  let guard = 0;
+  while (from > 0 && guard < 40 && isWordChar(source[from - 1]) && isWordChar(source[from])) {
+    from -= 1;
+    guard += 1;
+  }
+  guard = 0;
+  while (to < source.length && guard < 40 && isWordChar(source[to]) && isWordChar(source[to - 1])) {
+    to += 1;
+    guard += 1;
+  }
+  if (to <= from) to = Math.min(source.length, from + 1);
+  return { start: from, end: to };
 }
 
 /**
@@ -588,6 +755,24 @@ export function mapSelectionToSource(sourceText, translatedText, selStart, selEn
       span.transStart, span.transEnd, from, to
     );
     if (exact) return { start: exact.start, end: exact.end };
+
+    // 纯英文选区找不到任何同形锚点时，按选区长度在基准中心附近截取，
+    // 而不是沿用中英字符比例换算出的长区间（中文更紧凑，比例会把英文选区放大好几倍）
+    const picked = translated.slice(from, to);
+    if (isLatinOnlySelection(picked)) {
+      const trimmed = picked.trim();
+      const estimate = Math.max(1, Math.round(trimmed.length * 1.15));
+      const baseSpan = Math.max(1, baseEnd - baseStart);
+      if (baseSpan > estimate + 4) {
+        const center = (baseStart + baseEnd) / 2;
+        return snapToWordBounds(
+          source,
+          Math.round(center - estimate / 2),
+          Math.round(center + estimate / 2)
+        );
+      }
+      return snapToWordBounds(source, baseStart, baseEnd);
+    }
 
     const anchors = keepConsistentAnchors(
       collectAnchors(source, span.srcStart, span.srcEnd, translated, span.transStart, span.transEnd),

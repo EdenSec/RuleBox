@@ -58,9 +58,12 @@ body {
 
 .rb-reader-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: 8px;
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  min-width: 0;
 }
 
 /* 目录、搜索、双语、只看正文这类开关按钮：开启时给出明确的按下状态 */

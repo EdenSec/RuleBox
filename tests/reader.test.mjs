@@ -441,6 +441,36 @@ test('阅读模型：句子数量不一致时按长度对齐，数字与术语�
   }
 });
 
+test('阅读模型：译文改写英文片段后划词仍只落到对应源词，不退化成整句', () => {
+  const source = 'Reading the right side as the state reached had n never begun assumes that no fiber n instantiates take a step in [b,u).';
+  const translated = '读取右侧，因为达到的状态有nnever started，假设没有纤维n实例化在一个不存在的步中。';
+  const picked = 'nnever started';
+  const at = translated.indexOf(picked);
+  const range = mapSelectionToSource(source, translated, at, at + picked.length);
+  const snippet = source.slice(range.start, range.end);
+  assert.ok(/n\s*never\s*begun/i.test(snippet), `应落到 n never begun，实际 ${snippet}`);
+  assert.equal(snippet.trim().toLowerCase(), 'n never begun', `不应蹭到后面的 assumes，实际 ${snippet}`);
+  assert.ok(!snippet.includes('Reading'), `不应把前面的词带进来，实际 ${snippet}`);
+  const words = [];
+  const pattern = /[A-Za-z0-9]+/g;
+  let match;
+  while ((match = pattern.exec(source)) !== null) {
+    words.push({ start: match.index, end: match.index + match[0].length, text: match[0] });
+  }
+  const pickedWords = pickWordsForRange(words, range.start, range.end).map((word) => word.text.toLowerCase());
+  assert.deepEqual(pickedWords.slice(-3), ['n', 'never', 'begun'], `词框应只覆盖对应源词，实际 ${pickedWords.join(' ')}`);
+  assert.ok(pickedWords.length <= 3, `不应框出选区以外的词，实际 ${pickedWords.join(' ')}`);
+
+  // 完全没有同形锚点的改写：按选区长度截取，不能沿用中英字符比例拉成整句
+  const plainSource = 'The state reached had already begun quickly in the latest run.';
+  const plainTranslated = '达到的状态在最近一次运行中已经很快开始了，用 started fast 描述。';
+  const plainPick = 'started fast';
+  const plainAt = plainTranslated.indexOf(plainPick);
+  const plainRange = mapSelectionToSource(plainSource, plainTranslated, plainAt, plainAt + plainPick.length);
+  const span = plainRange.end - plainRange.start;
+  assert.ok(span > 0 && span <= 26, `无锚点的英文选区应保持短区间，实际 ${span} 字符：${plainSource.slice(plainRange.start, plainRange.end)}`);
+});
+
 test('阅读模型：划选摘录、图片笔记与问 AI 提问文本', () => {
   const link = buildReaderLink('chrome-extension://abcdefghijklmnopabcdefghijklmnop', {
     src: 'https://example.test/paper.pdf',

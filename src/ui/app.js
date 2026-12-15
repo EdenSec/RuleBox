@@ -68,6 +68,10 @@ import {
 } from './components.js';
 import { createToolsPanel } from './tools-panel.js';
 import { createNotebook } from './notebook.js';
+import {
+  NOTEBOOK_UPDATED_MESSAGE,
+  consumePendingNotebookRequest
+} from '../core/notebook-bridge.js';
 import { LOOKUP_PROVIDERS } from '../core/hash-lookup.js';
 import { UPDATE_REQUEST_STALE_MS, resolveUpdateState } from '../core/update-check.js';
 
@@ -157,6 +161,27 @@ const state = {
 // 工具面板实例在初始化时创建，头部 Cookie 按钮与标签切换都通过它操作
 let toolsPanel = null;
 let notebook = null;
+// 阅读页广播到来时面板可能还没创建好，先记下 noteId 等初始化完成再打开
+let pendingNotebookNoteId = '';
+
+// 必须在模块求值时同步注册：侧边栏刚加载时也能接住阅读页发来的保存通知
+if (hasChrome && chrome.runtime?.onMessage) {
+  chrome.runtime.onMessage.addListener((message, sender) => {
+    if (!message || message.type !== NOTEBOOK_UPDATED_MESSAGE) return;
+    // 只信任本扩展自己的页面（阅读页、侧边栏等）
+    if (sender?.id && sender.id !== chrome.runtime.id) return;
+    const noteId = String(message.noteId || '');
+    if (!noteId) return;
+    // 弹窗里不自动弹出笔记，避免打断用户当前操作；其他上下文直接定位到新笔记
+    if (state.contextType === 'POPUP') return;
+    if (!notebook) {
+      pendingNotebookNoteId = noteId;
+      return;
+    }
+    void consumePendingNotebookRequest();
+    void notebook.open({ noteId });
+  });
+}
 
 /* ------------------------------------------------------------------ */
 /* 初始化                                                              */
@@ -284,6 +309,11 @@ async function init() {
   if (state.tab === 'translate') prewarmTranslate();
   if (state.tab === 'translate') void refreshPageEntry();
   await consumePendingSearch();
+  await openPendingNotebook();
+  // 侧边栏刚打开时可能比笔记落库更早完成初始化，补一次延迟检查接住这种竞态
+  if (state.contextType === 'SIDE_PANEL') {
+    setTimeout(() => void openPendingNotebook(), 1500);
+  }
   // 监听放在初始化渲染之后：初始化期间的滚动恢复不应反过来覆盖已保存的位置
   bindUiPersistence();
   void initUpdateBanner();
@@ -334,6 +364,35 @@ async function init() {
       void renderUpdateBanner();
     }
   });
+}
+
+/**
+ * 打开笔记本的待处理请求：
+ * - 阅读页保存笔记时会先尝试打开侧边栏，并写入一次性待处理请求；
+ * - 兜底标签页用 popup.html#notebook 直达笔记本，消费后清掉 hash；
+ * - 用户正在用独立弹窗时不自动弹出，避免打断输入。
+ */
+async function openPendingNotebook() {
+  let noteId = pendingNotebookNoteId;
+  pendingNotebookNoteId = '';
+  try {
+    const request = await consumePendingNotebookRequest();
+    if (request?.noteId) noteId = request.noteId;
+  } catch {
+    // 待处理请求读取失败不影响正常使用
+  }
+  const fromHash = window.location.hash === '#notebook';
+  if (fromHash) {
+    try {
+      history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
+    } catch {
+      // 忽略
+    }
+  }
+  if (!notebook) return;
+  if (state.contextType === 'POPUP' && !fromHash) return;
+  if (!noteId && !fromHash) return;
+  await notebook.open({ noteId });
 }
 
 /**
