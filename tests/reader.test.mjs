@@ -13,6 +13,9 @@ import {
   buildReaderLink,
   buildCitation,
   buildParagraphNote,
+  buildSelectionNote,
+  buildImageNote,
+  buildAskAiQuestion,
   buildPageNote,
   buildDocumentNote,
   findMatchRanges,
@@ -25,7 +28,7 @@ import {
   mergeFigureBoxes
 } from '../src/core/reader-model.js';
 import { isAllowedNoteLink, linkifyPlainUrl } from '../src/core/notebook-export.js';
-import { groupPageBlocks, extractHeadings } from '../src/core/pdf-text.js';
+import { groupPageBlocks, extractHeadings, mergeParagraphs } from '../src/core/pdf-text.js';
 import {
   buildTranslateSystemPrompt,
   buildBatchTranslateSystemPrompt,
@@ -353,4 +356,98 @@ test('翻译提示词：术语表只拼接清洗后的条目，且出现在单�
 
   const none = buildTranslateSystemPrompt({ source: 'en', target: 'zh' }, []);
   assert.equal(none.includes('术语表（原文出现'), false);
+});
+
+test('版面解析：段落记录每行在文本中的偏移，连字符断行也能对上', () => {
+  const paragraphs = mergeParagraphs([
+    { text: 'First line of', x0: 50, x1: 200, y: 700, size: 10 },
+    { text: 'the paragraph.', x0: 50, x1: 180, y: 686, size: 10 }
+  ]);
+  assert.equal(paragraphs.length, 1);
+  const paragraph = paragraphs[0];
+  assert.equal(paragraph.text, 'First line of the paragraph.');
+  assert.equal(paragraph.lines.length, 2);
+  assert.equal(paragraph.lines[0].start, 0);
+  assert.equal(
+    paragraph.text.slice(paragraph.lines[1].start, paragraph.lines[1].end),
+    'the paragraph.'
+  );
+
+  const hyphenated = mergeParagraphs([
+    { text: 'This is inter-', x0: 50, x1: 200, y: 700, size: 10 },
+    { text: 'national law.', x0: 50, x1: 150, y: 686, size: 10 }
+  ]);
+  assert.equal(hyphenated[0].text, 'This is international law.');
+  const tail = hyphenated[0].lines[1];
+  assert.equal(hyphenated[0].text.slice(tail.start, tail.end), 'national law.');
+});
+
+test('阅读模型：句子数量不一致时按长度对齐，数字与术语锚点优先', () => {
+  const source = 'Theorem 1 proves the bound. Proof. By induction on K, each step keeps the norm small. The final inequality follows from Lemma 2.';
+  const translated = '定理 1 证明了该界。证明：对 K 归纳，每一步都保持范数很小，最后的不等式由引理 2 得出。';
+  const target = '引理 2';
+  const at = translated.indexOf(target);
+  const range = mapSelectionToSource(source, translated, at, at + target.length);
+  const snippet = source.slice(range.start, range.end);
+  assert.ok(snippet.includes('2') || /Lemma\s*2/.test(snippet), `应落到引理 2 附近，实际 ${snippet}`);
+  assert.ok(range.start > source.indexOf('Proof.'), `不应退回到第一句，实际起点 ${range.start}`);
+
+  const mathSource = 'Given the state K, the map m acts on every fibre x in M. We say the pair (K, x) is admissible.';
+  const mathTranslated = '给定状态 K，映射 m 作用在 M 中的每根纤维 x 上。我们称对 (K, x) 是可容许的。';
+  const picked = '映射 m';
+  const from = mathTranslated.indexOf(picked);
+  const mapped = mapSelectionToSource(mathSource, mathTranslated, from, from + picked.length);
+  const mathSnippet = mathSource.slice(mapped.start, mapped.end);
+  assert.ok(mathSnippet.includes('m'), `应落到 map m 附近，实际 ${mathSnippet}`);
+  assert.ok(mapped.start < mathSource.indexOf('every fibre'), `不应落到句尾，实际 ${mathSnippet}`);
+});
+
+test('阅读模型：划选摘录、图片笔记与问 AI 提问文本', () => {
+  const link = buildReaderLink('chrome-extension://abcdefghijklmnopabcdefghijklmnop', {
+    src: 'https://example.test/paper.pdf',
+    title: 'Example Paper',
+    page: 4
+  });
+  const excerpt = buildSelectionNote({
+    docTitle: 'Example Paper',
+    page: 4,
+    selected: '选中的中文 <script>alert(1)</script>',
+    source: 'The selected source sentence.',
+    readerLink: link
+  });
+  assert.equal(excerpt.title.includes('第 4 页'), true);
+  assert.equal(excerpt.html.includes('<script>'), false);
+  assert.ok(excerpt.html.includes('The selected source sentence.'));
+  assert.ok(excerpt.html.includes('回到 PDF 阅读页第 4 页'));
+  assert.ok(excerpt.html.includes('chrome-extension://'));
+
+  const image = buildImageNote({
+    docTitle: 'Example Paper',
+    page: 2,
+    imageSrc: 'data:image/png;base64,AAAA',
+    caption: '第 2 页原页插图',
+    readerLink: link
+  });
+  assert.ok(image.html.includes('data:image/png;base64,AAAA'));
+  assert.ok(image.title.includes('第 2 页'));
+  const rejected = buildImageNote({
+    docTitle: 'Example Paper',
+    page: 2,
+    imageSrc: 'javascript:alert(1)',
+    readerLink: link
+  });
+  assert.equal(rejected.html.includes('javascript:'), false);
+
+  const question = buildAskAiQuestion({
+    docTitle: 'Example Paper',
+    page: 4,
+    selected: '纤维丛',
+    source: 'Each fibre bundle over M',
+    translation: 'M 上的每根纤维丛'
+  });
+  assert.ok(question.includes('Example Paper'));
+  assert.ok(question.includes('第 4 页'));
+  assert.ok(question.includes('纤维丛'));
+  assert.ok(question.includes('Each fibre bundle over M'));
+  assert.ok(question.includes('M 上的每根纤维丛'));
 });

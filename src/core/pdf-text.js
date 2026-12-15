@@ -349,6 +349,27 @@ function isScriptFragment(line, current) {
   return true;
 }
 
+/** 把一行追加到段落文本后，返回新行文本在段落里的起始偏移 */
+function appendedOffset(previous, next) {
+  if (/[A-Za-z]-$/.test(previous) && /^[a-z]/.test(next)) return previous.length - 1;
+  return previous.length + 1;
+}
+
+/** 记录一行在段落文本中的位置与几何信息，供阅读页精确生成单词框 */
+function pushParagraphLine(paragraph, line) {
+  const start = paragraph.lines.length ? appendedOffset(paragraph.text, line.text) : 0;
+  paragraph.text = paragraph.lines.length ? joinHyphenated(paragraph.text, line.text) : line.text;
+  paragraph.lines.push({
+    start,
+    end: start + String(line.text || '').length,
+    text: line.text,
+    x0: line.x0,
+    x1: line.x1,
+    y: line.y,
+    size: line.size
+  });
+}
+
 /** 把一栏（或一段通栏内容）的行合并成段落 */
 export function mergeParagraphs(lines) {
   const stream = lines.filter((line) => !isNoiseLine(line.text));
@@ -363,7 +384,7 @@ export function mergeParagraphs(lines) {
   for (const line of stream) {
     // 角标先并回当前段落：它属于上一行的一部分，既不算换段，也不该独立成块
     if (isScriptFragment(line, current)) {
-      current.text = joinHyphenated(current.text, line.text);
+      pushParagraphLine(current, line);
       current.lastY = line.y;
       current.lastX1 = Math.max(current.lastX1, line.x1);
       current.maxX1 = Math.max(current.maxX1, line.x1);
@@ -390,7 +411,8 @@ export function mergeParagraphs(lines) {
 
     if (startsNew) {
       current = {
-        text: line.text,
+        text: '',
+        lines: [],
         size: line.size,
         x0: line.x0,
         y: line.y,
@@ -401,10 +423,11 @@ export function mergeParagraphs(lines) {
         maxX1: line.x1,
         reachedEdge
       };
+      pushParagraphLine(current, line);
       paragraphs.push(current);
       continue;
     }
-    current.text = joinHyphenated(current.text, line.text);
+    pushParagraphLine(current, line);
     current.lastY = line.y;
     current.lastX1 = line.x1;
     current.maxX1 = Math.max(current.maxX1, line.x1);
@@ -416,6 +439,8 @@ export function mergeParagraphs(lines) {
     text: paragraph.text,
     size: Math.round(paragraph.size * 10) / 10,
     y: paragraph.y,
+    // 行偏移与行几何一起带出去：阅读页按它生成单词框，避免回查字符串时对不上
+    lines: paragraph.lines,
     // PDF 坐标系 y 向上：top 取首行基线以上的字高，bottom 取末行基线以下的降部
     rect: {
       x0: paragraph.x0,
@@ -701,6 +726,7 @@ function collapseBlocks(blocks) {
         size: block.size,
         y: block.y,
         rect: block.rect || null,
+        lines: block.lines || null,
         translatable: true
       });
       continue;

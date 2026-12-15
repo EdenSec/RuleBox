@@ -31,7 +31,7 @@ import {
   hasLocalTranslator,
   prewarmLocalTranslator
 } from '../core/translate.js';
-import { getActiveProfile } from '../core/ai-client.js';
+import { getActiveProfile, requestAI } from '../core/ai-client.js';
 import {
   documentFingerprint,
   cacheKey,
@@ -43,6 +43,9 @@ import {
   buildReaderLink,
   buildCitation,
   buildParagraphNote,
+  buildSelectionNote,
+  buildImageNote,
+  buildAskAiQuestion,
   buildPageNote,
   buildDocumentNote,
   findMatchRanges,
@@ -68,6 +71,7 @@ import {
   exportNoteAsPdf
 } from '../core/notebook-export.js';
 import { uid, copyText, sanitizeFilename } from '../core/utils.js';
+import { openImageViewer } from '../ui/image-viewer.js';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = chrome.runtime.getURL('vendor/pdfjs/pdf.worker.min.mjs');
 
@@ -133,7 +137,15 @@ const state = {
   lastPanAt: 0,
   unitBusy: false,
   docsSeq: 0,
-  pageToken: 0
+  pageToken: 0,
+  /** 划选浮条当前指向的选区快照：{ entry, index, text, isSource, sourceText, translation } */
+  selection: null,
+  /** 底部段落操作条当前目标：{ entry, index } */
+  dock: null,
+  /** 原页框选模式：active 为开关，drag 保存当前拖动起点与选框节点 */
+  region: { active: false, drag: null, marquee: null },
+  /** 划词问 AI 的请求控制器，关闭弹窗时中止流式读取 */
+  aiController: null
 };
 
 const el = {
@@ -190,7 +202,14 @@ const el = {
   viewDst: document.getElementById('view-dst'),
   zoomIn: document.getElementById('zoom-in'),
   zoomOut: document.getElementById('zoom-out'),
-  zoomFit: document.getElementById('zoom-fit')
+  zoomFit: document.getElementById('zoom-fit'),
+  btnRegion: document.getElementById('btn-region'),
+  btnCopyPageImage: document.getElementById('btn-copy-page-image'),
+  btnSavePageImage: document.getElementById('btn-save-page-image'),
+  regionHint: document.getElementById('region-hint'),
+  paraDock: document.getElementById('para-dock'),
+  paraDockLabel: document.getElementById('para-dock-label'),
+  selectionBar: document.getElementById('selection-bar')
 };
 
 /* ------------------------------------------------------------------ */
@@ -294,13 +313,32 @@ function describeError(error) {
 /* 弹窗与工具菜单                                                      */
 /* ------------------------------------------------------------------ */
 
+const ASK_AI_SYSTEM_PROMPT = [
+  '你是学术与技术文档的阅读助手。用户会给出文档中选中的一段内容，以及它所在的段落上下文。',
+  '请直接解释用户选中的内容，用中文回答：先给出结论或定义，再结合上下文说明它在本文里的含义与作用；专业术语补充常见英文原词；必要时给一个简短例子。',
+  '回答要准确、克制，不确定时明确说明；不要编造原文没有的信息，不要输出无关套话。'
+].join('\n');
+
+function stopAskAi() {
+  if (!state.aiController) return;
+  try {
+    state.aiController.abort();
+  } catch {
+    // 已经结束时忽略
+  }
+  state.aiController = null;
+}
+
 function openDialog(title, children) {
+  stopAskAi();
+  hideSelectionBar();
   el.dialogTitle.textContent = title;
   el.dialogBody.replaceChildren(...children);
   el.dialog.hidden = false;
 }
 
 function closeDialog() {
+  stopAskAi();
   if (el.dialog.hidden) return;
   el.dialog.hidden = true;
   el.dialogTitle.textContent = '';
@@ -645,6 +683,9 @@ function resetDocumentState() {
   setToolsMenuOpen(false);
   closeOutline();
   clearActiveUnit();
+  hideDock();
+  hideSelectionBar();
+  setRegionMode(false);
   el.paragraphs.replaceChildren();
   el.canvasHost.replaceChildren();
   el.srcEmpty.hidden = true;
@@ -837,6 +878,7 @@ function buildUnits(blocks) {
         translatable: Boolean(block.translatable),
         heavy: mathDensity(block.text) >= 0.18,
         rect: block.rect || null,
+        lines: Array.isArray(block.lines) ? block.lines : null,
         ocrRects: null
       });
     } else if (block.type === 'table') {
@@ -912,6 +954,15 @@ function attachUnitWords(units, lines) {
     if (!text || !rect) continue;
     if (unit.kind === 'paragraph') {
       const words = [];
+      // 版面解析阶段已经记录了每行在段落文本里的偏移，直接用这份偏移生成词框，
+      // 不再靠 indexOf 回查：公式、连字、角标拼接后字符串对不上会让整段词框丢失
+      if (Array.isArray(unit.lines) && unit.lines.length) {
+        for (const line of unit.lines) {
+          words.push(...buildLineWords(line, line.start));
+        }
+        if (words.length) unit.words = words;
+        continue;
+      }
       let cursor = 0;
       for (const line of list) {
         // 只取落在这个段落纵向范围内的行，避免把上下段落或图注的字算进来
@@ -1094,12 +1145,14 @@ function fillFigureImages(entry, canvas, viewport) {
       if (!figure) return;
       let img = figure.querySelector('img');
       if (!img) {
-        // 原页先画好、文字后到时，图块位置还是占位符，这里换成真图
-        figure.replaceChildren();
+        // 原页先画好、文字后到时，图块位置还是占位符，这里换成真图；
+        // 只替换占位节点，保留图下方的「存笔记 / 查看 / 标注」工具条
+        const placeholder = figure.querySelector('.rb-figure-pending');
+        if (placeholder) placeholder.remove();
         img = document.createElement('img');
         img.alt = '原页插图';
         img.loading = 'lazy';
-        figure.appendChild(img);
+        figure.prepend(img);
       }
       img.src = unit.src;
     } catch {
@@ -1245,15 +1298,39 @@ function refreshAllUnits(entry) {
   scheduleSearchRefresh();
 }
 
-function createActionButton(action, label, index, title) {
+function createFigureButton(action, label, title) {
   const button = document.createElement('button');
   button.type = 'button';
-  button.className = 'rb-para-action';
-  button.dataset.action = action;
-  button.dataset.unit = String(index);
+  button.className = 'rb-figure-tool';
+  button.dataset.figureAction = action;
   button.textContent = label;
   if (title) button.title = title;
   return button;
+}
+
+/* ---------------- 段落操作条（停靠在译文栏底部，避免遮挡正文） ---------------- */
+
+function showDock(entry, index) {
+  const unit = entry?.units?.[index];
+  if (!unit || unit.kind !== 'paragraph' || !unit.translatable) {
+    hideDock();
+    return;
+  }
+  state.dock = { entry, index };
+  el.paraDockLabel.textContent = `当前段落：${truncate(getDisplayTranslation(entry, index), 26)}`;
+  el.paraDock.hidden = false;
+}
+
+function hideDock() {
+  state.dock = null;
+  if (el.paraDock) el.paraDock.hidden = true;
+  if (el.paraDockLabel) el.paraDockLabel.textContent = '';
+}
+
+function syncDock() {
+  const target = state.dock;
+  if (!target) return;
+  if (state.pages.get(state.pageNo) !== target.entry || !target.entry.units[target.index]) hideDock();
 }
 
 function renderUnits(entry) {
@@ -1349,6 +1426,13 @@ function renderUnits(entry) {
         placeholder.textContent = '原页插图';
         figure.appendChild(placeholder);
       }
+      const tool = document.createElement('div');
+      tool.className = 'rb-figure-tools';
+      tool.append(
+        createFigureButton('save', '存笔记', '把这张原页插图存进笔记本'),
+        createFigureButton('annotate', '查看 / 标注', '放大查看，可标注、抠图、识别文字后再存进笔记')
+      );
+      figure.appendChild(tool);
       entry.nodes[index] = { article: figure, dst: figure, src: null };
       frag.appendChild(figure);
       return;
@@ -1371,19 +1455,12 @@ function renderUnits(entry) {
 
     article.className = 'rb-para is-translatable';
     article.tabIndex = 0;
-    const actions = document.createElement('div');
-    actions.className = 'rb-para-actions';
-    actions.append(
-      createActionButton('copy', '复制译文', index, '复制译文与页码出处'),
-      createActionButton('save', '存入笔记', index, '把这一段译文存入笔记本'),
-      createActionButton('retry', '重译', index, '只重新翻译这一段')
-    );
     const dst = document.createElement('div');
     dst.className = 'rb-para-dst';
     const src = document.createElement('div');
     src.className = 'rb-para-src';
     src.textContent = unit.text;
-    article.append(actions, dst, src);
+    article.append(dst, src);
     if (unit.heavy) {
       const note = document.createElement('div');
       note.className = 'rb-para-note';
@@ -1395,10 +1472,12 @@ function renderUnits(entry) {
   });
 
   el.paragraphs.replaceChildren(frag);
+  hideDock();
 
   if (state.activeUnit && state.activeUnit.entry === entry) {
     const node = entry.nodes[state.activeUnit.index];
     if (node?.article) node.article.classList.add('is-active');
+    showDock(entry, state.activeUnit.index);
   }
 
   entry.units.forEach((_, index) => paintUnit(entry, index));
@@ -1682,6 +1761,220 @@ function applySelectionHighlight({ center = true } = {}) {
   if (center) centerOnBoxes(boxes);
 }
 
+/* ---------------- 划选浮条：问 AI / 存入笔记 / 复制 ---------------- */
+
+function hideSelectionBar() {
+  state.selection = null;
+  if (el.selectionBar) el.selectionBar.hidden = true;
+}
+
+function readSelectionPayload(info, entry) {
+  const selection = window.getSelection();
+  const text = String(selection?.toString() || '').trim();
+  if (!text || !entry || !info) return null;
+  const unit = entry.units[info.index];
+  if (!unit || unit.kind === 'figure') return null;
+  const isSource = info.host.classList.contains('rb-para-src');
+  const translated = hasTranslation(entry, info.index) ? entry.translations[info.index] : '';
+  let sourceText = '';
+  if (isSource) {
+    sourceText = text;
+  } else if (translated) {
+    const range = mapSelectionToSource(unit.text, translated, info.start, info.end);
+    if (range) sourceText = unit.text.slice(range.start, range.end);
+  }
+  return { entry, index: info.index, text, isSource, unitText: unit.text, translated, sourceText };
+}
+
+function showSelectionBar(payload) {
+  const selection = window.getSelection();
+  if (!el.selectionBar || !selection || !selection.rangeCount) return;
+  const rect = selection.getRangeAt(0).getBoundingClientRect();
+  if (!rect || (!rect.width && !rect.height)) return;
+  el.selectionBar.hidden = false;
+  const width = el.selectionBar.offsetWidth || 190;
+  const height = el.selectionBar.offsetHeight || 34;
+  let left = rect.left + rect.width / 2 - width / 2;
+  let top = rect.bottom + 8;
+  if (top + height > window.innerHeight - 8) top = rect.top - height - 8;
+  left = Math.max(8, Math.min(window.innerWidth - width - 8, left));
+  top = Math.max(8, Math.min(window.innerHeight - height - 8, top));
+  el.selectionBar.style.left = `${Math.round(left)}px`;
+  el.selectionBar.style.top = `${Math.round(top)}px`;
+}
+
+function refreshSelectionUi() {
+  applySelectionHighlight();
+  // 弹窗打开时选区仍然留在正文里，但浮条不能盖在弹窗背后继续显示
+  if (!el.dialog.hidden) {
+    hideSelectionBar();
+    return;
+  }
+  const entry = state.pages.get(state.pageNo);
+  const info = currentSelectionInfo();
+  if (!entry || !info) {
+    hideSelectionBar();
+    return;
+  }
+  const payload = readSelectionPayload(info, entry);
+  if (!payload) {
+    hideSelectionBar();
+    return;
+  }
+  state.selection = payload;
+  showSelectionBar(payload);
+}
+
+function saveSelectionToNotebook(payload = state.selection) {
+  if (!payload) return;
+  const built = buildSelectionNote({
+    docTitle: state.docTitle,
+    page: state.pageNo,
+    selected: payload.text,
+    source: payload.isSource ? '' : payload.sourceText,
+    readerLink: currentReaderLink(state.pageNo)
+  });
+  return saveNoteToNotebook(makeNote(built.title, built.html));
+}
+
+function openAskAi(payload = state.selection) {
+  if (!payload) return;
+  const quote = document.createElement('blockquote');
+  quote.className = 'rb-reader-ai-quote';
+  quote.textContent = truncate(payload.text, 1200);
+
+  const status = document.createElement('div');
+  status.className = 'rb-reader-ai-status';
+
+  const answer = document.createElement('div');
+  answer.className = 'rb-reader-ai-answer';
+
+  const actions = document.createElement('div');
+  actions.className = 'rb-reader-ai-actions';
+
+  const openSettings = document.createElement('button');
+  openSettings.type = 'button';
+  openSettings.className = 'rb-btn rb-btn--sm';
+  openSettings.textContent = '去设置';
+  openSettings.addEventListener('click', () => {
+    closeDialog();
+    openOptions();
+  });
+
+  const copyButton = document.createElement('button');
+  copyButton.type = 'button';
+  copyButton.className = 'rb-btn rb-btn--sm';
+  copyButton.textContent = '复制回答';
+  copyButton.disabled = true;
+
+  const saveButton = document.createElement('button');
+  saveButton.type = 'button';
+  saveButton.className = 'rb-btn rb-btn--sm';
+  saveButton.textContent = '存入笔记';
+  saveButton.disabled = true;
+
+  const stopButton = document.createElement('button');
+  stopButton.type = 'button';
+  stopButton.className = 'rb-btn rb-btn--sm rb-btn--danger';
+  stopButton.textContent = '停止';
+
+  const closeButton = document.createElement('button');
+  closeButton.type = 'button';
+  closeButton.className = 'rb-btn rb-btn--sm rb-btn--ghost';
+  closeButton.textContent = '关闭';
+  closeButton.addEventListener('click', closeDialog);
+
+  actions.append(copyButton, saveButton, stopButton, closeButton);
+  openDialog('问 AI', [quote, status, answer, actions]);
+
+  let answerText = '';
+  let running = false;
+  const syncActions = () => {
+    const usable = Boolean(answerText.trim());
+    copyButton.disabled = !usable;
+    saveButton.disabled = !usable;
+    stopButton.hidden = !running;
+  };
+  copyButton.addEventListener('click', async () => {
+    if (!answerText.trim()) return;
+    const ok = await copyText(`${answerText}\n${buildCitation(state.docTitle, state.pageNo)}`);
+    showToast(ok ? '已复制回答与页码出处' : '复制失败，请手动选择复制', ok ? '' : 'danger');
+  });
+  saveButton.addEventListener('click', () => {
+    if (!answerText.trim()) return;
+    const built = buildSelectionNote({
+      docTitle: `${state.docTitle} · 问 AI`,
+      page: state.pageNo,
+      selected: answerText,
+      source: payload.text,
+      readerLink: currentReaderLink(state.pageNo)
+    });
+    void saveNoteToNotebook(makeNote(built.title, built.html));
+  });
+  stopButton.addEventListener('click', () => {
+    stopAskAi();
+    if (running) status.textContent = '已停止';
+    running = false;
+    syncActions();
+  });
+
+  syncActions();
+  if (!aiReady()) {
+    status.textContent = '还没有可用的 AI：请到设置页开启「AI 功能」，并填写接口地址、模型与 API Key。';
+    if (!actions.contains(openSettings)) actions.prepend(openSettings);
+    return;
+  }
+
+  const controller = new AbortController();
+  state.aiController = controller;
+  running = true;
+  status.textContent = '正在请求 AI 解析选中的内容…';
+  syncActions();
+  const question = buildAskAiQuestion({
+    docTitle: state.docTitle,
+    page: state.pageNo,
+    selected: payload.text,
+    source: payload.unitText,
+    translation: payload.translated
+  });
+  void requestAI({
+    settings: state.settings,
+    systemPrompt: ASK_AI_SYSTEM_PROMPT,
+    question,
+    signal: controller.signal,
+    onDelta: (delta) => {
+      if (controller.signal.aborted || !delta) return;
+      const body = el.dialogBody;
+      const nearBottom = body.scrollHeight - body.scrollTop - body.clientHeight < 80;
+      answerText += delta;
+      answer.textContent = answerText;
+      if (nearBottom) body.scrollTop = body.scrollHeight;
+    }
+  }).then((full) => {
+    if (controller.signal.aborted) return;
+    const text = String(full || answerText || '').trim();
+    if (text) {
+      answerText = text;
+      answer.textContent = answerText;
+    }
+    status.textContent = answerText ? '回答完成，可复制或存入笔记。' : '模型没有返回内容，请重试。';
+  }).catch((error) => {
+    if (controller.signal.aborted || error?.name === 'AbortError') {
+      status.textContent = answerText ? '已停止生成，保留已返回的部分。' : '已停止。';
+      return;
+    }
+    status.textContent = `请求失败：${describeError(error)}`;
+    const code = String(error?.code || '');
+    if (code === 'disabled' || code === 'config' || code === 'permission' || error?.status === 401 || error?.status === 403) {
+      if (!actions.contains(openSettings)) actions.prepend(openSettings);
+    }
+  }).finally(() => {
+    if (state.aiController === controller) state.aiController = null;
+    running = false;
+    syncActions();
+  });
+}
+
 function clearActiveUnit() {
   const active = state.activeUnit;
   if (active?.entry) {
@@ -1701,6 +1994,7 @@ function activateUnit(entry, index, { from = 'paragraph' } = {}) {
   state.activeUnit = { entry, pageNo: state.pageNo, index };
   const node = entry.nodes[index];
   if (node?.article) node.article.classList.add('is-active');
+  showDock(entry, index);
   updateCanvasHighlight();
 
   if (from === 'paragraph') {
@@ -3723,8 +4017,11 @@ function openGlossaryDialog() {
 function openHelpDialog() {
   const rows = [
     ['定位', '点右侧任意段落，左侧原页会框出对应位置；点左侧原页，右侧会跳到对应段落。'],
-    ['划词定位', '在译文里划选一段文字，左侧原页会框出对应的原文单词。'],
-    ['段落操作', '鼠标移到段落上（手机上直接点段落），右上角出现「复制译文 / 存入笔记 / 重译」。'],
+    ['划词定位', '在译文里划选中文，左侧原页会框出同一句、同一分句里对应的英文；编号与英文术语会优先对齐。'],
+    ['划词操作', '选中译文或原文后，选区旁出现「问 AI / 存入笔记 / 复制」：问 AI 会把选中内容和所在段落发给设置里配置的 AI，回答可复制或存笔记。'],
+    ['段落操作', '鼠标移到段落上（手机上直接点段落），译文栏底部出现当前段落的「复制译文 / 存入笔记 / 重译」，不会挡住正文。'],
+    ['原页图片', '左侧原页上方可以「复制原图」「原页存笔记」，或点「框选区域」在原页上拖出一块区域，存笔记、复制或送进查看器标注；译文里的插图下方也有「存笔记 / 查看 / 标注」。'],
+    ['图片标注', '「查看 / 标注」打开图片查看器，可以缩放、圈画、加文字、识别并翻译文字，标注结果点「插入到笔记」即可存进笔记本。'],
     ['整篇翻译', '点顶部「整篇翻译」开始，进度条上可以暂停、停止；停下来后再点「继续」会接着翻。'],
     ['整篇存笔记', '整篇翻译完成后，进度条右侧出现「存入笔记」；也可以在本页用「工具 → 存入笔记」。'],
     ['导出', '「工具 → 导出译文…」可把本页或整篇导出为 TXT / Word / PDF。'],
@@ -3755,38 +4052,137 @@ function saveBlobAsFile(filename, blob) {
   setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
 
+/** 按给定最大宽高把某一页原样渲染到离屏 canvas，供复制、存笔记与框选裁切复用 */
+async function renderPageCanvas(pageNo, { maxWidth = 1600, maxHeight = 2200 } = {}) {
+  if (!state.doc) throw new Error('还没有打开文档');
+  const doc = state.doc;
+  const page = await doc.getPage(pageNo);
+  const base = page.getViewport({ scale: 1 });
+  const scale = Math.max(0.5, Math.min(2, maxWidth / base.width, maxHeight / base.height));
+  const viewport = page.getViewport({ scale });
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.floor(viewport.width));
+  canvas.height = Math.max(1, Math.floor(viewport.height));
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  await page.render({ canvasContext: ctx, viewport }).promise;
+  if (state.doc !== doc) throw new Error('aborted');
+  return canvas;
+}
+
+function canvasToBlob(canvas) {
+  return new Promise((resolve) => canvas.toBlob((value) => resolve(value), 'image/png'));
+}
+
+async function copyPngBlob(blob) {
+  try {
+    if (navigator.clipboard?.write && typeof ClipboardItem !== 'undefined') {
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+      return true;
+    }
+  } catch {
+    // 浏览器拒绝写入剪贴板时由调用方改为下载
+  }
+  return false;
+}
+
+function blobToDataUrl(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('图片读取失败'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+/** 把 data URL 形式的图片存成一条笔记，带出处与回到阅读页的链接 */
+async function saveImageToNotebook(dataUrl, { page = state.pageNo, caption = '' } = {}) {
+  if (!dataUrl) {
+    showToast('图片还没有准备好', 'danger');
+    return;
+  }
+  const built = buildImageNote({
+    docTitle: state.docTitle,
+    page,
+    imageSrc: dataUrl,
+    caption,
+    readerLink: currentReaderLink(page)
+  });
+  await saveNoteToNotebook(makeNote(built.title, built.html));
+}
+
+async function savePageImageToNotebook() {
+  if (!state.doc) {
+    showToast('还没有打开文档', 'danger');
+    return;
+  }
+  const pageNo = state.pageNo;
+  try {
+    const canvas = await renderPageCanvas(pageNo, { maxWidth: 1400, maxHeight: 2000 });
+    if (state.pageNo !== pageNo) return;
+    await saveImageToNotebook(canvas.toDataURL('image/png'), { page: pageNo, caption: `第 ${pageNo} 页原页图片` });
+  } catch (error) {
+    showToast(`保存原页失败：${describeError(error)}`, 'danger');
+  }
+}
+
+/** 打开图片查看器：支持缩放、标注、抠图、识别文字，结果可再存回笔记 */
+function openPdfImageViewer(src, { page = state.pageNo, label = 'PDF 图片' } = {}) {
+  if (!src) {
+    showToast('图片还没有准备好，稍后再试', 'danger');
+    return;
+  }
+  openImageViewer({
+    items: [{ src, label }],
+    index: 0,
+    onInsert: (value) => {
+      const built = buildSelectionNote({
+        docTitle: state.docTitle,
+        page,
+        selected: value,
+        source: '',
+        readerLink: currentReaderLink(page)
+      });
+      void saveNoteToNotebook(makeNote(built.title, built.html));
+    },
+    onInsertImage: async (blob) => {
+      const dataUrl = await blobToDataUrl(blob);
+      await saveImageToNotebook(dataUrl, { page, caption: `第 ${page} 页图片（标注）` });
+    }
+  });
+}
+
+function saveFigureToNotebook(entry, index) {
+  const unit = entry?.units?.[index];
+  if (!unit?.src) {
+    showToast('插图还在准备，稍后再试', 'danger');
+    return;
+  }
+  void saveImageToNotebook(unit.src, { page: state.pageNo, caption: `第 ${state.pageNo} 页原页插图` });
+}
+
+function openFigureViewer(entry, index) {
+  const unit = entry?.units?.[index];
+  if (!unit?.src) {
+    showToast('插图还在准备，稍后再试', 'danger');
+    return;
+  }
+  openPdfImageViewer(unit.src, { page: state.pageNo, label: `${state.docTitle} 第 ${state.pageNo} 页插图` });
+}
+
 async function copyPageImage() {
   if (!state.doc) {
     showToast('还没有打开文档', 'danger');
     return;
   }
-  const doc = state.doc;
   const pageNo = state.pageNo;
   try {
-    const page = await doc.getPage(pageNo);
-    if (state.doc !== doc || state.pageNo !== pageNo) return;
-    const base = page.getViewport({ scale: 1 });
-    const scale = Math.max(0.5, Math.min(2, 2000 / base.width, 2800 / base.height));
-    const viewport = page.getViewport({ scale });
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.floor(viewport.width));
-    canvas.height = Math.max(1, Math.floor(viewport.height));
-    const ctx = canvas.getContext('2d');
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    await page.render({ canvasContext: ctx, viewport }).promise;
-    if (state.doc !== doc || state.pageNo !== pageNo) return;
-    const blob = await new Promise((resolve) => canvas.toBlob((value) => resolve(value), 'image/png'));
+    const canvas = await renderPageCanvas(pageNo, { maxWidth: 2000, maxHeight: 2800 });
+    if (state.pageNo !== pageNo) return;
+    const blob = await canvasToBlob(canvas);
     if (!blob) throw new Error('生成图片失败');
-    let copied = false;
-    try {
-      if (navigator.clipboard?.write && typeof ClipboardItem !== 'undefined') {
-        await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
-        copied = true;
-      }
-    } catch {
-      copied = false;
-    }
+    const copied = await copyPngBlob(blob);
     if (copied) {
       showToast('已复制本页原图');
     } else {
@@ -3796,6 +4192,165 @@ async function copyPageImage() {
   } catch (error) {
     showToast(`复制原图失败：${describeError(error)}`, 'danger');
   }
+}
+
+/* ---------------- 原页框选区域 ---------------- */
+
+function clearRegionMarquee() {
+  if (state.region.marquee) {
+    state.region.marquee.remove();
+    state.region.marquee = null;
+  }
+  state.region.drag = null;
+}
+
+function setRegionMode(on) {
+  const next = Boolean(on) && Boolean(state.doc);
+  state.region.active = next;
+  if (el.btnRegion) {
+    el.btnRegion.classList.toggle('is-active', next);
+    el.btnRegion.setAttribute('aria-pressed', String(next));
+  }
+  if (el.regionHint) el.regionHint.hidden = !next;
+  if (el.canvasHost) el.canvasHost.classList.toggle('is-region-mode', next);
+  if (!next) clearRegionMarquee();
+}
+
+function normalizeRegionBox(drag) {
+  return {
+    x0: Math.max(0, Math.min(1, Math.min(drag.x0, drag.x1))),
+    x1: Math.max(0, Math.min(1, Math.max(drag.x0, drag.x1))),
+    y0: Math.max(0, Math.min(1, Math.min(drag.y0, drag.y1))),
+    y1: Math.max(0, Math.min(1, Math.max(drag.y0, drag.y1)))
+  };
+}
+
+function updateRegionMarquee(drag) {
+  const box = normalizeRegionBox(drag);
+  drag.marquee.style.left = `${box.x0 * 100}%`;
+  drag.marquee.style.top = `${box.y0 * 100}%`;
+  drag.marquee.style.width = `${(box.x1 - box.x0) * 100}%`;
+  drag.marquee.style.height = `${(box.y1 - box.y0) * 100}%`;
+}
+
+function startRegionDrag(event) {
+  if (!state.region.active || !state.canvasInfo) return;
+  const info = state.canvasInfo;
+  const rect = info.wrap.getBoundingClientRect();
+  if (!rect.width || !rect.height) return;
+  if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) return;
+  event.preventDefault();
+  clearRegionMarquee();
+  const x = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
+  const y = Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height));
+  const marquee = document.createElement('div');
+  marquee.className = 'rb-region-marquee';
+  info.wrap.appendChild(marquee);
+  const drag = { id: event.pointerId, pageNo: state.pageNo, x0: x, y0: y, x1: x, y1: y, marquee };
+  state.region.drag = drag;
+  updateRegionMarquee(drag);
+}
+
+function moveRegionDrag(event) {
+  const drag = state.region.drag;
+  if (!drag || event.pointerId !== drag.id || !state.canvasInfo) return;
+  const rect = state.canvasInfo.wrap.getBoundingClientRect();
+  if (!rect.width || !rect.height) return;
+  event.preventDefault();
+  drag.x1 = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
+  drag.y1 = Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height));
+  updateRegionMarquee(drag);
+}
+
+function cropCanvasRegion(source, box) {
+  const sx = Math.max(0, Math.min(source.width - 1, Math.round(box.x0 * source.width)));
+  const sy = Math.max(0, Math.min(source.height - 1, Math.round(box.y0 * source.height)));
+  const sw = Math.max(1, Math.min(source.width - sx, Math.round((box.x1 - box.x0) * source.width)));
+  const sh = Math.max(1, Math.min(source.height - sy, Math.round((box.y1 - box.y0) * source.height)));
+  const piece = document.createElement('canvas');
+  piece.width = sw;
+  piece.height = sh;
+  const ctx = piece.getContext('2d');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, sw, sh);
+  ctx.drawImage(source, sx, sy, sw, sh, 0, 0, sw, sh);
+  return piece;
+}
+
+async function finishRegionDrag(event) {
+  const drag = state.region.drag;
+  if (!drag || (Number.isFinite(event?.pointerId) && event.pointerId !== drag.id)) return;
+  const box = normalizeRegionBox(drag);
+  const pageNo = drag.pageNo;
+  clearRegionMarquee();
+  setRegionMode(false);
+  if (box.x1 - box.x0 < 0.012 || box.y1 - box.y0 < 0.012) {
+    showToast('框选范围太小，请重新拖动框选。');
+    return;
+  }
+  try {
+    const pageCanvas = await renderPageCanvas(pageNo, { maxWidth: 1800, maxHeight: 2600 });
+    if (state.pageNo !== pageNo) return;
+    const cropped = cropCanvasRegion(pageCanvas, box);
+    openRegionDialog(cropped, pageNo);
+  } catch (error) {
+    showToast(`框选失败：${describeError(error)}`, 'danger');
+  }
+}
+
+function openRegionDialog(cropped, pageNo) {
+  const dataUrl = cropped.toDataURL('image/png');
+  const preview = document.createElement('img');
+  preview.className = 'rb-reader-region-preview';
+  preview.src = dataUrl;
+  preview.alt = `第 ${pageNo} 页框选区域预览`;
+  const tip = document.createElement('p');
+  tip.textContent = `已框选第 ${pageNo} 页的一块区域（${cropped.width} × ${cropped.height} 像素），可以直接存进笔记，或打开查看器做标注、写字后再存。`;
+  const actions = document.createElement('div');
+  actions.className = 'rb-reader-dialog-actions';
+
+  const copy = document.createElement('button');
+  copy.type = 'button';
+  copy.className = 'rb-btn rb-btn--sm';
+  copy.textContent = '复制图片';
+  copy.addEventListener('click', async () => {
+    const blob = await canvasToBlob(cropped);
+    if (!blob) return;
+    const copied = await copyPngBlob(blob);
+    if (copied) {
+      showToast('已复制框选图片');
+    } else {
+      saveBlobAsFile(`${state.docTitle} 第 ${pageNo} 页选区.png`, blob);
+      showToast('浏览器不允许直接复制图片，已改为下载到本机');
+    }
+  });
+
+  const save = document.createElement('button');
+  save.type = 'button';
+  save.className = 'rb-btn rb-btn--sm rb-btn--primary';
+  save.textContent = '存入笔记';
+  save.addEventListener('click', async () => {
+    await saveImageToNotebook(dataUrl, { page: pageNo, caption: `第 ${pageNo} 页框选区域` });
+    closeDialog();
+  });
+
+  const annotate = document.createElement('button');
+  annotate.type = 'button';
+  annotate.className = 'rb-btn rb-btn--sm';
+  annotate.textContent = '查看 / 标注';
+  annotate.addEventListener('click', () => {
+    closeDialog();
+    openPdfImageViewer(dataUrl, { page: pageNo, label: `${state.docTitle} 第 ${pageNo} 页选区` });
+  });
+
+  const cancel = document.createElement('button');
+  cancel.type = 'button';
+  cancel.className = 'rb-btn rb-btn--sm rb-btn--ghost';
+  cancel.textContent = '关闭';
+  cancel.addEventListener('click', closeDialog);
+
+  actions.append(copy, annotate, save, cancel);
+  openDialog('框选区域', [preview, tip, actions]);
 }
 
 /* ------------------------------------------------------------------ */
@@ -3929,16 +4484,16 @@ function bindEvents() {
   el.zoomFit.addEventListener('click', () => setZoom(1));
 
   el.paragraphs.addEventListener('click', (event) => {
-    const actionBtn = event.target.closest('[data-action]');
     const entry = state.pages.get(state.pageNo);
-    if (actionBtn && el.paragraphs.contains(actionBtn)) {
+    const figureBtn = event.target.closest('[data-figure-action]');
+    if (figureBtn && el.paragraphs.contains(figureBtn)) {
       event.stopPropagation();
-      const index = Number(actionBtn.dataset.unit);
+      const article = figureBtn.closest('[data-unit]');
+      const index = Number(article?.dataset.unit);
       if (!entry || !Number.isInteger(index)) return;
-      const action = actionBtn.dataset.action;
-      if (action === 'copy') void copyUnitText(entry, index);
-      else if (action === 'save') void saveParagraphToNotebook(entry, index);
-      else if (action === 'retry') void retrySingleUnit(entry, index);
+      const action = figureBtn.dataset.figureAction;
+      if (action === 'save') void saveFigureToNotebook(entry, index);
+      else if (action === 'annotate') openFigureViewer(entry, index);
       return;
     }
     const target = event.target.closest('[data-unit]');
@@ -3948,6 +4503,68 @@ function bindEvents() {
     const index = Number(target.dataset.unit);
     if (entry && Number.isInteger(index)) activateUnit(entry, index, { from: 'paragraph' });
   });
+
+  // 鼠标悬停到哪一段，底部操作条就指向哪一段；不遮正文也不改变段落高度
+  el.paragraphs.addEventListener('mouseover', (event) => {
+    const article = event.target instanceof Element
+      ? event.target.closest('article.rb-para.is-translatable')
+      : null;
+    if (!article || !el.paragraphs.contains(article)) return;
+    const entry = state.pages.get(state.pageNo);
+    const index = Number(article.dataset.unit);
+    if (entry && Number.isInteger(index)) showDock(entry, index);
+  });
+
+  el.paraDock.addEventListener('click', (event) => {
+    const button = event.target instanceof Element ? event.target.closest('[data-dock]') : null;
+    if (!button) return;
+    const target = state.dock;
+    if (!target || state.pages.get(state.pageNo) !== target.entry) return;
+    const action = button.dataset.dock;
+    if (action === 'copy') void copyUnitText(target.entry, target.index);
+    else if (action === 'save') void saveParagraphToNotebook(target.entry, target.index);
+    else if (action === 'retry') void retrySingleUnit(target.entry, target.index);
+  });
+
+  // 划选浮条：问 AI / 存入笔记 / 复制
+  el.selectionBar.addEventListener('mousedown', (event) => event.preventDefault());
+  el.selectionBar.addEventListener('click', (event) => {
+    const button = event.target instanceof Element ? event.target.closest('[data-sel]') : null;
+    if (!button) return;
+    // 以点击这一刻的真实选区为准：防抖刷新可能还没跑完，
+    // 只信快照会拿上一次的选中内容去问 AI 或存笔记
+    const entry = state.pages.get(state.pageNo);
+    const info = currentSelectionInfo();
+    const live = entry && info ? readSelectionPayload(info, entry) : null;
+    const payload = live || state.selection;
+    if (!payload) return;
+    state.selection = payload;
+    const action = button.dataset.sel;
+    if (action === 'ask') {
+      openAskAi(payload);
+      return;
+    }
+    hideSelectionBar();
+    if (action === 'copy') {
+      void copyText(`${payload.text}\n${buildCitation(state.docTitle, state.pageNo)}`).then((ok) => {
+        showToast(ok ? '已复制选中文字与页码出处' : '复制失败，请手动选择复制', ok ? '' : 'danger');
+      });
+    } else if (action === 'save') {
+      void saveSelectionToNotebook(payload);
+    }
+  });
+  el.paragraphs.addEventListener('scroll', hideSelectionBar, { passive: true });
+
+  // 原页工具：框选区域、复制原图、原页存笔记
+  el.btnRegion.addEventListener('click', () => {
+    if (!state.doc) {
+      showToast('还没有打开文档', 'danger');
+      return;
+    }
+    setRegionMode(!state.region.active);
+  });
+  el.btnCopyPageImage.addEventListener('click', () => void copyPageImage());
+  el.btnSavePageImage.addEventListener('click', () => void savePageImageToNotebook());
 
   el.paragraphs.addEventListener('keydown', (event) => {
     if (event.key !== 'Enter' && event.key !== ' ') return;
@@ -3968,6 +4585,7 @@ function bindEvents() {
   // 放大后原页会超出面板：按住拖动平移（只对鼠标生效，触屏保留系统滚动）
   let pan = null;
   el.canvasHost.addEventListener('pointerdown', (event) => {
+    if (state.region.active) return;
     if (event.pointerType !== 'mouse' || event.button !== 0 || !state.canvasInfo) return;
     const pane = el.paneSrc;
     if (!pane) return;
@@ -3995,13 +4613,20 @@ function bindEvents() {
   el.canvasHost.addEventListener('pointerup', endPan);
   el.canvasHost.addEventListener('pointercancel', endPan);
 
-  // 划选译文时在原页上框出对应原文；防抖是为了拖选过程中不反复重排
+  // 原页框选区域：按下开始画选框，移动更新，松开后裁剪并弹出保存 / 标注入口
+  el.canvasHost.addEventListener('pointerdown', startRegionDrag);
+  window.addEventListener('pointermove', moveRegionDrag);
+  window.addEventListener('pointerup', (event) => void finishRegionDrag(event));
+  window.addEventListener('pointercancel', (event) => void finishRegionDrag(event));
+
+  // 划选译文时在原页上框出对应原文，并弹出问 AI / 存入笔记 / 复制浮条；
+  // 防抖是为了拖选过程中不反复重排
   let selectionTimer = 0;
   document.addEventListener('selectionchange', () => {
     if (selectionTimer) clearTimeout(selectionTimer);
     selectionTimer = window.setTimeout(() => {
       selectionTimer = 0;
-      applySelectionHighlight();
+      refreshSelectionUi();
     }, 150);
   });
 

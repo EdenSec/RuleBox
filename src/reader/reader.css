@@ -303,8 +303,64 @@ body {
   overscroll-behavior: contain;
 }
 
+/* 译文栏改为「滚动区 + 底部操作条」：段落按钮不再浮在正文上挡字 */
+.rb-reader-pane--dst {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
+}
+
+.rb-reader-pane--dst .rb-reader-paragraphs {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px;
+}
+
+.rb-reader-pane--dst > .rb-reader-hint {
+  padding: 10px 14px;
+}
+
+.rb-reader-src-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.rb-reader-src-hint {
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--rb-info);
+}
+
+.rb-reader-src-tools .rb-btn.is-active {
+  border-color: var(--rb-accent);
+  color: var(--rb-accent);
+  background: var(--rb-accent-weak);
+}
+
 .rb-reader-canvas-host {
   display: block;
+}
+
+/* 框选区域模式：十字光标 + 虚线选框 */
+.rb-reader-canvas-host.is-region-mode {
+  touch-action: none;
+}
+
+.rb-reader-canvas-host.is-region-mode canvas {
+  cursor: crosshair;
+}
+
+.rb-region-marquee {
+  position: absolute;
+  z-index: 5;
+  border: 2px dashed var(--rb-accent);
+  background: var(--rb-accent-weak);
+  pointer-events: none;
 }
 
 /* 放大后按住拖动平移原页 */
@@ -442,40 +498,112 @@ body.is-text-only .rb-figure {
   border-left-color: var(--rb-warn);
 }
 
-.rb-para-actions {
-  position: absolute;
-  top: 4px;
-  right: 4px;
+/* 段落操作条：固定在译文栏底部，悬停或选中的段落只更新目标，不遮正文 */
+.rb-para-dock {
+  flex: 0 0 auto;
   display: flex;
-  gap: 4px;
-  padding: 2px;
-  border-radius: var(--rb-radius-sm);
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 12px;
+  border-top: 1px solid var(--rb-border);
   background: var(--rb-bg-elev);
-  border: 1px solid var(--rb-border);
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.12s ease;
 }
 
-.rb-para:hover .rb-para-actions,
-.rb-para:focus-within .rb-para-actions,
-.rb-para.is-active .rb-para-actions {
-  opacity: 1;
-  pointer-events: auto;
+.rb-para-dock[hidden] {
+  display: none;
+}
+
+.rb-para-dock-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  color: var(--rb-fg-muted);
+}
+
+.rb-para-dock-actions {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
 }
 
 .rb-para-action {
-  padding: 2px 6px;
+  padding: 3px 8px;
+  border: 1px solid transparent;
+  border-radius: var(--rb-radius-sm);
+  background: transparent;
+  color: var(--rb-fg);
+  font-size: 11.5px;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.rb-para-action:hover {
+  background: var(--rb-bg-hover);
+  border-color: var(--rb-border);
+}
+
+/* 划选浮条：问 AI / 存入笔记 / 复制，仅在译文或原文有选区时出现 */
+.rb-reader-selbar {
+  position: fixed;
+  z-index: 70;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--rb-border);
+  border-radius: var(--rb-radius-sm);
+  background: var(--rb-bg-elev);
+  box-shadow: var(--rb-shadow);
+}
+
+.rb-reader-selbar[hidden] {
+  display: none;
+}
+
+.rb-reader-selbar-btn {
+  padding: 4px 9px;
   border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--rb-fg);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.rb-reader-selbar-btn:hover {
+  background: var(--rb-bg-hover);
+}
+
+/* 原页插图的操作条：放在图下方，不压住图像与正文 */
+.rb-figure-tools {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  padding: 5px 6px;
+  border-top: 1px solid var(--rb-border);
+  background: var(--rb-bg-elev);
+}
+
+.rb-figure-tool {
+  padding: 2px 7px;
+  border: 1px solid transparent;
   border-radius: var(--rb-radius-sm);
   background: transparent;
   color: var(--rb-fg-muted);
   font-size: 11px;
   line-height: 1.5;
+  white-space: nowrap;
 }
 
-.rb-para-action:hover {
+.rb-figure-tool:hover {
   background: var(--rb-bg-hover);
+  border-color: var(--rb-border);
   color: var(--rb-fg);
 }
 
@@ -732,6 +860,15 @@ body:not(.is-bilingual) .rb-para-src {
   .rb-reader-pane {
     padding: 10px;
   }
+
+  /* 译文栏内部自己管滚动与留白，不再叠一层外框内边距 */
+  .rb-reader-pane--dst {
+    padding: 0;
+  }
+
+  .rb-reader-pane--dst .rb-reader-paragraphs {
+    padding: 8px;
+  }
 }
 
 /* ---------------- 工具菜单 ---------------- */
@@ -932,8 +1069,55 @@ body:not(.is-bilingual) .rb-para-src {
   resize: vertical;
 }
 
+/* 划词问 AI：选中的内容、上下文提示与流式回答 */
+.rb-reader-ai-quote {
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  border-left: 2px solid var(--rb-accent);
+  border-radius: 0 var(--rb-radius-sm) var(--rb-radius-sm) 0;
+  background: var(--rb-bg-elev-2);
+  color: var(--rb-fg);
+  font-size: 12.5px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 120px;
+  overflow: auto;
+}
+
+.rb-reader-ai-answer {
+  color: var(--rb-fg);
+  font-size: 13px;
+  line-height: 1.75;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.rb-reader-ai-status {
+  color: var(--rb-fg-muted);
+  font-size: 12px;
+}
+
+.rb-reader-ai-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.rb-reader-region-preview {
+  display: block;
+  max-width: 100%;
+  max-height: 46vh;
+  margin: 0 auto 10px;
+  border: 1px solid var(--rb-border);
+  border-radius: var(--rb-radius-sm);
+  background: #ffffff;
+}
+
 .rb-reader-dialog-actions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: 8px;
   margin-top: 12px;
@@ -1069,10 +1253,24 @@ body:not(.is-bilingual) .rb-para-src {
   .rb-reader-toast,
   .rb-reader-dialog,
   .rb-reader-drop,
-  .rb-para-actions,
+  .rb-reader-src-tools,
+  .rb-para-dock,
+  .rb-reader-selbar,
+  .rb-figure-tools,
   .rb-reader-highlight,
   .rb-reader-words {
     display: none !important;
+  }
+
+  .rb-reader-pane--dst {
+    display: block;
+    overflow: visible;
+    padding: 0;
+  }
+
+  .rb-reader-pane--dst .rb-reader-paragraphs {
+    overflow: visible;
+    padding: 0;
   }
 
   .rb-reader-layout,

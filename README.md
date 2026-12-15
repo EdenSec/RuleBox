@@ -2,7 +2,7 @@
 
 <div align="center">
 
-![Version](https://img.shields.io/badge/version-2.11.2-blue) ![Chrome](https://img.shields.io/badge/Chrome-116%2B-green) ![Edge](https://img.shields.io/badge/Edge-116%2B-green) ![Manifest](https://img.shields.io/badge/Manifest-V3-3fb950) ![License](https://img.shields.io/badge/license-MIT-3fb950) ![Build](https://img.shields.io/badge/build-none-3fb950) ![Backend](https://img.shields.io/badge/backend-none-3fb950) ![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)
+![Version](https://img.shields.io/badge/version-2.11.3-blue) ![Chrome](https://img.shields.io/badge/Chrome-116%2B-green) ![Edge](https://img.shields.io/badge/Edge-116%2B-green) ![Manifest](https://img.shields.io/badge/Manifest-V3-3fb950) ![License](https://img.shields.io/badge/license-MIT-3fb950) ![Build](https://img.shields.io/badge/build-none-3fb950) ![Backend](https://img.shields.io/badge/backend-none-3fb950) ![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)
 
 **面向网络安全工程师的浏览器速取面板** — 测绘语法、安全测试 Payload、聚合查询、AI 助手、中英翻译、加解密工具箱、笔记本与 GitHub 图片预览，收进一个面板，一键复制。
 
@@ -32,6 +32,15 @@
 - 🖼️ **GitHub 图片预览**：在 GitHub 的 README、Issue、PR、Wiki 与 Gist 里点图片就地放大，不再跳到图片地址或 blob 页；支持滚轮 / 双指缩放、拖拽、旋转、同页多图切换与缩略图条、下载、复制地址和键盘快捷键，界面跟 GitHub 暗色阅读节奏一致；点文字按钮识别图中文字后可划选复制或翻译，右侧面板还能直接改、全选、复制识别出的全文；同样可以在图上标注、抠图改字与打码后导出
 
 目前内置 **963 条语法、540 条 Payload、20 条 AI 提示词**，全部可搜索、可筛选、可收藏。
+
+### v2.11.3 改进：划词定位更准、问 AI 与存笔记联动、原页与插图可框选标注
+
+- **划词定位修正**：版式解析把每行在段落里的偏移一起带出来，原页词框不再依赖字符串回查而丢失；译文里划一句中文，先按句子长度动态规划对齐（允许译文合并或拆分原句），句内再用编号、英文术语、同形符号做锚点，其次按分句对齐，最后才按字符比例定位，划哪个词就落到原页对应那句对应分句附近
+- **划词浮条**：在译文或原文里划选文字后出现「问 AI / 存入笔记 / 复制」；问 AI 会把选中内容、所在段落原文与译文一起发给设置里配置的 AI，回答流式显示，可停止、复制或连同选中内容存进笔记；存入笔记自动带上对应原文与阅读页回链
+- **段落操作不再挡字**：原来浮在段落右上角的「复制译文 / 存入笔记 / 重译」会盖住第一行文字，改为停靠在译文栏底部的操作条，悬停或点击哪一段就指向哪一段，正文完整可见
+- **原页图片联动**：左侧原页上方新增「框选区域 / 复制原图 / 原页存笔记」；框选区域后可以复制图片、直接存入笔记，或打开图片查看器做标注、写字、识别文字后再存回笔记
+- **译文插图联动**：每张原页插图下方新增「存笔记 / 查看 / 标注」，复用已有图片查看器与标注工具，标注结果通过「插入笔记」直接写入笔记本
+- **回归验证**：真实 Chrome 加载扩展跑了 13 项端到端检查，覆盖划词浮条、原文高亮、划词问 AI、划词存笔记、原页存笔记、框选裁切存笔记、框选进查看器标注、插图存笔记与查看、窄屏布局与打印样式；单元测试 114 项通过
 
 ### v2.11.2 修复：笔记链接直达对照阅读、划词高亮不再丢
 

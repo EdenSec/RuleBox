@@ -6,6 +6,8 @@
   <title>PDF 对照阅读 · RuleBox</title>
   <link rel="stylesheet" href="../shared/tokens.css">
   <link rel="stylesheet" href="../shared/base.css">
+  <!-- 图片查看器与标注层复用 GitHub 预览那套灯箱样式，划区图片可直接编辑与标注 -->
+  <link rel="stylesheet" href="../content/github-image-preview.css">
   <link rel="stylesheet" href="reader.css">
 </head>
 <body data-view="dst">
@@ -107,6 +109,15 @@
 
     <main class="rb-reader-body">
       <section class="rb-reader-pane rb-reader-pane--src" aria-label="PDF 原页">
+        <div class="rb-reader-src-tools">
+          <button id="btn-region" class="rb-btn rb-btn--sm" type="button" aria-pressed="false"
+            title="在左侧原页上拖出矩形，把选中的区域存进笔记或送去标注">框选区域</button>
+          <button id="btn-copy-page-image" class="rb-btn rb-btn--sm" type="button"
+            title="把整页原图复制到剪贴板，失败时改为下载">复制原图</button>
+          <button id="btn-save-page-image" class="rb-btn rb-btn--sm" type="button"
+            title="把整页原图存进笔记本，带上出处与回到本页的链接">原页存笔记</button>
+          <span id="region-hint" class="rb-reader-src-hint" hidden>在原页上按住拖动，框出要保存的区域</span>
+        </div>
         <div id="canvas-host" class="rb-reader-canvas-host"></div>
         <div id="src-empty" class="rb-reader-hint" hidden></div>
       </section>
@@ -114,6 +125,14 @@
         <div id="paragraphs" class="rb-reader-paragraphs"></div>
         <div id="reader-hint" class="rb-reader-hint">
           正在准备阅读器…如果一直停在这里，请把浏览器升级到最新版后重试。
+        </div>
+        <div id="para-dock" class="rb-para-dock" hidden>
+          <span id="para-dock-label" class="rb-para-dock-label"></span>
+          <div class="rb-para-dock-actions">
+            <button class="rb-para-action" type="button" data-dock="copy">复制译文</button>
+            <button class="rb-para-action" type="button" data-dock="save">存入笔记</button>
+            <button class="rb-para-action" type="button" data-dock="retry">重译</button>
+          </div>
         </div>
       </section>
     </main>
@@ -140,6 +159,15 @@
     <div class="rb-reader-drop-box">松开鼠标打开这个 PDF（只在本机解析）</div>
   </div>
 
+  <div id="selection-bar" class="rb-reader-selbar" role="toolbar" aria-label="划选操作" hidden>
+    <button type="button" class="rb-reader-selbar-btn" data-sel="ask" title="把选中的内容发给 AI 解释">问 AI</button>
+    <button type="button" class="rb-reader-selbar-btn" data-sel="save" title="把选中的内容存进笔记本">存入笔记</button>
+    <button type="button" class="rb-reader-selbar-btn" data-sel="copy" title="复制选中文字">复制</button>
+  </div>
+
+  <!-- 图片查看器与标注层复用的依赖，必须先于模块脚本加载 -->
+  <script src="../content/image-preview-core.js"></script>
+  <script src="../content/image-annotate.js"></script>
   <script type="module" src="reader.js"></script>
 </body>
 </html>
