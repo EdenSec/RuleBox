@@ -2,7 +2,7 @@
 
 <div align="center">
 
-![Version](https://img.shields.io/badge/version-2.11.7-blue) ![Chrome](https://img.shields.io/badge/Chrome-116%2B-green) ![Edge](https://img.shields.io/badge/Edge-116%2B-green) ![Manifest](https://img.shields.io/badge/Manifest-V3-3fb950) ![License](https://img.shields.io/badge/license-MIT-3fb950) ![Build](https://img.shields.io/badge/build-none-3fb950) ![Backend](https://img.shields.io/badge/backend-none-3fb950) ![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)
+![Version](https://img.shields.io/badge/version-2.11.8-blue) ![Chrome](https://img.shields.io/badge/Chrome-116%2B-green) ![Edge](https://img.shields.io/badge/Edge-116%2B-green) ![Manifest](https://img.shields.io/badge/Manifest-V3-3fb950) ![License](https://img.shields.io/badge/license-MIT-3fb950) ![Build](https://img.shields.io/badge/build-none-3fb950) ![Backend](https://img.shields.io/badge/backend-none-3fb950) ![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)
 
 **面向网络安全工程师的浏览器速取面板** — 测绘语法、安全测试 Payload、聚合查询、AI 助手、中英翻译、加解密工具箱、笔记本与 GitHub 图片预览，收进一个面板，一键复制。
 
@@ -32,6 +32,15 @@
 - 🖼️ **GitHub 图片预览**：在 GitHub 的 README、Issue、PR、Wiki 与 Gist 里点图片就地放大，不再跳到图片地址或 blob 页；支持滚轮 / 双指缩放、拖拽、旋转、同页多图切换与缩略图条、下载、复制地址和键盘快捷键，界面跟 GitHub 暗色阅读节奏一致；点文字按钮识别图中文字后可划选复制或翻译，右侧面板还能直接改、全选、复制识别出的全文；同样可以在图上标注、抠图改字与打码后导出
 
 目前内置 **963 条语法、540 条 Payload、20 条 AI 提示词**，全部可搜索、可筛选、可收藏。
+
+### v2.11.8 修复：回归测试与交互细节打磨
+
+- **原页框选恢复可用**：修复框选区域确认后调用原页重绘的异步语法错误，此前该错误会导致阅读页停在载入状态；取消框选恢复为同步处理
+- **工具菜单不再溢出视口**：窄屏操作栏换行后菜单按左右剩余空间对齐，横屏等高度不足场景按上下空间决定向下或向上展开并限制最大高度、可滚动，所有按钮完整可点
+- **存笔记侧边栏响应更稳**：提前缓存当前窗口 ID，保存笔记时在同一用户手势内直接打开侧边栏；面板初始化完成后不再延迟二次打开或重复消费待处理标记，弹窗上下文不误消费阅读页的待处理请求
+- **文字批注细节**：编辑已有文字时保留原批注 ID，存储坐标与显示坐标分离，靠右或靠下的批注编辑时输入框不跑出页面；播放输入法组合期间回车与 Esc 不再误提交或关闭；编辑未提交时再次落笔会先提交当前文字
+- **窄屏头部与输入框**：≤900px 时标题与返回键同行，操作区自动换到下一行；批注输入框最小宽度与脚本定位逻辑一致
+- **验证**：单元测试 118 项与全量语法检查通过；浏览器端到端回归 24 项通过，覆盖桌面与窄屏布局、工具菜单在竖屏/横屏视口内完整显示、原页存笔记落库并自动打开侧边栏、Ctrl+F 页内搜索、文字批注输入/IME/编辑/撤销重做/翻页恢复/缩放重绘等
 
 ### v2.11.7 改进：存笔记自动联动侧边栏、译文划词收紧与批注细节修复
 

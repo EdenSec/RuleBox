@@ -16,8 +16,25 @@ const PENDING_KEY = 'rb.pendingNotebook';
 const PENDING_TTL_MS = 30000;
 const PANEL_PATH = 'src/popup/popup.html#notebook';
 
+/** 当前浏览器窗口 ID 缓存：让 sidePanel.open 不必在点击回调里先 await，避免丢失用户手势 */
+let cachedWindowId = null;
+
 function chromeApi() {
   return typeof chrome !== 'undefined' ? chrome : null;
+}
+
+/** 页面初始化时提前取一次窗口 ID，后续打开侧边栏可以直接同步调用 */
+export async function primeNotebookWindow() {
+  const api = chromeApi();
+  if (Number.isFinite(cachedWindowId)) return cachedWindowId;
+  if (!api?.windows?.getCurrent) return null;
+  try {
+    const win = await api.windows.getCurrent();
+    if (Number.isFinite(win?.id)) cachedWindowId = win.id;
+    return cachedWindowId;
+  } catch {
+    return null;
+  }
 }
 
 function pendingArea() {
@@ -38,9 +55,16 @@ export async function openNotebookPanel({ settings = null, fallbackTab = true } 
   const api = chromeApi();
   if (canOpenNotebookSidePanel(settings)) {
     try {
-      const win = await api.windows.getCurrent();
-      await api.sidePanel.open({ windowId: win.id });
-      return 'sidepanel';
+      let windowId = cachedWindowId;
+      if (!Number.isFinite(windowId)) {
+        const win = await api.windows.getCurrent();
+        windowId = win?.id;
+      }
+      if (Number.isFinite(windowId)) {
+        // 命中缓存时 sidePanel.open 在点击的同步调用栈里发起，不会因 await 丢失手势
+        await api.sidePanel.open({ windowId });
+        return 'sidepanel';
+      }
     } catch {
       // 落到下面的标签页兜底
     }

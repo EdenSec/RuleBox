@@ -78,7 +78,8 @@ import { putNote } from '../core/notebook-store.js';
 import {
   canOpenNotebookSidePanel,
   openNotebookPanel,
-  announceNotebookSaved
+  announceNotebookSaved,
+  primeNotebookWindow
 } from '../core/notebook-bridge.js';
 import {
   sanitizeNoteHtml,
@@ -389,6 +390,36 @@ function closeDialog() {
 function setToolsMenuOpen(open) {
   el.toolsMenu.hidden = !open;
   el.toolsBtn.setAttribute('aria-expanded', String(Boolean(open)));
+  const style = el.toolsMenu.style;
+  style.left = '';
+  style.right = '';
+  style.top = '';
+  style.bottom = '';
+  style.maxHeight = '';
+  style.overflowY = '';
+  if (!open) return;
+  // 窄屏操作区换行后，菜单按固定方向展开可能顶出屏幕：按剩余空间决定展开方向与最大高度
+  const wrap = el.toolsBtn.parentElement;
+  if (!wrap) return;
+  const wrapRect = wrap.getBoundingClientRect();
+  const margin = 8;
+  const menuWidth = el.toolsMenu.offsetWidth || 188;
+  const fitsRight = wrapRect.left + menuWidth <= window.innerWidth - margin;
+  style.left = fitsRight ? '0' : 'auto';
+  style.right = fitsRight ? 'auto' : '0';
+  // 横屏手机等高度较低的场景：默认向下展开，空间不足时优先向上或限高滚动
+  const gap = 4;
+  const below = Math.max(0, window.innerHeight - wrapRect.bottom - gap - margin);
+  const above = Math.max(0, wrapRect.top - gap - margin);
+  const menuHeight = el.toolsMenu.scrollHeight || 0;
+  if (menuHeight > below && above > below) {
+    style.top = 'auto';
+    style.bottom = `calc(100% + ${gap}px)`;
+    style.maxHeight = `${above}px`;
+  } else {
+    style.maxHeight = `${below}px`;
+  }
+  if (menuHeight > Math.max(above, below)) style.overflowY = 'auto';
 }
 
 /** 打开侧边栏笔记本；浏览器不支持侧边栏时退回标签页打开，保证功能可用 */
@@ -4391,14 +4422,14 @@ function cropCanvasRegion(source, box) {
   return piece;
 }
 
-async function cancelRegionDrag(event) {
+function cancelRegionDrag(event) {
   const drag = state.region.drag;
   if (!drag) return;
   if (Number.isFinite(event?.pointerId) && event.pointerId !== drag.id) return;
   clearRegionMarquee();
 }
 
-function finishRegionDrag(event) {
+async function finishRegionDrag(event) {
   const drag = state.region.drag;
   if (!drag || (Number.isFinite(event?.pointerId) && event.pointerId !== drag.id)) return;
   const box = normalizeRegionBox(drag);
@@ -4735,13 +4766,15 @@ function removeAnnotEditor({ commit = false } = {}) {
         pushAnnotUndo();
         const next = state.annot.annotations.map((item) => {
           if (item.id !== editor.editingId) return item;
-          return createTextAnnotation({
+          const updated = createTextAnnotation({
             color: item.color,
             x: item.x,
             y: item.y,
             fontSize: item.fontSize,
             text: trimmed
-          }) || item;
+          });
+          // 保留原批注 id，后续编辑、撤销与缓存键都沿用同一条记录
+          return updated ? { ...updated, id: item.id } : item;
         });
         state.annot.annotations = sanitizeAnnotations(next);
         flushAnnotationsSave();
@@ -4778,8 +4811,11 @@ function openAnnotEditor(point, { editing = null } = {}) {
   // 输入框至少保留可读宽度，同时不超出原页右边界
   const minWidthCss = Math.min(isEditing ? 160 : 140, info.cssWidth * 0.45);
   const maxX = Math.max(0, 1 - minWidthCss / info.cssWidth);
-  const x = isEditing ? Math.min(editing.x, maxX) : Math.max(0, Math.min(point.x, maxX));
-  const y = Math.max(0, Math.min(isEditing ? editing.y : point.y, 0.94));
+  // 存储坐标保持原样，只有输入框的显示位置做边界收拢，避免编辑靠边文字时把它整体挪走
+  const storedX = isEditing ? editing.x : Math.max(0, Math.min(point.x, maxX));
+  const storedY = Math.max(0, Math.min(isEditing ? editing.y : point.y, 0.94));
+  const visualX = Math.min(storedX, maxX);
+  const visualY = Math.min(storedY, 0.94);
   const fontSize = isEditing ? editing.fontSize : 0.018;
   const color = isEditing ? editing.color : a.color;
   const sizePx = Math.max(12, Math.round(fontSize * info.cssWidth));
@@ -4789,19 +4825,19 @@ function openAnnotEditor(point, { editing = null } = {}) {
   input.placeholder = isEditing ? '修改笔记，清空后确认删除' : '输入笔记，回车确认';
   input.style.fontSize = `${sizePx}px`;
   input.style.lineHeight = '1.32';
-  input.style.left = `${x * 100}%`;
-  input.style.top = `${y * 100}%`;
+  input.style.left = `${visualX * 100}%`;
+  input.style.top = `${visualY * 100}%`;
   input.style.color = color;
   // 输入框宽度取「可用宽度」与「半页宽」的较小值，窄屏时也不会顶出原页右边界
-  const availableWidth = info.cssWidth * (1 - x) - 10;
+  const availableWidth = info.cssWidth * (1 - visualX) - 10;
   input.style.width = `${Math.max(56, Math.min(info.cssWidth * 0.45, availableWidth))}px`;
   if (isEditing) input.value = editing.text;
   info.wrap.appendChild(input);
   const editor = {
     input,
     pageNo: state.pageNo,
-    x,
-    y,
+    x: storedX,
+    y: storedY,
     color,
     fontSize,
     editingId: isEditing ? editing.id : ''
@@ -4810,6 +4846,8 @@ function openAnnotEditor(point, { editing = null } = {}) {
   invalidateAnnotCache();
   drawAnnotationsOverlay();
   input.addEventListener('keydown', (event) => {
+    // 中文输入法候选期间的回车只是上屏，不能当成确认提交
+    if (event.isComposing || event.keyCode === 229) return;
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
@@ -4868,6 +4906,8 @@ function startAnnotationPointer(event) {
   if (event.pointerType === 'mouse' && event.button !== 0) return;
   event.preventDefault();
   event.stopPropagation();
+  // 文字编辑框还开着就直接落笔时先提交文字，避免编辑态与笔画叠加
+  if (a.editor) removeAnnotEditor({ commit: true });
   const point = annotationPoint(event, info);
   if (!point) return;
   if (a.tool === 'text') {
@@ -5079,6 +5119,8 @@ function bindEvents() {
     }, 150);
   });
   el.searchInput.addEventListener('keydown', (event) => {
+    // 中文输入法候选期间的回车 / Esc 交给输入法处理，避免误触发搜索或关闭
+    if (event.isComposing || event.keyCode === 229) return;
     if (event.key === 'Enter') {
       event.preventDefault();
       stepSearch(event.shiftKey ? -1 : 1);
@@ -5355,9 +5397,14 @@ function bindEvents() {
   });
 
   document.addEventListener('keydown', (event) => {
+    // 输入法组合期间的按键（例如回车确认候选、Esc 取消候选）不能当快捷键处理
+    if (event.isComposing || event.keyCode === 229) return;
     const dialogOpen = !el.dialog.hidden;
     const mod = event.ctrlKey || event.metaKey;
-    if (mod && event.key.toLowerCase() === 'f' && !dialogOpen) {
+    const target = event.target;
+    const tag = target?.tagName;
+    const editable = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(target?.isContentEditable);
+    if (mod && event.key.toLowerCase() === 'f' && !dialogOpen && !editable) {
       event.preventDefault();
       openSearch();
       return;
@@ -5401,9 +5448,7 @@ function bindEvents() {
       return;
     }
     if (dialogOpen) return;
-    const target = event.target;
-    const tag = target?.tagName;
-    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) return;
+    if (editable) return;
     if (mod && state.annot.active) {
       const key = event.key.toLowerCase();
       if (key === 'z') {
@@ -5482,6 +5527,7 @@ function bindEvents() {
 /* ------------------------------------------------------------------ */
 
 async function init() {
+  void primeNotebookWindow();
   bindEvents();
   applyBilingualUi(false);
   applyTextOnlyUi(false);

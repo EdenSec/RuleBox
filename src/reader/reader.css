@@ -443,7 +443,7 @@ body {
 .rb-annot-text-input {
   position: absolute;
   z-index: 6;
-  min-width: 80px;
+  min-width: 56px;
   min-height: 28px;
   max-width: 60%;
   padding: 3px 6px;
@@ -933,8 +933,8 @@ body:not(.is-bilingual) .rb-para-src {
   }
 
   .rb-reader-title {
-    flex: 1 1 100%;
-    order: 2;
+    flex: 1 1 0;
+    order: 1;
   }
 
   .rb-reader-actions {

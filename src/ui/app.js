@@ -310,10 +310,6 @@ async function init() {
   if (state.tab === 'translate') void refreshPageEntry();
   await consumePendingSearch();
   await openPendingNotebook();
-  // 侧边栏刚打开时可能比笔记落库更早完成初始化，补一次延迟检查接住这种竞态
-  if (state.contextType === 'SIDE_PANEL') {
-    setTimeout(() => void openPendingNotebook(), 1500);
-  }
   // 监听放在初始化渲染之后：初始化期间的滚动恢复不应反过来覆盖已保存的位置
   bindUiPersistence();
   void initUpdateBanner();
@@ -373,14 +369,6 @@ async function init() {
  * - 用户正在用独立弹窗时不自动弹出，避免打断输入。
  */
 async function openPendingNotebook() {
-  let noteId = pendingNotebookNoteId;
-  pendingNotebookNoteId = '';
-  try {
-    const request = await consumePendingNotebookRequest();
-    if (request?.noteId) noteId = request.noteId;
-  } catch {
-    // 待处理请求读取失败不影响正常使用
-  }
   const fromHash = window.location.hash === '#notebook';
   if (fromHash) {
     try {
@@ -390,7 +378,19 @@ async function openPendingNotebook() {
     }
   }
   if (!notebook) return;
-  if (state.contextType === 'POPUP' && !fromHash) return;
+  // 独立弹窗不抢着消费待处理请求，留给侧边栏或用户稍后手动打开
+  if (state.contextType === 'POPUP' && !fromHash) {
+    pendingNotebookNoteId = '';
+    return;
+  }
+  let noteId = pendingNotebookNoteId;
+  pendingNotebookNoteId = '';
+  try {
+    const request = await consumePendingNotebookRequest();
+    if (request?.noteId) noteId = request.noteId;
+  } catch {
+    // 待处理请求读取失败不影响正常使用
+  }
   if (!noteId && !fromHash) return;
   await notebook.open({ noteId });
 }
