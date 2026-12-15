@@ -31,6 +31,18 @@ import {
 import { isAllowedNoteLink, linkifyPlainUrl } from '../src/core/notebook-export.js';
 import { groupPageBlocks, extractHeadings, mergeParagraphs } from '../src/core/pdf-text.js';
 import {
+  ANNOTATION_COLORS,
+  ANNOTATION_LIMIT,
+  sanitizeAnnotations,
+  cloneAnnotations,
+  createStroke,
+  createTextAnnotation,
+  measureTextAnnotation,
+  hitTestAnnotation,
+  eraseAt,
+  drawAnnotations
+} from '../src/core/annotation-model.js';
+import {
   buildTranslateSystemPrompt,
   buildBatchTranslateSystemPrompt,
   normalizeGlossary
@@ -309,6 +321,13 @@ test('阅读模型：按区间取重叠的单词框', () => {
     { start: 10, end: 12, rect: { x0: 2, x1: 4 } }
   ];
   assert.deepEqual(pickWordsForRange(sparse, 5, 6).map((word) => word.start), [3]);
+  // 边缘只蹭到一点的相邻词不框出来，只保留重叠过半的词
+  const line = [
+    { start: 0, end: 3, rect: { x0: 0, x1: 1 } },
+    { start: 4, end: 7, rect: { x0: 1, x1: 2 } }
+  ];
+  assert.deepEqual(pickWordsForRange(line, 0, 4).map((word) => word.start), [0]);
+  assert.deepEqual(pickWordsForRange(line, 0, 6).map((word) => word.start), [0, 4]);
   assert.deepEqual(pickWordsForRange(null, 0, 3), []);
 });
 
@@ -470,4 +489,107 @@ test('阅读模型：划选摘录、图片笔记与问 AI 提问文本', () => {
   assert.ok(question.includes('纤维丛'));
   assert.ok(question.includes('Each fibre bundle over M'));
   assert.ok(question.includes('M 上的每根纤维丛'));
+});
+
+test('原页批注：清洗非法数据、限制数量与体量', () => {
+  assert.deepEqual(sanitizeAnnotations(null), []);
+  assert.deepEqual(sanitizeAnnotations('bad'), []);
+  const list = sanitizeAnnotations([
+    { type: 'pen', color: '#ff0000', width: 99, points: [[-2, 0.5], [0.5, 2], ['x', 1]] },
+    { type: 'highlighter', color: '#f9ab00', width: 0.0001, points: [[0.1, 0.2]] },
+    { type: 'text', color: '#1a73e8', x: 1.5, y: -1, fontSize: 9, text: '  第一行\r\n\u0007第二行  ' },
+    { type: 'text', color: '#202124', text: '   ' },
+    { type: 'pen', points: [] },
+    { type: 'polygon', points: [[0, 0]] },
+    null
+  ]);
+  assert.equal(list.length, 3);
+  assert.equal(list[0].color, '#d93025');
+  assert.equal(list[0].width, 0.03);
+  assert.deepEqual(list[0].points, [[0, 0.5], [0.5, 1]]);
+  assert.equal(list[1].type, 'highlighter');
+  assert.equal(list[1].width, 0.006);
+  assert.equal(list[2].x, 1);
+  assert.equal(list[2].y, 0);
+  assert.equal(list[2].fontSize, 0.08);
+  assert.equal(list[2].text, '第一行\n第二行');
+  assert.ok(ANNOTATION_COLORS.includes(list[1].color));
+
+  const long = sanitizeAnnotations([{ type: 'text', text: 'a'.repeat(2000) }]);
+  assert.equal(long[0].text.length, 600);
+  const many = sanitizeAnnotations(Array.from({ length: ANNOTATION_LIMIT + 10 }, () => ({ type: 'pen', points: [[0, 0]] })));
+  assert.equal(many.length, ANNOTATION_LIMIT);
+});
+
+test('原页批注：命中测试、橡皮与深拷贝', () => {
+  const stroke = createStroke({ type: 'pen', color: '#1a73e8', points: [[0.1, 0.1], [0.5, 0.1]] });
+  const highlighter = createStroke({ type: 'highlighter', color: '#f9ab00', points: [[0.1, 0.5], [0.6, 0.5]] });
+  const text = createTextAnnotation({ color: '#202124', x: 0.2, y: 0.7, fontSize: 0.02, text: '重点结论' });
+  const annotations = [stroke, highlighter, text];
+  const aspect = 1.4;
+  assert.equal(hitTestAnnotation(stroke, { x: 0.3, y: 0.1 }, { aspect }), true);
+  assert.equal(hitTestAnnotation(stroke, { x: 0.3, y: 0.3 }, { aspect }), false);
+  const box = measureTextAnnotation(text, { aspect });
+  assert.ok(box.x1 - box.x0 > 0.02);
+  assert.equal(hitTestAnnotation(text, { x: 0.25, y: 0.71 }, { aspect }), true);
+  assert.equal(hitTestAnnotation(text, { x: 0.9, y: 0.9 }, { aspect }), false);
+  const erased = eraseAt(annotations, { x: 0.3, y: 0.1 }, { radius: 0.01, aspect });
+  assert.equal(erased.length, 2);
+  assert.ok(erased.includes(highlighter));
+  assert.ok(erased.includes(text));
+
+  const copy = cloneAnnotations(annotations);
+  assert.deepEqual(copy, annotations);
+  assert.notEqual(copy[0], stroke);
+  copy[0].points.push([0.9, 0.9]);
+  assert.equal(stroke.points.length, 2);
+});
+
+test('原页批注：绘制参数按页面尺寸缩放，覆盖层与导出共用', () => {
+  const calls = [];
+  const ctx = {
+    save() { calls.push(['save']); },
+    restore() { calls.push(['restore']); },
+    beginPath() { calls.push(['begin']); },
+    moveTo(...args) { calls.push(['moveTo', ...args]); },
+    quadraticCurveTo(...args) { calls.push(['quad', ...args]); },
+    lineTo(...args) { calls.push(['lineTo', ...args]); },
+    stroke() { calls.push(['stroke', this.lineWidth, this.globalAlpha, this.strokeStyle]); },
+    fill() { calls.push(['fill', this.fillStyle]); },
+    fillText(text, x, y) { calls.push(['fillText', text, x, y, this.fillStyle]); },
+    strokeText(text) { calls.push(['strokeText', text]); },
+    measureText(text) { return { width: text.length * 10 }; },
+    lineWidth: 1,
+    globalAlpha: 1,
+    strokeStyle: '',
+    fillStyle: '',
+    font: '',
+    textBaseline: '',
+    textAlign: '',
+    lineJoin: '',
+    lineCap: ''
+  };
+  const stroke = createStroke({ type: 'highlighter', color: '#f9ab00', points: [[0.1, 0.1], [0.3, 0.2], [0.5, 0.2]] });
+  const text = createTextAnnotation({ color: '#d93025', x: 0.2, y: 0.6, fontSize: 0.02, text: '笔记\n第二行' });
+  drawAnnotations(ctx, [stroke, text], 1000, 1400);
+  const strokeCall = calls.find((item) => item[0] === 'stroke');
+  assert.equal(strokeCall[1], 20);
+  assert.equal(strokeCall[2], 0.32);
+  assert.equal(strokeCall[3], '#f9ab00');
+  const fills = calls.filter((item) => item[0] === 'fillText');
+  assert.equal(fills.length, 2);
+  assert.equal(fills[0][1], '笔记');
+  assert.equal(fills[0][2], 200);
+  assert.equal(fills[0][3], 840);
+  assert.equal(fills[0][4], '#d93025');
+  const strokes = calls.filter((item) => item[0] === 'strokeText');
+  assert.equal(strokes.length, 2);
+
+  // 单点笔画应画出圆点而不是空路径
+  const dotCalls = [];
+  const dotCtx = { ...ctx, arc(...args) { dotCalls.push(args); }, save() {}, restore() {}, beginPath() {}, fill() {}, stroke() {}, measureText() { return { width: 0 }; } };
+  drawAnnotations(dotCtx, [createStroke({ type: 'pen', points: [[0.5, 0.5]] })], 800, 1000);
+  assert.equal(dotCalls.length, 1);
+  assert.equal(dotCalls[0][0], 400);
+  assert.equal(dotCalls[0][1], 500);
 });

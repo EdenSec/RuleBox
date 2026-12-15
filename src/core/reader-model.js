@@ -639,9 +639,29 @@ export function wordsInRange(words, start, end) {
 export function pickWordsForRange(words, start, end) {
   const list = Array.isArray(words) ? words.filter(Boolean) : [];
   const matched = wordsInRange(list, start, end);
-  if (matched.length || !list.length) return matched;
+  if (!list.length) return matched;
   const from = Number(start) || 0;
   const to = Math.max(from, Number(end) || 0);
+  if (matched.length) {
+    // 译文按比例映射回原文时，区间边缘常会擦到相邻词；
+    // 只保留重叠过半的词，避免把旁边只蹭到一点的词也框出来。
+    const strong = matched.filter((word) => {
+      const overlap = Math.min(to, word.end) - Math.max(from, word.start);
+      const length = Math.max(1, word.end - word.start);
+      return overlap / length >= 0.5;
+    });
+    if (strong.length) return strong;
+    let best = matched[0];
+    let bestOverlap = -1;
+    for (const word of matched) {
+      const overlap = Math.min(to, word.end) - Math.max(from, word.start);
+      if (overlap > bestOverlap) {
+        bestOverlap = overlap;
+        best = word;
+      }
+    }
+    return [best];
+  }
   const center = (from + to) / 2;
   let best = null;
   let bestDistance = Number.POSITIVE_INFINITY;

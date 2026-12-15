@@ -342,6 +342,111 @@ body {
   background: var(--rb-accent-weak);
 }
 
+/* 原页标注工具条：深色终端风，窄屏自动换行 */
+.rb-annot-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin-bottom: 8px;
+  padding: 8px;
+  border: 1px solid var(--rb-border);
+  border-radius: var(--rb-radius-sm);
+  background: var(--rb-bg-elev);
+}
+
+.rb-annot-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.rb-annot-tool[aria-pressed="true"] {
+  border-color: var(--rb-accent);
+  color: var(--rb-accent);
+  background: var(--rb-accent-weak);
+}
+
+.rb-annot-colors {
+  gap: 5px;
+}
+
+.rb-annot-color {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 2px solid transparent;
+  border-radius: 50%;
+  background: var(--swatch);
+  cursor: pointer;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.25);
+}
+
+.rb-annot-color.is-active {
+  border-color: var(--rb-fg);
+  box-shadow: 0 0 0 1px var(--rb-bg-elev), 0 0 0 2px var(--rb-accent);
+}
+
+.rb-annot-color:focus-visible,
+.rb-annot-tool:focus-visible {
+  outline: 2px solid var(--rb-accent);
+  outline-offset: 1px;
+}
+
+.rb-annot-hint {
+  flex: 1 1 200px;
+  min-width: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--rb-fg-muted);
+}
+
+/* 批注覆盖层：平时不拦事件，进入标注模式才接收指针 */
+.rb-reader-canvas-host .rb-reader-annot-canvas {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  background: transparent;
+  box-shadow: none;
+  pointer-events: none;
+}
+
+.rb-reader-canvas-host.is-annot-mode {
+  touch-action: none;
+}
+
+.rb-reader-canvas-host.is-annot-mode .rb-reader-annot-canvas {
+  pointer-events: auto;
+  cursor: crosshair;
+  touch-action: none;
+}
+
+.rb-reader-canvas-host.is-annot-mode[data-annot-tool="text"] .rb-reader-annot-canvas {
+  cursor: text;
+}
+
+.rb-reader-canvas-host.is-annot-mode[data-annot-tool="eraser"] .rb-reader-annot-canvas {
+  cursor: cell;
+}
+
+.rb-annot-text-input {
+  position: absolute;
+  z-index: 6;
+  min-width: 120px;
+  min-height: 28px;
+  max-width: 60%;
+  padding: 3px 6px;
+  border: 1px dashed var(--rb-accent);
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.96);
+  color: #202124;
+  line-height: 1.32;
+  resize: none;
+  overflow: hidden;
+  box-shadow: var(--rb-shadow-sm);
+}
+
 .rb-reader-canvas-host {
   display: block;
 }
@@ -1231,6 +1336,14 @@ body:not(.is-bilingual) .rb-para-src {
     left: 0;
     max-width: calc(100vw - 24px);
   }
+
+  .rb-annot-bar {
+    padding: 6px;
+  }
+
+  .rb-annot-hint {
+    flex-basis: 100%;
+  }
 }
 
 /* ---------------- 打印 ---------------- */
@@ -1254,6 +1367,7 @@ body:not(.is-bilingual) .rb-para-src {
   .rb-reader-dialog,
   .rb-reader-drop,
   .rb-reader-src-tools,
+  .rb-annot-bar,
   .rb-para-dock,
   .rb-reader-selbar,
   .rb-figure-tools,

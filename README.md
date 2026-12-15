@@ -2,7 +2,7 @@
 
 <div align="center">
 
-![Version](https://img.shields.io/badge/version-2.11.4-blue) ![Chrome](https://img.shields.io/badge/Chrome-116%2B-green) ![Edge](https://img.shields.io/badge/Edge-116%2B-green) ![Manifest](https://img.shields.io/badge/Manifest-V3-3fb950) ![License](https://img.shields.io/badge/license-MIT-3fb950) ![Build](https://img.shields.io/badge/build-none-3fb950) ![Backend](https://img.shields.io/badge/backend-none-3fb950) ![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)
+![Version](https://img.shields.io/badge/version-2.11.5-blue) ![Chrome](https://img.shields.io/badge/Chrome-116%2B-green) ![Edge](https://img.shields.io/badge/Edge-116%2B-green) ![Manifest](https://img.shields.io/badge/Manifest-V3-3fb950) ![License](https://img.shields.io/badge/license-MIT-3fb950) ![Build](https://img.shields.io/badge/build-none-3fb950) ![Backend](https://img.shields.io/badge/backend-none-3fb950) ![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)
 
 **面向网络安全工程师的浏览器速取面板** — 测绘语法、安全测试 Payload、聚合查询、AI 助手、中英翻译、加解密工具箱、笔记本与 GitHub 图片预览，收进一个面板，一键复制。
 
@@ -26,12 +26,21 @@
 - 💣 **20 类安全测试 Payload / 540 条**：SQLi / XSS / SSRF / CSRF / RCE / LFI / XXE / SSTI / Deserialization / JWT / NoSQL / LDAP / CRLF / Redirect / Upload / JNDI / Shell / Webshell / Sensitive / WAF
 - 🔎 **测绘聚合查询**：填入 FOFA / Hunter 鹰图 / Quake / ZoomEye / Shodan / DayDayMap / 0.zone 的 API Key 后，在面板内用同一语法并行检索多个平台，结果可跳转、可复制、可翻页、可导出
 - 🤖 **AI 助手**（可选）：6 家预设 + 任意 OpenAI 兼容端点，自然语言生成定制语法与 Payload
-- 🌐 **翻译**：粘贴请求包 / 响应包 / 代码 / 文档里的英文，即时给出中文；Chrome 138+ 使用内置本地模型，离线、不上传原文，也可切换 AI 精翻；打开的是 PDF 时进入对照阅读页，左原页右译文逐页读完整篇论文；普通网页可以一键整页翻译，原文与译文逐段对照
+- 🌐 **翻译**：粘贴请求包 / 响应包 / 代码 / 文档里的英文，即时给出中文；Chrome 138+ 使用内置本地模型，离线、不上传原文，也可切换 AI 精翻；打开的是 PDF 时进入对照阅读页，左原页右译文逐页读完整篇论文，左侧原页支持画笔、荧光笔、文字与橡皮自由批注并自动保存；普通网页可以一键整页翻译，原文与译文逐段对照
 - 🧰 **加解密工具箱**：Base64 / URL / Hex / Base32 / Base58 / JWT / ROT13 等编码解码，MD5 / SHA / HMAC 哈希，AES / RC4 / XOR 加解密，支持哈希格式识别与可选的反查平台对接；另有公网 IP 查询（附内网 IP 查看指引）与当前站点 Cookie / Authorization 请求头提取
 - 📝 **笔记本**：面板顶部一键打开，随手记录知识点与研究笔记；默认阅读模式防误删，可切换编辑并撤销 / 重做，编辑内容自动草稿、弹窗关闭后也不丢；支持富文本、图片粘贴/上传/拖拽，点笔记里的图片直接打开查看器，缩放、旋转、同篇翻图，点文字按钮识别后可划选复制、插入正文，或在右侧面板里改完整理后一起拿走；图上还能直接涂鸦、写字、打马赛克、画箭头与框选，也能把画面里的一块抠下来、用吸管取色补底再写上新的数字（改金额这类活不用再借别的修图软件），导出的带标注图片可复制或另存；内容存本机 IndexedDB，可搜索、阅读、删除，支持一键备份与恢复，并导出为 TXT / DOCX / PDF
 - 🖼️ **GitHub 图片预览**：在 GitHub 的 README、Issue、PR、Wiki 与 Gist 里点图片就地放大，不再跳到图片地址或 blob 页；支持滚轮 / 双指缩放、拖拽、旋转、同页多图切换与缩略图条、下载、复制地址和键盘快捷键，界面跟 GitHub 暗色阅读节奏一致；点文字按钮识别图中文字后可划选复制或翻译，右侧面板还能直接改、全选、复制识别出的全文；同样可以在图上标注、抠图改字与打码后导出
 
 目前内置 **963 条语法、540 条 Payload、20 条 AI 提示词**，全部可搜索、可筛选、可收藏。
+
+### v2.11.5 新增：PDF 原页自由批注，像在 iPad 上划重点记笔记
+
+- **原页批注工具条**：原页上方新增「标注」开关，展开后可选画笔、荧光笔、文字、橡皮与六种颜色，支持撤销、重做与清空；标注时不再触发原页点击定位与拖动平移
+- **文字笔记**：文字工具点一下原页即可输入，回车或失焦确认，Esc 取消，Shift+Enter 换行；文字带浅色描边，压在图表与公式上也看得清
+- **自动保存与翻页恢复**：批注按文档指纹与页码存进本机 IndexedDB，绘制后自动保存，翻到下一页再翻回来、刷新阅读页或重新打开文档都会恢复；批注只保存在本机，不随文档上传
+- **复制与存笔记自动带标注**：复制原页、原页存笔记、框选裁切与插图导出都走同一套绘制逻辑，导出的图片与保存的笔记图片会包含批注；有批注时按钮提示与文件名会标注「含标注」
+- **划词框更干净**：译文划选映射到原文时，只保留重叠过半的词框，边缘只蹭到一点的相邻词不再一起框出
+- **验证**：单元测试 117 项通过；真实 Chrome 加载扩展跑了 14 项端到端检查，覆盖划选只框原词不盖整段、画笔与文字批注、撤销重做、翻页返回恢复、刷新恢复、复制原图合成标注
 
 ### v2.11.4 修复：划词高亮不再拉成整段、单字选区吸附到最近单词
 

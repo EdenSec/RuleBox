@@ -7,9 +7,11 @@
  */
 
 const DB_NAME = 'rulebox-reader';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const DOC_STORE = 'docs';
 const PAGE_STORE = 'pages';
+/** 原页自由批注：按 文档指纹 + 页码 保存，不随译文缓存过期清理 */
+const ANNOT_STORE = 'annotations';
 /** 译文缓存保留 45 天，避免长期使用后无限增长 */
 const CACHE_MAX_AGE_MS = 45 * 24 * 60 * 60 * 1000;
 
@@ -30,6 +32,10 @@ function openDb() {
       }
       if (!db.objectStoreNames.contains(PAGE_STORE)) {
         const store = db.createObjectStore(PAGE_STORE, { keyPath: 'key' });
+        store.createIndex('updatedAt', 'updatedAt', { unique: false });
+      }
+      if (!db.objectStoreNames.contains(ANNOT_STORE)) {
+        const store = db.createObjectStore(ANNOT_STORE, { keyPath: 'key' });
         store.createIndex('updatedAt', 'updatedAt', { unique: false });
       }
     };
@@ -143,6 +149,47 @@ export async function getPageCache(key) {
     return await withStore(PAGE_STORE, 'readonly', (store) => requestToPromise(store.get(key)));
   } catch {
     return null;
+  }
+}
+
+function annotationKey(fingerprint, pageNo) {
+  return `${fingerprint}:${pageNo}`;
+}
+
+export async function getPageAnnotations(fingerprint, pageNo) {
+  if (!fingerprint || !Number.isFinite(Number(pageNo))) return [];
+  try {
+    const record = await withStore(ANNOT_STORE, 'readonly', (store) =>
+      requestToPromise(store.get(annotationKey(fingerprint, Number(pageNo)))));
+    return Array.isArray(record?.annotations) ? record.annotations : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function putPageAnnotations(fingerprint, pageNo, annotations) {
+  if (!fingerprint || !Number.isFinite(Number(pageNo))) return;
+  try {
+    const page = Number(pageNo);
+    const key = annotationKey(fingerprint, page);
+    const list = Array.isArray(annotations) ? annotations : [];
+    if (!list.length) {
+      await withStore(ANNOT_STORE, 'readwrite', (store) => {
+        store.delete(key);
+      });
+      return;
+    }
+    await withStore(ANNOT_STORE, 'readwrite', (store) => {
+      store.put({
+        key,
+        fingerprint,
+        pageNo: page,
+        annotations: list,
+        updatedAt: Date.now()
+      });
+    });
+  } catch {
+    // 批注写入失败不打断阅读，内存里的标注仍可继续使用
   }
 }
 
