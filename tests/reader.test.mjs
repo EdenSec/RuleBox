@@ -27,7 +27,10 @@ import {
   wordsInRange,
   pickWordsForRange,
   mergeFigureBoxes,
-  estimateOverlayFontSize
+  estimateOverlayFontSize,
+  protectOverlayLineBreaks,
+  resolveOverlayBaseFont,
+  OVERLAY_MIN_READABLE_FONT
 } from '../src/core/reader-model.js';
 import { isAllowedNoteLink, linkifyPlainUrl } from '../src/core/notebook-export.js';
 import { groupPageBlocks, extractHeadings, mergeParagraphs } from '../src/core/pdf-text.js';
@@ -638,4 +641,32 @@ test('原页覆盖模式：字号估算在框内随文字增多而缩小并守�
   assert.equal(estimateOverlayFontSize('结论', 10, 10, { min: 6 }), 6);
   assert.equal(estimateOverlayFontSize('', 300, 120), 5);
   assert.equal(estimateOverlayFontSize('文字', 0, 120), 5);
+});
+
+test('原页覆盖模式：引用编号、单位与范围之间用不换行空格粘住', () => {
+  const text = protectOverlayLineBreaks('见图 2.7 与表 1，温度为 300 K，式 (2.21) 给出 3 - 5 mm 的结果');
+  assert.ok(text.includes('图\u00A02.7'));
+  assert.ok(text.includes('表\u00A01'));
+  assert.ok(text.includes('300\u00A0K'));
+  assert.ok(text.includes('式\u00A0(2.21)'));
+  assert.ok(text.includes('3\u00A0-\u00A05'));
+  assert.ok(text.includes('5\u00A0mm'));
+  assert.equal(protectOverlayLineBreaks('Fig. 2.7 shows C - H bond'), 'Fig.\u00A02.7 shows C\u00A0-\u00A0H bond');
+  assert.equal(protectOverlayLineBreaks('第 3 章'), '第\u00A03\u00A0章');
+  // 没有需要保护的内容时保持原文
+  assert.equal(protectOverlayLineBreaks('普通的中文句子'), '普通的中文句子');
+  assert.equal(protectOverlayLineBreaks(''), '');
+});
+
+test('原页覆盖模式：整页基准字号取估算中位数并守住下限', () => {
+  const entries = [
+    { text: '结论', width: 300, height: 120 },
+    { text: '这是一段明显更长的译文，用来验证整页基准字号取中位数而不是被个别长段落拉低。', width: 120, height: 40 },
+    { text: '中等长度译文用于测试', width: 200, height: 80 }
+  ];
+  const base = resolveOverlayBaseFont(entries);
+  assert.ok(base >= OVERLAY_MIN_READABLE_FONT);
+  assert.ok(base <= 18);
+  // 空列表返回默认基准，不返回 0 导致调用方无法排版
+  assert.equal(resolveOverlayBaseFont([]), 10);
 });

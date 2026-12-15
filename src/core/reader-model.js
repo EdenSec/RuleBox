@@ -944,6 +944,56 @@ export function estimateOverlayFontSize(text, width, height, { min = 5, max = 18
   return Math.round(clamped * 10) / 10;
 }
 
+/** 覆盖模式排版约束：最小可读字号与分档行高，先压行高再缩字号 */
+export const OVERLAY_MIN_READABLE_FONT = 7;
+export const OVERLAY_MAX_FONT = 18;
+export const OVERLAY_LINE_HEIGHTS = [1.25, 1.15, 1.05];
+
+/**
+ * 计算同一页覆盖框共用的基准字号：取各框估算字号的中位数，避免个别长段落把整页字号拉得很小。
+ * 没有可用条目时返回 fallback，调用方仍会按单框估算再做上限裁剪。
+ */
+export function resolveOverlayBaseFont(entries, { min = OVERLAY_MIN_READABLE_FONT, max = OVERLAY_MAX_FONT, fallback = 10 } = {}) {
+  const sizes = (Array.isArray(entries) ? entries : [])
+    .map((entry) => estimateOverlayFontSize(entry?.text, entry?.width, entry?.height, { min, max }))
+    .filter((size) => Number.isFinite(size) && size > 0)
+    .sort((a, b) => a - b);
+  if (!sizes.length) return Math.min(max, Math.max(min, fallback));
+  const median = sizes[Math.floor(sizes.length / 2)];
+  return Math.round(Math.min(max, Math.max(fallback, median)) * 10) / 10;
+}
+
+const NBSP = '\u00A0';
+const OVERLAY_UNITS = [
+  'Gbps', 'Mbps', 'kbps', 'mmol', 'kPa', 'MPa', 'GPa', 'kHz', 'MHz', 'GHz', 'rpm', 'bit', 'byte',
+  'min', 'mol', 'μm', 'μs', 'μL', 'mL', 'mg', 'kg', 'μg', 'ug', 'mm', 'cm', 'km', 'nm', 'um', 'ul',
+  'ml', 'ms', 'us', 'dB', 'GB', 'MB', 'KB', 'TB', 'kW', 'MW', 'mV', 'mA', 'kN', 'Hz', 'Pa', '°C', '°F',
+  '℃', '℉', 'm', 'g', 's', 'h', 'K', 'V', 'A', 'W', 'J', 'N', 'L', 'M', '%'
+];
+const OVERLAY_UNIT_PATTERN = OVERLAY_UNITS
+  .slice()
+  .sort((a, b) => b.length - a.length)
+  .map((unit) => unit.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+  .join('|');
+const OVERLAY_REF_WORDS = '(?:图|表|式|公式|方程|节|章|页|附录|定理|引理|定义|步骤|案例|实验|卷|期|篇|项|条|(?<![A-Za-z])(?:Fig\\.?|Figure|Table|Tab\\.?|Eq\\.?|Equation|Section|Sec\\.?|Chapter|Ch\\.?|Appendix|Ref\\.?|Reference))';
+
+/**
+ * 覆盖模式防断行：通过不换行空格把“图 2.7”“300 K”“第 3 章”“Fig. 2.7”这类内容粘在一起。
+ * 只影响覆盖层显示文本，导出、复制仍使用原文，不改变数据。
+ */
+export function protectOverlayLineBreaks(text) {
+  let value = String(text || '');
+  if (!value) return value;
+  const refNumber = new RegExp(`(${OVERLAY_REF_WORDS})[ \\t]+(\\(\\d+(?:[.\\-–—]\\d+)*\\)|\\d+(?:[.\\-–—]\\d+)*)`, 'gi');
+  value = value.replace(refNumber, (match) => match.replace(/[ \t]+/g, NBSP));
+  value = value.replace(/第[ \t]*(\d+)[ \t]*([章节条款篇项页卷期])/g, (match) => match.replace(/[ \t]+/g, NBSP));
+  const numberUnit = new RegExp(`(\\d(?:[.,]\\d+)?)[ \\t]+(${OVERLAY_UNIT_PATTERN})(?![A-Za-z])`, 'g');
+  value = value.replace(numberUnit, `$1${NBSP}$2`);
+  value = value.replace(/(\d(?:[.,]\d+)?)[ \t]*([–—~-])[ \t]*(\d(?:[.,]\d+)?)/g, `$1${NBSP}$2${NBSP}$3`);
+  value = value.replace(/([A-Z][a-z]?)[ \t]*([-–=])[ \t]*([A-Z][a-z]?)(?![a-z])/g, `$1${NBSP}$2${NBSP}$3`);
+  return value;
+}
+
 /** 把译文单元转成笔记/导出用的条目列表 */
 export function unitsToNoteItems(units, translations) {
   return (units || []).map((unit, index) => ({

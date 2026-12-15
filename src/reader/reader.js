@@ -61,7 +61,12 @@ import {
   mapSelectionToSource,
   pickWordsForRange,
   mergeFigureBoxes,
-  estimateOverlayFontSize
+  estimateOverlayFontSize,
+  protectOverlayLineBreaks,
+  resolveOverlayBaseFont,
+  OVERLAY_MIN_READABLE_FONT,
+  OVERLAY_MAX_FONT,
+  OVERLAY_LINE_HEIGHTS
 } from '../core/reader-model.js';
 import {
   getReaderPrefs,
@@ -1641,13 +1646,26 @@ function overlayUnitTranslation(entry, index) {
   return hasTranslation(entry, index) ? entry.translations[index] : '';
 }
 
-function fitOverlayBox(box, text, widthPx, heightPx) {
-  let size = estimateOverlayFontSize(text, widthPx, heightPx);
+function fitOverlayBox(box, text, widthPx, heightPx, baseFont = 0) {
+  // 显示文本只做不换行保护；原文仍保存在 title、导出与复制链路里
+  const rendered = protectOverlayLineBreaks(text);
+  if (box.textContent !== rendered) box.textContent = rendered;
+  const estimate = estimateOverlayFontSize(text, widthPx, heightPx, { min: OVERLAY_MIN_READABLE_FONT });
+  const cap = Number.isFinite(baseFont) && baseFont > 0 ? baseFont : OVERLAY_MAX_FONT;
+  let size = Math.max(OVERLAY_MIN_READABLE_FONT, Math.min(estimate, cap));
+  let lineIndex = 0;
   box.style.fontSize = `${size}px`;
+  box.style.lineHeight = String(OVERLAY_LINE_HEIGHTS[0]);
+  const overflow = () => box.scrollHeight > box.clientHeight + 0.5 || box.scrollWidth > box.clientWidth + 0.5;
   let guard = 0;
-  // 估算只是起点，拿真实滚动尺寸再收缩几次，保证文字不会溢出原段落框
-  while (size > 5 && guard < 40 && (box.scrollHeight > box.clientHeight + 0.5 || box.scrollWidth > box.clientWidth + 0.5)) {
-    size = Math.max(5, size - 0.5);
+  // 先逐档压缩行高，仍然放不下再小幅缩字号，最后保留最小可读字号
+  while (lineIndex < OVERLAY_LINE_HEIGHTS.length - 1 && overflow() && guard < 80) {
+    lineIndex += 1;
+    box.style.lineHeight = String(OVERLAY_LINE_HEIGHTS[lineIndex]);
+    guard += 1;
+  }
+  while (overflow() && size > OVERLAY_MIN_READABLE_FONT && guard < 160) {
+    size = Math.max(OVERLAY_MIN_READABLE_FONT, size - 0.5);
     box.style.fontSize = `${size}px`;
     guard += 1;
   }
@@ -1658,6 +1676,31 @@ function clearOverlay(info = state.canvasInfo) {
   info.overlay.replaceChildren();
   info.overlay.hidden = true;
   info.overlayBoxes = new Map();
+  info.overlayBaseFont = 0;
+}
+
+/** 同一页共用一个基准字号：按当前已翻译段落估算字号取中位数，没有数据时用默认值 */
+function ensureOverlayBaseFont(info, entry) {
+  if (Number.isFinite(info.overlayBaseFont) && info.overlayBaseFont > 0) return info.overlayBaseFont;
+  const entries = [];
+  entry.units.forEach((unit, index) => {
+    const text = overlayUnitTranslation(entry, index);
+    if (!text) return;
+    const boxes = unitNormalizedRects(unit, info);
+    if (!boxes.length) return;
+    const left = Math.min(...boxes.map((box) => box.x0));
+    const right = Math.max(...boxes.map((box) => box.x1));
+    const top = Math.min(...boxes.map((box) => box.y0));
+    const bottom = Math.max(...boxes.map((box) => box.y1));
+    if (right <= left || bottom <= top) return;
+    entries.push({
+      text,
+      width: Math.max(1, (right - left) * info.cssWidth),
+      height: Math.max(1, (bottom - top) * info.cssHeight)
+    });
+  });
+  info.overlayBaseFont = resolveOverlayBaseFont(entries);
+  return info.overlayBaseFont;
 }
 
 /** 译文更新时只同步对应那一个段落框，避免整页重排 */
@@ -1685,11 +1728,11 @@ function syncOverlayUnit(entry, index) {
   if (right <= left || bottom <= top) return;
   const widthPx = Math.max(1, (right - left) * info.cssWidth);
   const heightPx = Math.max(1, (bottom - top) * info.cssHeight);
+  const baseFont = ensureOverlayBaseFont(info, entry);
   if (existing) {
-    if (existing.textContent !== text) {
-      existing.textContent = text;
+    if (existing.title !== text) {
       existing.title = text;
-      fitOverlayBox(existing, text, widthPx, heightPx);
+      fitOverlayBox(existing, text, widthPx, heightPx, baseFont);
     }
     return;
   }
@@ -1700,12 +1743,11 @@ function syncOverlayUnit(entry, index) {
   box.style.top = `${top * 100}%`;
   box.style.width = `${(right - left) * 100}%`;
   box.style.height = `${(bottom - top) * 100}%`;
-  box.textContent = text;
   box.title = text;
   info.overlay.appendChild(box);
   info.overlayBoxes.set(index, box);
   info.overlay.hidden = false;
-  fitOverlayBox(box, text, widthPx, heightPx);
+  fitOverlayBox(box, text, widthPx, heightPx, baseFont);
 }
 
 function rebuildOverlay(entry) {
@@ -2699,7 +2741,8 @@ async function runAi(entry, pending, task) {
   const signal = task.signal;
   const engine = 'ai';
   const docJob = task.type === 'doc' ? task.job : null;
-  const glossary = state.glossary.length ? state.glossary.slice() : null;
+  const glossarySource = Array.isArray(task.glossary) ? task.glossary : state.glossary;
+  const glossary = glossarySource.length ? glossarySource.slice() : null;
   const texts = pending.map((index) => entry.units[index].text);
   const batches = planTextBatches(texts);
   const prefix = docJob ? `整篇翻译：第 ${docJob.pageNo || entry.pageNo}/${docJob.total} 页 · ` : '';

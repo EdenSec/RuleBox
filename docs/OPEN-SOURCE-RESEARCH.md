@@ -344,15 +344,34 @@
    - `tests/core.test.mjs` 新增“拼回时保留正文片段两侧空白，避免译文与符号粘连”并覆盖 `hasTranslatableLetters`。
    - 验证：`node --check` 通过；`npm test` 共 134 项全部通过（134 pass / 0 fail）。
 
-## 十一、后续改进清单（按优先级）
+### 10.3 第二轮落地改动（覆盖 P1-P3 清单，独立实现，未复制第三方代码）
 
-1. P1（已具备条件，尚未实现）：原页覆盖模式借鉴 retain-pdf 的中文断行规范——在渲染前对译文做不可断空格替换（引用词+编号、数字+单位），避免把 `图 2.7`、`式 (2.21)`、`300 K` 拆到两行；实现为纯函数并补单测，仅在 overlay 文本插入 `\u00A0`，不改复制出的纯文本。
-2. P1：覆盖模式适配从“只缩字号”改为“先小幅收行高、再小幅缩字号”，并设最小可读字号下限；同一页尽量共用一个基准字号，避免每个框字号不一致（对应 retain-pdf #39 与 HTML 页文档的教训）。
-3. P2：在线引擎瞬态错误（429/5xx/网络重置）加入一次短退避重试；只在未收到响应或明确可重试错误时重试，避免重复扣费。
-4. P2：AI 批量译文增加轻量质量闸门：译文与原文完全相同且原文较长时记录警告；空字符串按失败处理；保持现有“数量不符即逐条回退”的严格策略。
-5. P2：术语保护增强为“占位保护后原样还原”，允许模型在占位符内部插入空格、忽略大小写（仅借鉴 kiss-translator 思路，自行实现）。
-6. P3：为翻译缓存增加容量上限与过期清理，避免长时间使用占满内存。
-7. P3：多标签/多任务结果按任务标识隔离，参考 zotero-pdf-translate #401 的教训，避免不同阅读页文案串台。
+1. 原页覆盖模式中文断行保护（P1，借鉴 retain-pdf 断行规则思路）
+   - `src/core/reader-model.js` 新增并导出 `protectOverlayLineBreaks`：用 `\u00A0` 粘住引用词与编号（图 2.7、表 1、式 (2.21)、Fig. 2.7、第 3 章）、数字与单位（300 K、5 mm）、数字范围（3 - 5）以及化学键（C - H）等，仅在覆盖层显示文本生效，`title`、复制与导出仍使用原文。
+   - `src/reader/reader.css` 将覆盖框的 `word-break` 改为 `normal`、`overflow-wrap` 改为 `break-word`，让不换行空格真正生效。
+2. 覆盖模式字号与行高适配（P1，借鉴 retain-pdf 统一字号与行高策略）
+   - `src/core/reader-model.js` 导出 `OVERLAY_MIN_READABLE_FONT`（7）、`OVERLAY_MAX_FONT`（18）、`OVERLAY_LINE_HEIGHTS`（1.25/1.15/1.05）与 `resolveOverlayBaseFont`：按已翻译段落估算字号取中位数作为整页基准，并有默认下限 10。
+   - `src/reader/reader.js` 的 `fitOverlayBox` 改为“先压行高、再小幅缩字号”，最小字号提升到 7；`clearOverlay`/`ensureOverlayBaseFont` 让同一页尽量共用基准字号。
+3. 在线引擎瞬时错误重试（P2）
+   - `src/core/translate-providers.js` 将单次 fetch 拆为 `fetchOnce`，`requestWithTimeout` 对网络异常（未收到响应）与 429/500/502/503/504 短退避 300ms 重试一次；超时、取消、鉴权与参数错误不重试，避免重复扣费。
+4. AI 批量质量闸门与空译文处理（P2）
+   - `src/core/translate.js` 新增并导出 `looksUntranslated` 与 `resolveBatchPart`：空字符串/纯空白译文与公式占位符不完整都判失败并交给逐条回退；较长译文若与原文完全一致则用 `logger.warn` 记录长度提示，不记录原文内容。
+5. 术语占位保护（P2）
+   - `src/core/translate.js` 新增并导出 `protectGlossary` 与 `restoreGlossary`：长术语优先、对 ASCII 词加边界避免拆词、跳过已有 `⟦M#⟧` 公式占位符；还原时允许占位符内部空格、大小写差异与常见括号替换；已接入 `translateAI`、`translateAIBatch` 与提示词规则 7。
+6. 本地翻译器缓存上限与过期（P3）
+   - `translatorCache` 改为保存 `{ task, createdAt }`，上限 4 个方向、有效期 30 分钟，`pruneTranslatorCache` 清理过期并按插入顺序淘汰最旧条目。
+7. 多任务结果隔离（P3）
+   - `src/reader/reader.js` 的 `runAi` 改用任务创建时保存的 `task.glossary` 快照，不再读取运行期间可能被修改的全局术语表；已有任务停止标记与页面归属校验保持不变。
+8. 回归测试
+   - `tests/reader.test.mjs` 新增覆盖断行保护与整页基准字号测试；`tests/core.test.mjs` 新增术语占位/还原、批量结果校验、未翻译检测与本地翻译器缓存淘汰测试；`tests/translate-providers.test.mjs` 新增 503/网络错误重试一次与 401 不重试测试。
+   - 验证：`node --check` 全部通过；`npm test` 共 141 项全部通过（141 pass / 0 fail）。
+
+## 十一、后续改进清单（已全部落地）
+
+1. P1：覆盖模式中文断行保护与行高/字号适配——已在 10.3 第 1、2 条实现并补测。
+2. P2：在线瞬时错误重试、AI 批量质量闸门、术语占位保护——已在 10.3 第 3、4、5 条实现并补测。
+3. P3：翻译缓存容量/过期与多任务结果隔离——已在 10.3 第 6、7 条实现并补测。
+4. 后续可继续评估（未实施）：覆盖模式按栏位/图片框加宽或扩框策略、离线长文档的跨页批次合并、更多在线引擎的质量校验差异适配。
 
 ## 十二、许可证边界与结论
 

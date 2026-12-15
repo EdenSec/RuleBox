@@ -305,3 +305,41 @@ test('在线引擎支持外部取消信号', async () => {
     );
   });
 });
+
+test('在线引擎：瞬时错误自动重试一次，鉴权失败不重试', async () => {
+  let calls = 0;
+  await withFetch(async (url, options) => {
+    calls += 1;
+    if (calls === 1) return new Response('busy', { status: 503 });
+    const q = decodeURIComponent(options.body.replace(/^q=/, ''));
+    return jsonResponse([[[ `T(${q})`, q, null, null, 10 ]]]);
+  }, async () => {
+    const result = await translateOnline('google', 'Hello', { settings: settingsWith({}) });
+    assert.equal(result.text, 'T(Hello)');
+  });
+  assert.equal(calls, 2);
+
+  calls = 0;
+  await withFetch(async () => {
+    calls += 1;
+    return new Response('unauthorized', { status: 401 });
+  }, async () => {
+    await assert.rejects(
+      () => translateOnline('google', 'Hello', { settings: settingsWith({}) }),
+      (error) => error.code === 'auth'
+    );
+  });
+  assert.equal(calls, 1);
+
+  calls = 0;
+  await withFetch(async (url, options) => {
+    calls += 1;
+    if (calls === 1) throw new TypeError('Failed to fetch');
+    const q = decodeURIComponent(options.body.replace(/^q=/, ''));
+    return jsonResponse([[[ `T(${q})`, q, null, null, 10 ]]]);
+  }, async () => {
+    const result = await translateOnline('google', 'Hello', { settings: settingsWith({}) });
+    assert.equal(result.text, 'T(Hello)');
+  });
+  assert.equal(calls, 2);
+});

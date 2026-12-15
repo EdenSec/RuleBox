@@ -11,6 +11,7 @@
  */
 
 import { requestAI } from './ai-client.js';
+import { logger } from './logger.js';
 
 /** 单次翻译上限：过长的响应包容易让本地模型长时间阻塞，超出部分明确提示 */
 export const MAX_INPUT_CHARS = 20000;
@@ -31,8 +32,21 @@ export const AI_BATCH_CHARS = 3000;
 /** 批处理时分段用的标记：单独一行，模型容易原样保留 */
 export const BATCH_SEPARATOR = '<<<SEG>>>';
 
-/** 语言模型实例缓存：按语言方向复用，避免每次粘贴都重新创建 */
+/** 语言模型实例缓存：按语言方向复用，避免每次粘贴都重新创建；限制容量与有效期，防止长期占用内存 */
+const TRANSLATOR_CACHE_MAX = 4;
+const TRANSLATOR_CACHE_TTL = 30 * 60 * 1000;
 const translatorCache = new Map();
+
+/** 清理过期条目，并按最久未使用顺序淘汰超出容量的条目 */
+function pruneTranslatorCache(now = Date.now()) {
+  for (const [key, entry] of translatorCache) {
+    if (!entry || now - entry.createdAt > TRANSLATOR_CACHE_TTL) translatorCache.delete(key);
+  }
+  while (translatorCache.size > TRANSLATOR_CACHE_MAX) {
+    const oldest = translatorCache.keys().next().value;
+    translatorCache.delete(oldest);
+  }
+}
 
 /** 浏览器是否提供内置翻译能力（Chrome 138+；扩展页面属于安全上下文，可直接使用） */
 export function hasLocalTranslator() {
@@ -74,7 +88,8 @@ export async function localAvailability(direction) {
 async function getLocalTranslator(direction, onProgress) {
   const key = `${direction.source}-${direction.target}`;
   const cached = translatorCache.get(key);
-  if (cached) return cached;
+  if (cached && Date.now() - cached.createdAt <= TRANSLATOR_CACHE_TTL) return cached.task;
+  if (cached) translatorCache.delete(key);
 
   const task = globalThis.Translator.create({
     sourceLanguage: direction.source,
@@ -88,7 +103,8 @@ async function getLocalTranslator(direction, onProgress) {
     }
   });
 
-  translatorCache.set(key, task);
+  translatorCache.set(key, { task, createdAt: Date.now() });
+  pruneTranslatorCache();
   try {
     return await task;
   } catch (error) {
@@ -189,6 +205,68 @@ export function restoreMath(text, tokens) {
     const value = tokens[Number(index) - 1];
     return value === undefined ? '' : value;
   });
+}
+
+function escapeRegExp(value) {
+  return String(value || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function glossaryKey(value) {
+  return String(value || '').toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * 术语占位保护：把原文里命中的术语替换成 ⟦G1⟧ 这样的占位符，翻译后再还原成术语表指定的译名。
+ * 这样模型即使想改写术语也无从下手；已有数学占位符 ⟦M#⟧ 原样跳过，避免误伤公式。
+ */
+export function protectGlossary(text, glossary) {
+  const value = String(text || '');
+  const list = normalizeGlossary(glossary);
+  if (!list.length || !value) return { text: value, tokens: [] };
+
+  const entries = list.map((item, index) => ({ ...item, marker: `⟦G${index + 1}⟧` }));
+  const byKey = new Map(entries.map((item) => [glossaryKey(item.term), item]));
+  // 长术语优先，避免短术语先命中把长术语拆碎
+  const alternatives = entries
+    .slice()
+    .sort((a, b) => b.term.length - a.term.length)
+    .map((item) => {
+      const body = item.term.split(/\s+/).map(escapeRegExp).join('\\s+');
+      const prefix = /^[A-Za-z0-9_]/.test(item.term) ? '(?<![A-Za-z0-9_])' : '';
+      const suffix = /[A-Za-z0-9_]$/.test(item.term) ? '(?![A-Za-z0-9_])' : '';
+      return `${prefix}(?:${body})${suffix}`;
+    });
+  const pattern = new RegExp(alternatives.join('|'), 'gi');
+  const parts = value.split(/(⟦M\d+⟧)/g).map((part) => {
+    if (/^⟦M\d+⟧$/.test(part)) return part;
+    return part.replace(pattern, (match) => byKey.get(glossaryKey(match))?.marker || match);
+  });
+  return { text: parts.join(''), tokens: entries.map((item) => item.target) };
+}
+
+/** 还原术语占位符：允许模型在占位符内部加空格、改大小写或换用常见括号 */
+export function restoreGlossary(text, tokens) {
+  const list = Array.isArray(tokens) ? tokens : [];
+  if (!list.length) return String(text || '');
+  return String(text || '').replace(/[⟦【[]\s*G\s*(\d+)\s*[⟧】\]]/gi, (whole, index) => {
+    const value = list[Number(index) - 1];
+    return value === undefined ? '' : value;
+  });
+}
+
+/** 较长的原文与译文完全一致时，提示可能存在未翻译段落；只记录长度，不记录原文 */
+export function looksUntranslated(original, translated, minLength = 40) {
+  const source = String(original || '').trim();
+  const target = String(translated || '').trim();
+  if (!source || !target || source.length < minLength) return false;
+  return source === target;
+}
+
+/** 校验并还原单个批量翻译结果：空译文或公式占位符不完整都算失败，交给调用方回退 */
+export function resolveBatchPart(part, tokens, glossaryTokens) {
+  if (!String(part || '').trim()) return { ok: false, text: '' };
+  if (!placeholdersIntact(part, Array.isArray(tokens) ? tokens.length : 0)) return { ok: false, text: '' };
+  return { ok: true, text: restoreGlossary(restoreMath(part, tokens || []), glossaryTokens) };
 }
 
 /**
@@ -358,7 +436,8 @@ const TRANSLATE_RULES = [
   '3. 技术术语按安全行业习惯翻译，例如 exploit 译为“漏洞利用”、brute force 译为“暴力破解”、bypass 译为“绕过”、payload 译为“载荷”；协议名、产品名、工具名、CVE 编号、标准名保持原文。',
   '4. 原文中已经是目标语言的部分保持不动；语义含糊时忠实原文，不臆造内容。',
   '5. 若文本包含明显的敏感凭据（密码、Token、密钥），译文中保持原样，不要复述或扩散。',
-  '6. 译文中可能出现 ⟦M1⟧、⟦M2⟧ 这样的占位符，它们代表数学符号或公式，必须原样保留，不要翻译、改写或调换顺序。'
+  '6. 译文中可能出现 ⟦M1⟧、⟦M2⟧ 这样的占位符，它们代表数学符号或公式，必须原样保留，不要翻译、改写或调换顺序。',
+  '7. 译文中可能出现 ⟦G1⟧、⟦G2⟧ 这样的术语占位符，它们代表术语表里的专有名词，必须原样保留，不要翻译、改写或调换顺序，还原由程序完成。'
 ];
 
 /** 术语表条目清洗：去掉换行与控制字符，限制长度与条数，避免把用户输入拼成指令 */
@@ -449,10 +528,11 @@ export function planTextBatches(texts, max = AI_BATCH_CHARS) {
 export async function translateAI({ settings, text, direction, signal, onDelta, glossary = null }) {
   const dir = direction || detectDirection(text);
   const guarded = protectMath(text);
+  const termGuard = protectGlossary(guarded.text, glossary);
   const answer = await requestAI({
     settings,
     systemPrompt: buildTranslateSystemPrompt(dir, glossary),
-    question: guarded.text,
+    question: termGuard.text,
     history: [],
     signal,
     onDelta
@@ -460,7 +540,7 @@ export async function translateAI({ settings, text, direction, signal, onDelta, 
   if (!placeholdersIntact(answer, guarded.tokens.length)) {
     return translateSegmentsByAI({ settings, text, direction: dir, signal, glossary });
   }
-  return restoreMath(answer, guarded.tokens);
+  return restoreGlossary(restoreMath(answer, guarded.tokens), termGuard.tokens);
 }
 
 /** 占位符没保住时的兜底：把正文片段当成一批短段重新翻 */
@@ -485,8 +565,12 @@ export async function translateAIBatch({ settings, texts, direction, signal, dep
   const list = (texts || []).map((text) => String(text || ''));
   if (!list.length) return [];
   const dir = direction || detectDirection(list.join('\n'));
-  // 每段单独保护公式，占位符序号在同一请求内不重复
-  const guarded = list.map((text) => protectMath(text));
+  // 每段单独保护公式与术语，占位符序号在同一请求内不重复
+  const guarded = list.map((text) => {
+    const mathGuard = protectMath(text);
+    const termGuard = protectGlossary(mathGuard.text, glossary);
+    return { text: termGuard.text, tokens: mathGuard.tokens, glossaryTokens: termGuard.tokens };
+  });
   const answer = await requestAI({
     settings,
     systemPrompt: buildBatchTranslateSystemPrompt(dir, list.length, glossary),
@@ -507,12 +591,18 @@ export async function translateAIBatch({ settings, texts, direction, signal, dep
     throw error;
   }
 
-  // 占位符丢失或顺序被打乱的段落先用空串占位，统一在一次追加请求里按片段重翻
+  // 空译文与占位符丢失或顺序被打乱的段落先用空串占位，统一在一次追加请求里按片段重翻
   const broken = [];
   const results = parts.map((part, index) => {
-    if (placeholdersIntact(part, guarded[index].tokens.length)) return restoreMath(part, guarded[index].tokens);
-    broken.push(index);
-    return '';
+    const resolved = resolveBatchPart(part, guarded[index].tokens, guarded[index].glossaryTokens);
+    if (!resolved.ok) {
+      broken.push(index);
+      return '';
+    }
+    if (looksUntranslated(list[index], resolved.text)) {
+      logger.warn('批量翻译有一段译文与原文完全一致，可能未翻译', { chars: list[index].length });
+    }
+    return resolved.text;
   });
   if (!broken.length) return results;
   // 片段里已经没有公式，再失败就保留原文，不再往下兜底

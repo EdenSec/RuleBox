@@ -184,8 +184,36 @@ function sourceLanguage(providerId, direction) {
   return source;
 }
 
-/** 带超时与外部取消信号的 fetch；取消时抛出 AbortError，超时抛出 code=timeout 的错误 */
-async function requestWithTimeout(url, options, signal) {
+/** 瞬时错误重试一次：只针对未收到响应的网络错误与 429/5xx，不对超时、鉴权或参数错误重试 */
+const RETRY_DELAY_MS = 300;
+const RETRYABLE_STATUS = new Set([429, 500, 502, 503, 504]);
+
+function makeAbortError() {
+  const abort = new Error('aborted');
+  abort.name = 'AbortError';
+  return abort;
+}
+
+function waitBeforeRetry(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(makeAbortError());
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(makeAbortError());
+    };
+    const timer = setTimeout(() => {
+      if (signal) signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+/** 单次带超时与外部取消信号的 fetch；取消时抛出 AbortError，超时抛出 code=timeout 的错误 */
+async function fetchOnce(url, options, signal) {
   const controller = new AbortController();
   const onAbort = () => controller.abort(signal.reason);
   if (signal) {
@@ -202,16 +230,35 @@ async function requestWithTimeout(url, options, signal) {
     return response;
   } catch (error) {
     if (timedOut) throw new TranslateProviderError('请求超时，请检查网络或更换引擎', 'timeout');
-    if (signal?.aborted || error?.name === 'AbortError') {
-      const abort = new Error('aborted');
-      abort.name = 'AbortError';
-      throw abort;
-    }
+    if (signal?.aborted || error?.name === 'AbortError') throw makeAbortError();
     throw new TranslateProviderError('网络请求失败，请检查网络或代理设置', 'network');
   } finally {
     clearTimeout(timer);
     if (signal) signal.removeEventListener('abort', onAbort);
   }
+}
+
+/** 网络抖动或服务端瞬时错误时短退避重试一次，避免用户手动重试整页 */
+async function requestWithTimeout(url, options, signal) {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    let response;
+    try {
+      response = await fetchOnce(url, options, signal);
+    } catch (error) {
+      if (attempt === 0 && error?.code === 'network' && !signal?.aborted) {
+        await waitBeforeRetry(RETRY_DELAY_MS, signal);
+        continue;
+      }
+      throw error;
+    }
+    if (attempt === 0 && RETRYABLE_STATUS.has(response.status)) {
+      try { await response.body?.cancel?.(); } catch { /* 丢弃旧响应体，继续重试 */ }
+      await waitBeforeRetry(RETRY_DELAY_MS, signal);
+      continue;
+    }
+    return response;
+  }
+  throw new TranslateProviderError('网络请求失败，请检查网络或代理设置', 'network');
 }
 
 /** 统一处理非 2xx 响应，错误文案不包含任何凭据 */

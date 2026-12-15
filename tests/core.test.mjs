@@ -33,7 +33,8 @@ import {
 } from '../src/core/pdf-text.js';
 import {
   planTextBatches, AI_BATCH_CHARS, BATCH_SEPARATOR, buildBatchTranslateSystemPrompt, mathDensity,
-  splitMathSegments, joinMathSegments, placeholdersIntact, hasTranslatableLetters
+  splitMathSegments, joinMathSegments, placeholdersIntact, hasTranslatableLetters,
+  protectGlossary, restoreGlossary, looksUntranslated, resolveBatchPart, prewarmLocalTranslator
 } from '../src/core/translate.js';
 
 /* ------------------------------------------------------------------ */
@@ -791,5 +792,59 @@ test('PDF 识别：内容类型与文件头都能判定，HTML 不会误判', ()
   assert.equal(looksLikePdf({ contentType: 'application/octet-stream', head: pdfHead }), true);
   assert.equal(looksLikePdf({ contentType: 'text/html', head: htmlHead }), false);
   assert.equal(looksLikePdf({ contentType: '', head: null }), false);
+});
+
+test('术语占位保护：术语替换为占位符，还原时容忍空格与大小写差异', () => {
+  const glossary = [
+    { term: 'Transformer', target: '变换器' },
+    { term: 'attention head', target: '注意力头' }
+  ];
+  const guard = protectGlossary('The Transformer uses an Attention Head and Ψ ⟦M1⟧', glossary);
+  assert.equal(guard.text, 'The ⟦G1⟧ uses an ⟦G2⟧ and Ψ ⟦M1⟧');
+  // 长术语优先且不拆单词：transformerless 不应被替换
+  const partial = protectGlossary('A Transformer works; transformerless too', [{ term: 'transformer', target: '变换器' }]);
+  assert.equal(partial.text, 'A ⟦G1⟧ works; transformerless too');
+  // 模型可能加空格、改大小写或换括号，仍应还原
+  assert.equal(restoreGlossary('这是 ⟦ G 1 ⟧ 与 【g2】', guard.tokens), '这是 变换器 与 注意力头');
+  assert.equal(restoreGlossary('无占位符', guard.tokens), '无占位符');
+  assert.deepEqual(protectGlossary('没有术语', []), { text: '没有术语', tokens: [] });
+});
+
+test('AI 批量结果校验：空译文与占位符缺失都判失败，才回退重翻', () => {
+  assert.equal(resolveBatchPart('', [], []).ok, false);
+  assert.equal(resolveBatchPart('   ', [], []).ok, false);
+  assert.equal(resolveBatchPart('译文丢了公式', ['α'], []).ok, false);
+  const ok = resolveBatchPart('译文 ⟦M1⟧ 与 ⟦ g 1 ⟧', ['α'], ['术语']);
+  assert.equal(ok.ok, true);
+  assert.equal(ok.text, '译文 α 与 术语');
+  assert.equal(resolveBatchPart('普通译文', [], []).ok, true);
+});
+
+test('未翻译检测：只有较长且与原文完全一致时才提示', () => {
+  const long = 'This is a deliberately long paragraph kept unchanged by the model for testing.';
+  assert.equal(looksUntranslated(long, long), true);
+  assert.equal(looksUntranslated('short', 'short'), false);
+  assert.equal(looksUntranslated(long, '这是一段正常的中文译文'), false);
+  assert.equal(looksUntranslated('', ''), false);
+});
+
+test('本地翻译器缓存：限制容量，超出后淘汰最早的方向', async () => {
+  const original = globalThis.Translator;
+  let created = 0;
+  globalThis.Translator = { create: async () => ((created += 1), { id: created }) };
+  try {
+    const directions = ['ja', 'ko', 'fr', 'de', 'es'].map((target) => ({ source: 'en', target }));
+    for (const direction of directions) await prewarmLocalTranslator(direction);
+    assert.equal(created, 5);
+    // 最近一个方向仍在缓存里，不重复创建
+    await prewarmLocalTranslator(directions[4]);
+    assert.equal(created, 5);
+    // 最早的方向已被淘汰，需要重新创建
+    await prewarmLocalTranslator(directions[0]);
+    assert.equal(created, 6);
+  } finally {
+    if (original === undefined) delete globalThis.Translator;
+    else globalThis.Translator = original;
+  }
 });
 
