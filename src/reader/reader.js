@@ -53,7 +53,7 @@ import {
   formatGlossaryText,
   unitsToNoteItems,
   mapSelectionToSource,
-  wordsInRange,
+  pickWordsForRange,
   mergeFigureBoxes
 } from '../core/reader-model.js';
 import {
@@ -1742,12 +1742,14 @@ function applySelectionHighlight({ center = true } = {}) {
     return;
   }
   const boxes = [];
-  for (const word of wordsInRange(unit.words, range.start, range.end)) {
+  // 映射区间落在词间空格或标点上时就近吸附到最近的一个词，
+  // 绝不能退回到整段高亮：一个字的选区被框成整段会让人完全看不懂对应关系
+  for (const word of pickWordsForRange(unit.words, range.start, range.end)) {
     const box = pdfRectToNormalized(word.rect, info);
     if (box) boxes.push(box);
   }
   if (!boxes.length) {
-    // 没有词框时退回到整段定位，至少能指出是哪一段
+    // 只有整段完全没有词框（例如极少见的一整块无法切词的文本）才退回整段定位
     const fallback = unitNormalizedRects(unit, info);
     placeBoxes(info.words, fallback, 'rb-reader-words-box');
     if (fallback.length) {

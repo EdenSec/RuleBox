@@ -392,7 +392,7 @@ function collectAnchors(sourceText, srcStart, srcEnd, transText, transStart, tra
   for (const dst of dstTokens) {
     for (let k = cursor; k < srcTokens.length; k += 1) {
       if (srcTokens[k].key === dst.key) {
-        anchors.push({ tStart: dst.start, tEnd: dst.end, sStart: srcTokens[k].start, sEnd: srcTokens[k].end });
+        anchors.push({ tStart: dst.start, tEnd: dst.end, sStart: srcTokens[k].start, sEnd: srcTokens[k].end, key: dst.key });
         cursor = k + 1;
         break;
       }
@@ -433,55 +433,90 @@ function mapByAnchors(anchors, srcStart, srcEnd, transStart, transEnd, offset) {
   return Math.max(srcStart, Math.min(srcEnd, Math.round(leftS + (offset - leftT) * ratio)));
 }
 
-/** 在一个已对齐的句对里，把译文偏移映射到原文绝对偏移 */
-function mapOffsetInSentence({ source, translated, srcStart, srcEnd, transStart, transEnd, offset, anchors }) {
+/**
+ * 基准映射：在一个已对齐的句对里按分句对齐、再按字符比例换算。
+ * 不依赖任何跨语言猜测，结果长度与选区长度成正比，不会一下覆盖整段。
+ */
+function baseOffsetInSentence({ source, translated, srcStart, srcEnd, transStart, transEnd, offset }) {
   const srcText = source.slice(srcStart, srcEnd);
   const transText = translated.slice(transStart, transEnd);
   const local = Math.max(0, Math.min(transEnd - transStart, offset - transStart));
-  // 编号、英文术语这类原样保留的内容是最可靠的锚点，先按锚点算
-  if (anchors.length >= 2) {
-    const mapped = mapByAnchors(anchors, srcStart, srcEnd, transStart, transEnd, offset);
-    if (Number.isFinite(mapped)) return mapped;
-  }
-  // 其次按分句对齐，最后在分句内部按字符比例定位。
-  // 只有两边都确实有逗号分层时才做分句对齐：一边整句、一边拆成多段时，
-  // 强行按分句比例会把选区压到句子一端，反而不如整句比例准确
   const srcClauses = splitClauses(srcText);
   const transClauses = splitClauses(transText);
-  if (srcClauses.length === 1 || transClauses.length === 1) {
-    return proportionalOffset(srcStart, srcEnd, transStart, transEnd, offset);
-  }
-  const clauseMap = alignSegmentRanges(srcClauses, transClauses, srcText, transText);
-  if (clauseMap) {
-    let clauseIndex = transClauses.length - 1;
-    for (let i = 0; i < transClauses.length; i += 1) {
-      if (local < transClauses[i].end || i === transClauses.length - 1) {
-        clauseIndex = i;
-        break;
+  if (srcClauses.length > 1 && transClauses.length > 1) {
+    const clauseMap = alignSegmentRanges(srcClauses, transClauses, srcText, transText);
+    if (clauseMap) {
+      let clauseIndex = transClauses.length - 1;
+      for (let i = 0; i < transClauses.length; i += 1) {
+        if (local < transClauses[i].end || i === transClauses.length - 1) {
+          clauseIndex = i;
+          break;
+        }
       }
-    }
-    const mapped = clauseMap[clauseIndex];
-    if (mapped) {
-      const clause = transClauses[clauseIndex];
-      const srcClauseStart = srcStart + mapped.start;
-      const srcClauseEnd = srcStart + mapped.end;
-      return proportionalOffset(
-        srcClauseStart,
-        srcClauseEnd,
-        transStart + clause.start,
-        transStart + clause.end,
-        offset
-      );
+      const mapped = clauseMap[clauseIndex];
+      if (mapped) {
+        const clause = transClauses[clauseIndex];
+        return proportionalOffset(
+          srcStart + mapped.start,
+          srcStart + mapped.end,
+          transStart + clause.start,
+          transStart + clause.end,
+          offset
+        );
+      }
     }
   }
   return proportionalOffset(srcStart, srcEnd, transStart, transEnd, offset);
 }
 
+/** 只保留相对位置与按比例预期一致的锚点：贪心配对错位的编号、符号会在这里被丢掉 */
+function keepConsistentAnchors(anchors, srcStart, srcEnd, transStart, transEnd) {
+  const srcLen = Math.max(0, srcEnd - srcStart);
+  const transLen = Math.max(0, transEnd - transStart);
+  if (!srcLen || !transLen || anchors.length < 2) return [];
+  const ratio = srcLen / transLen;
+  const tolerance = Math.max(20, srcLen * 0.22);
+  return anchors.filter((anchor) => {
+    const tMid = (anchor.tStart + anchor.tEnd) / 2;
+    const sMid = (anchor.sStart + anchor.sEnd) / 2;
+    const expected = srcStart + (tMid - transStart) * ratio;
+    return Math.abs(sMid - expected) <= tolerance;
+  });
+}
+
+/** 选中的内容如果本身就是原样保留的编号、英文词或公式片段，优先在原句里找同形片段 */
+function findExactTokenRange(selectedText, source, srcStart, srcEnd, transStart, transEnd, from, to) {
+  const picked = String(selectedText || '').trim();
+  if (!picked || picked.length > 40) return null;
+  // 只处理英文、数字与希腊字母组成的片段；中文选区走基准映射
+  if (/[\u3000-\u9fff]/.test(picked)) return null;
+  if (!/^[\x20-\x7e\u0370-\u03ff]+$/.test(picked)) return null;
+  if (!/[A-Za-z0-9\u0370-\u03ff]/.test(picked)) return null;
+  const slice = source.slice(srcStart, srcEnd);
+  const haystack = slice.toLowerCase();
+  const needle = picked.toLowerCase();
+  const matches = [];
+  let cursor = 0;
+  while (cursor <= haystack.length) {
+    const index = haystack.indexOf(needle, cursor);
+    if (index < 0) break;
+    matches.push({ start: srcStart + index, end: srcStart + index + picked.length });
+    cursor = index + Math.max(1, picked.length);
+  }
+  if (!matches.length) return null;
+  const transLen = Math.max(1, transEnd - transStart);
+  const rel = ((from + to) / 2 - transStart) / transLen;
+  const srcLen = Math.max(1, srcEnd - srcStart);
+  matches.sort((a, b) => Math.abs(((a.start + a.end) / 2 - srcStart) / srcLen - rel)
+    - Math.abs(((b.start + b.end) / 2 - srcStart) / srcLen - rel));
+  return matches[0];
+}
+
 /**
  * 把译文里的划选区间映射回原文区间。
  * 先做句子级的动态规划对齐（允许模型合并或拆分句子），
- * 句子内部再依次用「编号 / 英文术语锚点 → 分句对齐 → 字符比例」细化，
- * 这样划中文里的一个词，原页能落到同一句、同一分句里对应的英文词附近。
+ * 句内以「分句对齐 + 字符比例」作为基准；编号、英文术语等锚点只用于微调，
+ * 且要求偏移与基准一致、结果长度与选区匹配，避免个别错配锚点把高亮拉成整段。
  */
 export function mapSelectionToSource(sourceText, translatedText, selStart, selEnd) {
   const source = String(sourceText ?? '');
@@ -522,35 +557,68 @@ export function mapSelectionToSource(sourceText, translatedText, selStart, selEn
       endSentence = found;
     }
   }
-  const mapIn = (idx, offset) => {
+  const sentenceSpan = (idx) => {
     const dstSeg = translatedSentences[idx];
     const mapped = sentenceMap ? sentenceMap[idx] : {
       start: sourceSentences[idx]?.start ?? 0,
       end: sourceSentences[idx]?.end ?? source.length
     };
-    const srcStart = mapped.start;
-    const srcEnd = mapped.end;
-    const transStart = dstSeg.start;
-    const transEnd = dstSeg.end;
-    const anchors = collectAnchors(source, srcStart, srcEnd, translated, transStart, transEnd);
-    return mapOffsetInSentence({
-      source,
-      translated,
-      srcStart,
-      srcEnd,
-      transStart,
-      transEnd,
-      offset,
-      anchors
-    });
+    return {
+      srcStart: mapped.start,
+      srcEnd: mapped.end,
+      transStart: dstSeg.start,
+      transEnd: dstSeg.end
+    };
   };
+  const baseAt = (idx, offset) => baseOffsetInSentence({
+    source,
+    translated,
+    ...sentenceSpan(idx),
+    offset
+  });
 
-  let start = mapIn(startSentence, from);
-  let end = mapIn(endSentence, to);
-  if (end < start) end = start;
+  const baseStart = baseAt(startSentence, from);
+  const baseEnd = Math.max(baseStart, baseAt(endSentence, to));
+
+  // 选区落在同一句里时，再用同形编号/术语与锚点做细化
+  if (startSentence === endSentence) {
+    const span = sentenceSpan(startSentence);
+    const exact = findExactTokenRange(
+      translated.slice(from, to), source, span.srcStart, span.srcEnd,
+      span.transStart, span.transEnd, from, to
+    );
+    if (exact) return { start: exact.start, end: exact.end };
+
+    const anchors = keepConsistentAnchors(
+      collectAnchors(source, span.srcStart, span.srcEnd, translated, span.transStart, span.transEnd),
+      span.srcStart, span.srcEnd, span.transStart, span.transEnd
+    );
+    if (anchors.length >= 2) {
+      const baseSpan = Math.max(1, baseEnd - baseStart);
+      const limit = Math.max(16, Math.min(80, baseSpan * 0.75 + 8));
+      const refine = (base, offset) => {
+        const mapped = mapByAnchors(anchors, span.srcStart, span.srcEnd, span.transStart, span.transEnd, offset);
+        if (!Number.isFinite(mapped)) return base;
+        return Math.abs(mapped - base) <= limit ? mapped : base;
+      };
+      let start = refine(baseStart, from);
+      let end = Math.max(start, refine(baseEnd, to));
+      // 锚点修正不能把结果拉长到远离选区本身应有的长度
+      const maxSpan = Math.max(18, baseSpan * 2 + 12);
+      if (end - start > maxSpan) {
+        start = baseStart;
+        end = baseEnd;
+      }
+      start = Math.max(0, Math.min(source.length, start));
+      end = Math.max(start, Math.min(source.length, end));
+      if (end === start) end = Math.min(source.length, start + 1);
+      return { start, end };
+    }
+  }
+
   // 选区落在同一字上时也至少给出一个字符范围，保证能吸附到单词框
-  start = Math.max(0, Math.min(source.length, start));
-  end = Math.max(start, Math.min(source.length, end));
+  let start = Math.max(0, Math.min(source.length, baseStart));
+  let end = Math.max(start, Math.min(source.length, baseEnd));
   if (end === start) end = Math.min(source.length, start + 1);
   return { start, end };
 }
@@ -561,6 +629,32 @@ export function wordsInRange(words, start, end) {
   const from = Number(start) || 0;
   const to = Math.max(from, Number(end) || 0);
   return list.filter((word) => word && word.end > from && word.start < to);
+}
+
+/**
+ * 划词高亮实际使用的取词：
+ * 区间落在词间空格或标点上时，吸附到离区间中心最近的一个词，
+ * 避免没有命中词框后又退回到整段高亮。
+ */
+export function pickWordsForRange(words, start, end) {
+  const list = Array.isArray(words) ? words.filter(Boolean) : [];
+  const matched = wordsInRange(list, start, end);
+  if (matched.length || !list.length) return matched;
+  const from = Number(start) || 0;
+  const to = Math.max(from, Number(end) || 0);
+  const center = (from + to) / 2;
+  let best = null;
+  let bestDistance = Number.POSITIVE_INFINITY;
+  for (const word of list) {
+    const distance = center < word.start
+      ? word.start - center
+      : (center > word.end ? center - word.end : 0);
+    if (distance < bestDistance) {
+      bestDistance = distance;
+      best = word;
+    }
+  }
+  return best ? [best] : [];
 }
 
 /**

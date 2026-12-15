@@ -25,6 +25,7 @@ import {
   splitSentences,
   mapSelectionToSource,
   wordsInRange,
+  pickWordsForRange,
   mergeFigureBoxes
 } from '../src/core/reader-model.js';
 import { isAllowedNoteLink, linkifyPlainUrl } from '../src/core/notebook-export.js';
@@ -301,6 +302,14 @@ test('阅读模型：按区间取重叠的单词框', () => {
   assert.deepEqual(wordsInRange(words, 3, 4).map((word) => word.start), [2]);
   assert.deepEqual(wordsInRange(words, 0, 8).map((word) => word.start), [0, 2, 7]);
   assert.deepEqual(wordsInRange(null, 0, 3), []);
+  // 选区落在词间空白或标点上时吸附到最近的词，不退回到整段
+  const sparse = [
+    { start: 0, end: 1, rect: { x0: 0, x1: 1 } },
+    { start: 3, end: 4, rect: { x0: 1, x1: 2 } },
+    { start: 10, end: 12, rect: { x0: 2, x1: 4 } }
+  ];
+  assert.deepEqual(pickWordsForRange(sparse, 5, 6).map((word) => word.start), [3]);
+  assert.deepEqual(pickWordsForRange(null, 0, 3), []);
 });
 
 test('阅读模型：图表区域过滤细小路径并合并重叠块', () => {
@@ -400,6 +409,17 @@ test('阅读模型：句子数量不一致时按长度对齐，数字与术语�
   const mathSnippet = mathSource.slice(mapped.start, mapped.end);
   assert.ok(mathSnippet.includes('m'), `应落到 map m 附近，实际 ${mathSnippet}`);
   assert.ok(mapped.start < mathSource.indexOf('every fibre'), `不应落到句尾，实际 ${mathSnippet}`);
+
+  // 公式与符号密集的长句里划一个中文字，映射区间必须很短，
+  // 不能被个别错配的编号 / 符号锚点拉成整句高亮
+  const denseSource = "That is, applying n's accumulator at gamma leaves every fiber's table where those same steps would have left it from gamma b, the control fields lying outside the comparison. Reading the right side as the state reached had n never begun assumes that no fiber n instantiates take a step in [b,u) since a fiber n instantiates is one that would not be there to take it.";
+  const denseTranslated = '即申请n的累加器，将每根纤维的表都留在了这些相同的步骤中gamma b控制字段位于比较之外。读取右侧，因为达到的状态有n never started，假设没有纤维n实例化在一个不存在接受它的地方，因为纤维n实例化是一个不会在那里接受它的人。';
+  for (const picked of ['人', '纤维', '控制字段']) {
+    const at = denseTranslated.indexOf(picked);
+    const result = mapSelectionToSource(denseSource, denseTranslated, at, at + picked.length);
+    const span = result.end - result.start;
+    assert.ok(span > 0 && span <= 40, `${picked} 映射区间应保持很短，实际 ${span} 字符：${denseSource.slice(result.start, result.end)}`);
+  }
 });
 
 test('阅读模型：划选摘录、图片笔记与问 AI 提问文本', () => {

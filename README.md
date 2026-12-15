@@ -2,7 +2,7 @@
 
 <div align="center">
 
-![Version](https://img.shields.io/badge/version-2.11.3-blue) ![Chrome](https://img.shields.io/badge/Chrome-116%2B-green) ![Edge](https://img.shields.io/badge/Edge-116%2B-green) ![Manifest](https://img.shields.io/badge/Manifest-V3-3fb950) ![License](https://img.shields.io/badge/license-MIT-3fb950) ![Build](https://img.shields.io/badge/build-none-3fb950) ![Backend](https://img.shields.io/badge/backend-none-3fb950) ![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)
+![Version](https://img.shields.io/badge/version-2.11.4-blue) ![Chrome](https://img.shields.io/badge/Chrome-116%2B-green) ![Edge](https://img.shields.io/badge/Edge-116%2B-green) ![Manifest](https://img.shields.io/badge/Manifest-V3-3fb950) ![License](https://img.shields.io/badge/license-MIT-3fb950) ![Build](https://img.shields.io/badge/build-none-3fb950) ![Backend](https://img.shields.io/badge/backend-none-3fb950) ![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)
 
 **面向网络安全工程师的浏览器速取面板** — 测绘语法、安全测试 Payload、聚合查询、AI 助手、中英翻译、加解密工具箱、笔记本与 GitHub 图片预览，收进一个面板，一键复制。
 
@@ -32,6 +32,13 @@
 - 🖼️ **GitHub 图片预览**：在 GitHub 的 README、Issue、PR、Wiki 与 Gist 里点图片就地放大，不再跳到图片地址或 blob 页；支持滚轮 / 双指缩放、拖拽、旋转、同页多图切换与缩略图条、下载、复制地址和键盘快捷键，界面跟 GitHub 暗色阅读节奏一致；点文字按钮识别图中文字后可划选复制或翻译，右侧面板还能直接改、全选、复制识别出的全文；同样可以在图上标注、抠图改字与打码后导出
 
 目前内置 **963 条语法、540 条 Payload、20 条 AI 提示词**，全部可搜索、可筛选、可收藏。
+
+### v2.11.4 修复：划词高亮不再拉成整段、单字选区吸附到最近单词
+
+- **整段高亮的原因**：选区映射结果若落在词间空格或标点上，取词为空时会退回整段高亮，看起来就是一个大框盖住多行；现在改为吸附到离选区中心最近的一个单词，只有整段完全切不出词框时才退回整段
+- **锚点修正收紧**：公式密集的长段落里，个别错配的编号、符号锚点会把选区映射拉远；现在先按比例位置过滤掉不一致的锚点，锚点修正只允许在基准位置附近微调，并且限制结果跨度与选区长度匹配
+- **选中原样符号可直接命中**：选中的内容是编号、英文词或公式片段时，优先在原句里找同形片段并高亮该处
+- **验证**：单元测试新增公式长段落单字选区跨度、词间空白吸附用例；真实 Chrome 实测划单个中文字时原页只框出一个单词大小的框（约 20 到 40 像素宽、单行高），不再出现整段框
 
 ### v2.11.3 改进：划词定位更准、问 AI 与存笔记联动、原页与插图可框选标注
 
