@@ -1,14 +1,17 @@
 /**
  * PDF 对照阅读页
  *
- * 解决的问题：浏览器自带的 PDF 阅读器是内置扩展页，第三方扩展的 content script
- * 注入不进去，所以没法像网页那样整页对照翻译。这里改为在扩展自己的页面里
- * 用 PDF.js 解析当前文档：左边渲染原页图像，右边给出这一页的中文译文。
+ * 解决的场景：浏览器自带的 PDF 阅读器是内置扩展页，第三方扩展的 content script
+ * 注入不进去，所以没法像网页那样整页对照翻译。这里在扩展自己的页面里用 PDF.js
+ * 解析文档：左侧渲染原页图像，右侧给出这一页的译文，并支持段落 ↔ 原页双向定位、
+ * 本页缓存、目录、搜索、OCR、存入笔记与导出。
  *
  * 约定：
- * - PDF 只在本机解析，解析结果不写入存储，关闭页面即销毁；
- * - 版面还原交给 core/pdf-text.js（纯函数，有单元测试），本文件只负责渲染与调度；
- * - 翻译复用面板里的两条链路：内置本地模型（离线）与 AI 精翻（用户自己的 Key）。
+ * - PDF 只在本机解析，解析结果不写入存储，关闭页面即销毁；只有用户主动翻译产生的
+ *   译文按文档指纹缓存在本机 IndexedDB，便于下次打开直接恢复；
+ * - 版面还原交给 core/pdf-text.js（纯函数，有单元测试），笔记与深链交给
+ *   core/reader-model.js，本文件只负责渲染与调度；
+ * - 翻译复用面板里的两条链路：内置本地模型（离线）与 AI 精翻（用户自己的 Key）；
  * - 内置模型首次使用需要下载，且浏览器要求下载必须由用户点击触发，
  *   因此遇到 downloadable 时停下来给一个「下载并开始」按钮，而不是静默失败。
  */
@@ -16,7 +19,7 @@
 import * as pdfjsLib from '../../vendor/pdfjs/pdf.min.mjs';
 import { getSettings } from '../core/storage.js';
 import { applyTheme } from '../ui/theme.js';
-import { groupPageBlocks } from '../core/pdf-text.js';
+import { groupPageBlocks, extractHeadings, isTranslatable } from '../core/pdf-text.js';
 import {
   translateLocal,
   translateAI,
@@ -29,6 +32,39 @@ import {
   prewarmLocalTranslator
 } from '../core/translate.js';
 import { getActiveProfile } from '../core/ai-client.js';
+import {
+  documentFingerprint,
+  cacheKey,
+  buildCachePayload,
+  matchCachedTranslations,
+  clampPage,
+  truncate,
+  buildReaderPath,
+  buildReaderLink,
+  buildCitation,
+  buildParagraphNote,
+  buildPageNote,
+  buildDocumentNote,
+  findMatchRanges,
+  parseGlossary,
+  formatGlossaryText,
+  unitsToNoteItems
+} from '../core/reader-model.js';
+import {
+  getReaderPrefs,
+  saveReaderPrefs,
+  getPageCache,
+  putPageCache
+} from '../core/reader-store.js';
+import { putNote } from '../core/notebook-store.js';
+import {
+  sanitizeNoteHtml,
+  htmlToPlainText,
+  exportNoteAsTxt,
+  exportNoteAsDocx,
+  exportNoteAsPdf
+} from '../core/notebook-export.js';
+import { uid, copyText, sanitizeFilename } from '../core/utils.js';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = chrome.runtime.getURL('vendor/pdfjs/pdf.worker.min.mjs');
 
@@ -36,28 +72,58 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = chrome.runtime.getURL('vendor/pdfjs/pdf
 const ZOOM_MIN = 0.6;
 const ZOOM_MAX = 3;
 const ZOOM_STEP = 0.2;
+/** 阅读页只处理常见论文/报告，过大的文件直接拒绝，避免一次读入内存把页面拖死 */
+const MAX_PDF_BYTES = 200 * 1024 * 1024;
+/** 推断目录时最多扫描的页数与条目数 */
+const OUTLINE_SCAN_PAGES = 60;
+const OUTLINE_MAX_ITEMS = 150;
 
 const state = {
   src: '',
+  localFile: null,
+  fileName: '',
   doc: null,
   numPages: 0,
   pageNo: 1,
   engine: 'local',
   settings: null,
-  direction: { source: 'en', target: 'zh' },
-  /** 页码 → { units, translations, nodes } */
+  direction: { source: 'en', target: 'zh', label: '英文 → 中文' },
+  glossary: [],
+  /** 页码 → entry */
   pages: new Map(),
-  /** 每次翻页自增，用来丢弃上一页迟到的渲染与翻译结果 */
+  /** 页码 → 正在读取的 Promise，避免同一页重复解析 */
+  pageLoads: new Map(),
+  /** 当前页翻译任务号，每次翻页或重译自增，用来丢弃迟到的结果 */
   job: 0,
   controller: null,
+  docJob: null,
   renderToken: 0,
   canvasWidth: 0,
+  canvasInfo: null,
   resizeTimer: 0,
   zoom: 1,
+  bilingual: false,
+  textOnly: false,
   /** 内置模型正在下载，避免重复点击创建多个下载任务 */
   downloading: false,
   /** 本次会话里已经成功拿到内置翻译器：availability 查询可能滞后，用它避免重复提示下载 */
-  localReady: false
+  localReady: false,
+  fingerprint: '',
+  docTitle: 'PDF 对照阅读',
+  docBytes: 0,
+  initialPage: 1,
+  savedPage: 1,
+  prefsTimer: 0,
+  search: { open: false, query: '', matches: [], index: 0, timer: 0, refreshTimer: 0 },
+  outline: { loaded: false, loading: false, items: [], inferred: false },
+  ocrBusy: false,
+  toastTimer: 0,
+  activeUnit: null,
+  pendingHighlightScroll: false,
+  noticeMode: '',
+  unitBusy: false,
+  docsSeq: 0,
+  pageToken: 0
 };
 
 const el = {
@@ -70,34 +136,98 @@ const el = {
   pageTotal: document.getElementById('page-total'),
   status: document.getElementById('reader-status'),
   engine: document.getElementById('reader-engine'),
+  outlineBtn: document.getElementById('btn-outline'),
+  searchBtn: document.getElementById('btn-search'),
   bilingual: document.getElementById('btn-bilingual'),
   textOnly: document.getElementById('btn-text-only'),
   retry: document.getElementById('btn-retry'),
   stop: document.getElementById('btn-stop'),
+  translateAll: document.getElementById('btn-translate-all'),
+  toolsBtn: document.getElementById('btn-tools'),
+  toolsMenu: document.getElementById('tools-menu'),
+  localFile: document.getElementById('local-file'),
+  searchBar: document.getElementById('search-bar'),
+  searchInput: document.getElementById('search-input'),
+  searchCount: document.getElementById('search-count'),
+  searchPrev: document.getElementById('search-prev'),
+  searchNext: document.getElementById('search-next'),
+  searchClose: document.getElementById('search-close'),
+  docProgress: document.getElementById('doc-progress'),
+  docProgressText: document.getElementById('doc-progress-text'),
+  docPause: document.getElementById('doc-pause'),
+  docStop: document.getElementById('doc-stop'),
+  docSave: document.getElementById('doc-save'),
+  docClose: document.getElementById('doc-close'),
+  outlinePanel: document.getElementById('outline-panel'),
+  outlineClose: document.getElementById('outline-close'),
+  outlineList: document.getElementById('outline-list'),
   canvasHost: document.getElementById('canvas-host'),
+  srcEmpty: document.getElementById('src-empty'),
   paragraphs: document.getElementById('paragraphs'),
   hint: document.getElementById('reader-hint'),
   notice: document.getElementById('reader-notice'),
   noticeText: document.getElementById('reader-notice-text'),
   noticeAction: document.getElementById('reader-notice-action'),
+  toast: document.getElementById('reader-toast'),
+  dialog: document.getElementById('reader-dialog'),
+  dialogTitle: document.getElementById('reader-dialog-title'),
+  dialogClose: document.getElementById('reader-dialog-close'),
+  dialogBody: document.getElementById('reader-dialog-body'),
+  dropOverlay: document.getElementById('drop-overlay'),
+  paneSrc: document.querySelector('.rb-reader-pane--src'),
+  paneDst: document.querySelector('.rb-reader-pane--dst'),
   viewSrc: document.getElementById('view-src'),
   viewDst: document.getElementById('view-dst'),
   zoomIn: document.getElementById('zoom-in'),
   zoomOut: document.getElementById('zoom-out'),
-  zoomFit: document.getElementById('zoom-fit'),
-  paneSrc: document.querySelector('.rb-reader-pane--src'),
-  paneDst: document.querySelector('.rb-reader-pane--dst')
+  zoomFit: document.getElementById('zoom-fit')
 };
 
-function setStatus(text, kind = '') {
+/* ------------------------------------------------------------------ */
+/* 基础提示与状态                                                      */
+/* ------------------------------------------------------------------ */
+
+function setStatus(text, stateName = '') {
   el.status.textContent = text || '';
-  if (kind) el.status.dataset.state = kind;
+  if (stateName) el.status.dataset.state = stateName;
   else delete el.status.dataset.state;
 }
 
-/** 底部提示条：需要用户去处理的事情放在这里，不打断阅读区 */
-function showNotice(text, action) {
-  el.noticeText.textContent = text || '';
+function showToast(text, kind = '') {
+  if (!text) {
+    el.toast.hidden = true;
+    el.toast.textContent = '';
+    return;
+  }
+  el.toast.textContent = text;
+  if (kind) el.toast.dataset.kind = kind;
+  else delete el.toast.dataset.kind;
+  el.toast.hidden = false;
+  clearTimeout(state.toastTimer);
+  state.toastTimer = setTimeout(() => {
+    el.toast.hidden = true;
+  }, 3200);
+}
+
+function showHint(text) {
+  if (!text) {
+    el.hint.hidden = true;
+    el.hint.textContent = '';
+    return;
+  }
+  el.hint.textContent = text;
+  el.hint.hidden = false;
+}
+
+/** notification：runtime 提示优先级高于 scan 提示，避免扫描页提示盖掉翻译错误 */
+function showNotice(text, action, mode = 'runtime') {
+  if (!text) {
+    hideNotice();
+    return;
+  }
+  if (mode === 'scan' && state.noticeMode === 'runtime' && !el.notice.hidden) return;
+  state.noticeMode = mode;
+  el.noticeText.textContent = text;
   if (action) {
     el.noticeAction.hidden = false;
     el.noticeAction.textContent = action.label;
@@ -106,528 +236,1180 @@ function showNotice(text, action) {
     el.noticeAction.hidden = true;
     el.noticeAction.onclick = null;
   }
-  el.notice.hidden = !text;
+  el.notice.hidden = false;
 }
 
-function showHint(text) {
-  el.hint.textContent = text || '';
-  el.hint.hidden = !text;
+function hideNotice(mode) {
+  if (mode && state.noticeMode !== mode) return;
+  state.noticeMode = '';
+  el.noticeText.textContent = '';
+  el.noticeAction.hidden = true;
+  el.noticeAction.onclick = null;
+  el.notice.hidden = true;
+}
+
+function isNarrow() {
+  return window.matchMedia('(max-width: 900px)').matches;
 }
 
 function openOptions() {
-  chrome.runtime.openOptionsPage();
+  try {
+    if (chrome?.runtime?.openOptionsPage) {
+      void chrome.runtime.openOptionsPage();
+      return;
+    }
+  } catch {
+    // 无法打开设置页时保持当前页面
+  }
 }
 
-/** 读取并校验地址栏参数；只接受 http(s)，避免被塞进 javascript: 之类的地址 */
+function describeError(error) {
+  const name = error?.name || '';
+  const code = String(error?.code || '');
+  const message = String(error?.message || '').trim();
+  if (name === 'PasswordException') return '这篇 PDF 有打开密码，暂不支持。';
+  if (name === 'InvalidPDFException') return '文件不是有效的 PDF，或已损坏。';
+  if (name === 'NotAllowedError') return '浏览器要求下载离线模型时必须由点击触发，请点「下载并开始」。';
+  if (name === 'QuotaExceededError') return '单段文字超出内置模型的输入上限，已尝试拆分，仍失败可改用 AI 精翻。';
+  if (!code) {
+    if (error?.status === 401 || error?.status === 403) return '这篇 PDF 需要登录或没有访问权限，请先在原标签页确认能正常打开。';
+    if (error?.status === 404) return '这篇 PDF 已经不存在（404）。';
+  }
+  if (code === 'config' || code === 'permission') return message || '请到设置页检查翻译配置。';
+  if (code) return message || '翻译失败，请稍后重试。';
+  return message || '载入失败，请重试。';
+}
+
+/* ------------------------------------------------------------------ */
+/* 弹窗与工具菜单                                                      */
+/* ------------------------------------------------------------------ */
+
+function openDialog(title, children) {
+  el.dialogTitle.textContent = title;
+  el.dialogBody.replaceChildren(...children);
+  el.dialog.hidden = false;
+}
+
+function closeDialog() {
+  if (el.dialog.hidden) return;
+  el.dialog.hidden = true;
+  el.dialogTitle.textContent = '';
+  el.dialogBody.replaceChildren();
+}
+
+function setToolsMenuOpen(open) {
+  el.toolsMenu.hidden = !open;
+  el.toolsBtn.setAttribute('aria-expanded', String(Boolean(open)));
+}
+
+function handleTool(tool) {
+  setToolsMenuOpen(false);
+  if (tool === 'save-page') void savePageToNotebook();
+  else if (tool === 'save-doc') void saveDocToNotebook();
+  else if (tool === 'export') openExportDialog();
+  else if (tool === 'glossary') openGlossaryDialog();
+  else if (tool === 'copy-page-image') void copyPageImage();
+  else if (tool === 'print') window.print();
+  else if (tool === 'open-local') openLocalPicker();
+}
+
+/* ------------------------------------------------------------------ */
+/* 地址栏参数与文档打开                                                */
+/* ------------------------------------------------------------------ */
+
+function readerOrigin() {
+  return `${location.protocol}//${location.host}`;
+}
+
 function readQuery() {
   const params = new URL(location.href).searchParams;
-  const src = params.get('src') || '';
-  const rawTitle = params.get('title') || '';
-  let valid = false;
+  const srcRaw = params.get('src') || '';
+  let src = '';
   try {
-    const parsed = new URL(src);
-    valid = parsed.protocol === 'https:' || parsed.protocol === 'http:';
+    const parsed = new URL(srcRaw);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') src = srcRaw;
   } catch {
-    valid = false;
+    src = '';
   }
-  if (!valid) return null;
-  return { src, title: rawTitle.slice(0, 200) };
+  const title = truncate(params.get('title') || '', 200);
+  const pageRaw = Number(params.get('page'));
+  const page = Number.isFinite(pageRaw) && pageRaw > 0 ? Math.floor(pageRaw) : 1;
+  return { src, title, page };
 }
 
-/** 从地址里猜一个可读的文档名，只用于标题展示 */
-function guessTitle(src, given) {
-  if (given) return given;
+function guessTitle(src) {
   try {
-    const parsed = new URL(src);
-    const name = decodeURIComponent(parsed.pathname.split('/').filter(Boolean).pop() || '');
-    return name || parsed.hostname;
+    const url = new URL(src);
+    const last = decodeURIComponent(url.pathname.split('/').filter(Boolean).pop() || '');
+    if (last && /\.pdf$/i.test(last)) return last.replace(/\.pdf$/i, '').slice(0, 80) || 'PDF 文档';
+    return url.hostname || 'PDF 文档';
   } catch {
     return 'PDF 文档';
   }
 }
 
-function describeError(error) {
-  const name = String(error?.name || '');
-  if (name === 'PasswordException') return '这篇 PDF 有打开密码，暂不支持。';
-  if (name === 'InvalidPDFException') return '文件不是有效的 PDF，或已损坏。';
-  if (name === 'NotAllowedError') return '浏览器要求下载离线模型时必须由点击触发，请点「下载并开始」。';
-  if (name === 'QuotaExceededError') return '单段文字超出内置模型的输入上限，已尝试拆分，仍失败可改用 AI 精翻。';
-  const status = Number(error?.status) || 0;
-  if (status === 401 || status === 403) return '这篇 PDF 需要登录或没有访问权限，请先在原标签页确认能正常打开。';
-  if (status === 404) return '这篇 PDF 已经不存在（404）。';
-  if (error?.code === 'config' || error?.code === 'permission') return error.message;
-  return String(error?.message || '载入失败，请重试。');
-}
-
-async function loadDocument() {
-  setStatus('正在读取 PDF…', 'loading');
-  const response = await fetch(state.src, { credentials: 'include' });
-  if (!response.ok) {
-    const error = new Error('读取失败');
-    error.status = response.status;
-    throw error;
+function looksLikePdf(buffer) {
+  const bytes = new Uint8Array(buffer, 0, Math.min(buffer.byteLength, 1024));
+  for (let i = 0; i <= bytes.length - 5; i += 1) {
+    if (bytes[i] === 0x25 && bytes[i + 1] === 0x50 && bytes[i + 2] === 0x44 && bytes[i + 3] === 0x46 && bytes[i + 4] === 0x2d) {
+      return true;
+    }
   }
-  const buffer = await response.arrayBuffer();
-  // isEvalSupported 关掉：扩展页禁止远程代码与 eval，PDF.js 会自动退回安全实现
-  state.doc = await pdfjsLib.getDocument({ data: new Uint8Array(buffer), isEvalSupported: false }).promise;
-  state.numPages = state.doc.numPages;
-  el.meta.textContent = `${state.numPages} 页 · 解析与翻译都在本机完成`;
-  el.pageTotal.textContent = `/ ${state.numPages}`;
-  el.pageInput.max = String(state.numPages);
-  setStatus('');
+  return false;
 }
 
-/** 按栏宽与缩放比例渲染当前页；devicePixelRatio 上限 2，避免超长页面把内存吃满 */
-async function renderCanvas(pageNo) {
-  const token = ++state.renderToken;
-  const page = await state.doc.getPage(pageNo);
-  if (token !== state.renderToken) return;
+function syncUrl() {
+  try {
+    if (state.src) {
+      const path = buildReaderPath({ src: state.src, title: state.docTitle, page: state.pageNo });
+      history.replaceState(null, '', `${readerOrigin()}/${path}`);
+    } else {
+      history.replaceState(null, '', location.pathname);
+    }
+  } catch {
+    // 某些嵌套环境不允许改地址，忽略即可
+  }
+}
 
-  const base = page.getViewport({ scale: 1 });
-  const hostWidth = el.canvasHost.clientWidth || 720;
-  state.canvasWidth = hostWidth;
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  const fitScale = Math.min(2, Math.max(0.3, hostWidth / base.width));
-  const scale = fitScale * state.zoom;
-  const viewport = page.getViewport({ scale: scale * dpr });
+function currentReaderLink(page) {
+  if (!state.src) return '';
+  return buildReaderLink(readerOrigin(), { src: state.src, title: state.docTitle, page });
+}
 
-  const canvas = document.createElement('canvas');
-  canvas.width = Math.floor(viewport.width);
-  canvas.height = Math.floor(viewport.height);
-  canvas.style.width = `${Math.floor(viewport.width / dpr)}px`;
-  canvas.style.height = `${Math.floor(viewport.height / dpr)}px`;
+/* ------------------------------------------------------------------ */
+/* 阅读偏好与译文缓存                                                  */
+/* ------------------------------------------------------------------ */
 
-  await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
-  if (token !== state.renderToken) return;
-  el.canvasHost.replaceChildren(canvas);
+function aiReady() {
+  const ai = state.settings?.ai;
+  if (!ai || ai.enabled !== true) return false;
+  const profile = getActiveProfile(state.settings);
+  return Boolean(profile?.baseUrl && profile?.model);
+}
+
+function defaultEngine() {
+  return aiReady() ? 'ai' : 'local';
+}
+
+function activeEngine() {
+  return state.engine === 'ai' ? 'ai' : 'local';
+}
+
+function collectPrefs() {
+  return {
+    page: state.pageNo,
+    zoom: state.zoom,
+    bilingual: state.bilingual,
+    textOnly: state.textOnly,
+    engine: activeEngine(),
+    glossary: state.glossary.map((item) => ({ term: item.term, target: item.target }))
+  };
+}
+
+function schedulePrefsSave() {
+  if (!state.fingerprint) return;
+  clearTimeout(state.prefsTimer);
+  state.prefsTimer = setTimeout(() => {
+    state.prefsTimer = 0;
+    void saveReaderPrefs(state.fingerprint, collectPrefs());
+  }, 300);
+}
+
+function flushPrefs() {
+  if (state.prefsTimer) {
+    clearTimeout(state.prefsTimer);
+    state.prefsTimer = 0;
+  }
+  if (state.fingerprint) void saveReaderPrefs(state.fingerprint, collectPrefs());
+}
+
+function createEntry({ pageNo, page, units, direction }) {
+  return {
+    pageNo,
+    page,
+    units,
+    translations: new Array(units.length).fill(''),
+    sources: new Array(units.length).fill(''),
+    failed: new Set(),
+    nodes: new Array(units.length).fill(null),
+    ocr: false,
+    translating: false,
+    translatePromise: null,
+    currentTask: null,
+    direction,
+    fingerprint: state.fingerprint,
+    persistEngines: new Set(),
+    persistTimer: 0,
+    missingLabel: ''
+  };
+}
+
+function schedulePersist(entry, engine) {
+  if (!entry.fingerprint) return;
+  entry.persistEngines.add(engine);
+  if (entry.persistTimer) return;
+  entry.persistTimer = window.setTimeout(() => {
+    entry.persistTimer = 0;
+    void flushPersist(entry);
+  }, 500);
+}
+
+async function persistPageCache(entry, engine) {
+  const fp = entry.fingerprint || state.fingerprint;
+  if (!fp) return;
+  const translations = entry.translations.map((value, index) => (entry.sources[index] === engine ? value : ''));
+  if (!translations.some((value) => typeof value === 'string' && value.trim())) return;
+  const payload = buildCachePayload(entry.units, translations);
+  const key = cacheKey(fp, entry.pageNo, engine, entry.direction);
+  await putPageCache(key, payload);
+}
+
+async function flushPersist(entry) {
+  if (!entry) return;
+  if (entry.persistTimer) {
+    window.clearTimeout(entry.persistTimer);
+    entry.persistTimer = 0;
+  }
+  const engines = Array.from(entry.persistEngines);
+  entry.persistEngines.clear();
+  for (const engine of engines) {
+    await persistPageCache(entry, engine);
+  }
+}
+
+function flushPersistCurrent() {
+  const entry = state.pages.get(state.pageNo);
+  if (entry) void flushPersist(entry);
+}
+
+async function restoreCache(entry, engine) {
+  const fp = entry?.fingerprint || state.fingerprint;
+  if (!entry || !fp) return false;
+  const key = cacheKey(fp, entry.pageNo, engine, entry.direction);
+  const payload = await getPageCache(key);
+  if (!payload || state.pages.get(entry.pageNo) !== entry) return false;
+  const cached = matchCachedTranslations(entry.units, payload);
+  if (!cached) return false;
+  let changed = false;
+  entry.units.forEach((unit, index) => {
+    if (!unit.translatable) return;
+    const value = cached[index];
+    if (typeof value !== 'string' || !value) return;
+    // 同引擎已经有更新过的译文时不回退成缓存里的旧值
+    if (hasTranslation(entry, index) && entry.sources[index] === engine) return;
+    entry.translations[index] = value;
+    entry.sources[index] = engine;
+    entry.failed.delete(index);
+    changed = true;
+  });
+  if (changed) {
+    refreshAllUnits(entry);
+    scheduleSearchRefresh();
+  }
+  return changed;
+}
+
+function applyPrefs(prefs) {
+  if (prefs) {
+    const zoom = Number(prefs.zoom);
+    if (Number.isFinite(zoom)) {
+      state.zoom = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Math.round(zoom * 10) / 10));
+    }
+    applyBilingualUi(Boolean(prefs.bilingual));
+    applyTextOnlyUi(Boolean(prefs.textOnly));
+    state.savedPage = clampPage(prefs.page || 1, state.numPages || 1);
+    if (Array.isArray(prefs.glossary)) {
+      state.glossary = prefs.glossary
+        .filter((item) => item && item.term && item.target)
+        .slice(0, 60)
+        .map((item) => ({
+          term: String(item.term).slice(0, 60),
+          target: String(item.target).slice(0, 60)
+        }));
+    }
+  } else {
+    applyBilingualUi(false);
+    applyTextOnlyUi(false);
+    state.glossary = [];
+    state.savedPage = 1;
+  }
+  const preferred = prefs?.engine === 'ai' || prefs?.engine === 'local' ? prefs.engine : defaultEngine();
+  state.engine = preferred;
+  el.engine.value = preferred;
   applyZoomButtons();
-}
-
-function applyZoomButtons() {
-  if (!el.zoomIn) return;
-  el.zoomOut.disabled = state.zoom <= ZOOM_MIN + 0.001;
-  el.zoomIn.disabled = state.zoom >= ZOOM_MAX - 0.001;
-  el.zoomFit.disabled = Math.abs(state.zoom - 1) < 0.001;
-  el.zoomFit.textContent = `${Math.round(state.zoom * 100)}%`;
-}
-
-function setZoom(next) {
-  const value = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Math.round(next * 10) / 10));
-  if (Math.abs(value - state.zoom) < 0.001) return;
-  state.zoom = value;
-  applyZoomButtons();
-  if (state.doc) void renderCanvas(state.pageNo).catch(() => {});
 }
 
 /**
- * 把版面块摊平成可翻译单元。
- * 表格单元格必须逐个进入同一个翻译队列，才能在原位置换译文；
- * 公式块不参与翻译，只作为原文展示。
+ * 重置当前文档状态，返回本次打开的序号。
+ * 其它异步流程用序号判断自己是否已经过期，避免旧文档的渲染或翻译结果写进新文档。
  */
+function resetDocumentState() {
+  state.docsSeq += 1;
+  const seq = state.docsSeq;
+  state.pageToken += 1;
+  state.renderToken += 1;
+  stopPageJob();
+  stopDocJobAndClear();
+  flushPersistCurrent();
+  flushPrefs();
+  if (state.doc) {
+    try {
+      void Promise.resolve(state.doc.destroy()).catch(() => {});
+    } catch {
+      // 忽略销毁异常
+    }
+  }
+  state.doc = null;
+  state.numPages = 0;
+  state.docBytes = 0;
+  state.fingerprint = '';
+  state.src = '';
+  state.localFile = null;
+  state.fileName = '';
+  state.docTitle = 'PDF 对照阅读';
+  state.pages = new Map();
+  state.pageLoads = new Map();
+  state.glossary = [];
+  state.outline = { loaded: false, loading: false, items: [], inferred: false };
+  state.search = { open: false, query: '', matches: [], index: 0, timer: 0, refreshTimer: 0 };
+  state.zoom = 1;
+  state.bilingual = false;
+  state.textOnly = false;
+  state.canvasWidth = 0;
+  state.canvasInfo = null;
+  state.savedPage = 1;
+  state.initialPage = 1;
+  state.activeUnit = null;
+  state.pendingHighlightScroll = false;
+  state.unitBusy = false;
+  closeSearch();
+  closeDialog();
+  setToolsMenuOpen(false);
+  closeOutline();
+  clearActiveUnit();
+  el.paragraphs.replaceChildren();
+  el.canvasHost.replaceChildren();
+  el.srcEmpty.hidden = true;
+  el.pageTotal.textContent = '/ -';
+  el.pageInput.value = '1';
+  el.pageInput.removeAttribute('max');
+  el.prev.disabled = true;
+  el.next.disabled = true;
+  el.title.textContent = 'PDF 对照阅读';
+  el.title.title = '';
+  showHint('');
+  hideNotice();
+  setStatus('');
+  applyBilingualUi(false);
+  applyTextOnlyUi(false);
+  applyZoomButtons();
+  renderOutline();
+  renderDocProgressUi('');
+  return seq;
+}
+
+async function openRemote(src, { title = '', page = 1 } = {}) {
+  setStatus('正在读取 PDF…', 'loading');
+  el.meta.textContent = '正在载入文档…';
+  try {
+    const response = await fetch(src, { credentials: 'include' });
+    if (!response.ok) {
+      const error = new Error('读取失败');
+      error.status = response.status;
+      throw error;
+    }
+    const lengthHeader = Number(response.headers.get('content-length') || 0);
+    if (lengthHeader > MAX_PDF_BYTES) throw new Error('文件超过 200MB，暂不支持在阅读页直接打开。');
+    const buffer = await response.arrayBuffer();
+    if (buffer.byteLength > MAX_PDF_BYTES) throw new Error('文件超过 200MB，暂不支持在阅读页直接打开。');
+    if (!looksLikePdf(buffer)) {
+      const error = new Error('无效 PDF');
+      error.name = 'InvalidPDFException';
+      throw error;
+    }
+    await openBuffer({
+      buffer,
+      src,
+      localFile: null,
+      fileName: '',
+      title: title || guessTitle(src),
+      page,
+      retry: () => void openRemote(src, { title, page })
+    });
+  } catch (error) {
+    const message = describeError(error);
+    setStatus(message, 'danger');
+    el.meta.textContent = '载入失败';
+    showHint('读取这篇 PDF 失败，可以换一个文件或回到原标签页确认文档能正常打开。');
+    showNotice(message, {
+      label: '重新载入',
+      onClick: () => void openRemote(src, { title, page })
+    });
+  }
+}
+
+async function openBuffer({ buffer, src = '', localFile = null, fileName = '', title = '', page = 1, retry = null }) {
+  const seq = resetDocumentState();
+  state.src = src;
+  state.localFile = localFile;
+  state.fileName = fileName;
+  state.docTitle = title || 'PDF 文档';
+  state.initialPage = page;
+  el.title.textContent = state.docTitle;
+  el.title.title = state.docTitle;
+  el.meta.textContent = '正在解析文档…';
+
+  try {
+    const doc = await pdfjsLib.getDocument({
+      data: new Uint8Array(buffer),
+      isEvalSupported: false
+    }).promise;
+    if (seq !== state.docsSeq) {
+      try {
+        void Promise.resolve(doc.destroy()).catch(() => {});
+      } catch {
+        // 忽略销毁异常
+      }
+      return;
+    }
+    state.doc = doc;
+    state.numPages = doc.numPages;
+    state.docBytes = buffer.byteLength;
+    el.meta.textContent = `${doc.numPages} 页 · 解析与翻译都在本机完成`;
+    el.pageTotal.textContent = `/ ${doc.numPages}`;
+    el.pageInput.max = String(doc.numPages);
+
+    let sample = '';
+    try {
+      const firstPage = await doc.getPage(1);
+      if (seq !== state.docsSeq) return;
+      const firstContent = await firstPage.getTextContent();
+      if (seq !== state.docsSeq) return;
+      sample = (firstContent.items || []).map((item) => String(item?.str || '')).join(' ').slice(0, 4000);
+    } catch {
+      sample = '';
+    }
+
+    state.fingerprint = documentFingerprint({
+      src,
+      name: fileName,
+      bytes: state.docBytes,
+      numPages: doc.numPages,
+      sample
+    });
+
+    let prefs = null;
+    try {
+      prefs = await getReaderPrefs(state.fingerprint);
+    } catch {
+      prefs = null;
+    }
+    if (seq !== state.docsSeq) return;
+    applyPrefs(prefs || null);
+
+    const target = page > 1 ? clampPage(page, doc.numPages) : clampPage(prefs?.page || 1, doc.numPages);
+    await showPage(target, { autoTranslate: true });
+  } catch (error) {
+    if (seq !== state.docsSeq) return;
+    if (error?.name === 'AbortError') return;
+    const message = describeError(error);
+    setStatus(message, 'danger');
+    el.meta.textContent = '载入失败';
+    showHint('读取这篇 PDF 失败，可以换一个文件或回到原标签页确认文档能正常打开。');
+    const local = Boolean(state.localFile);
+    showNotice(message, {
+      label: local ? '重新选择文件' : '重新载入',
+      onClick: local ? openLocalPicker : (retry || (() => void openRemote(state.src, { title: state.docTitle, page: state.initialPage })))
+    });
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* 本地文件与拖拽打开                                                  */
+/* ------------------------------------------------------------------ */
+
+function openLocalPicker() {
+  el.localFile.value = '';
+  el.localFile.click();
+}
+
+async function readLocalFile(file) {
+  if (!file) return;
+  const name = String(file.name || 'document.pdf');
+  if (!/\.pdf$/i.test(name) && file.type !== 'application/pdf') {
+    showToast('只支持打开 PDF 文件', 'danger');
+    return;
+  }
+  if (file.size > MAX_PDF_BYTES) {
+    showToast('文件超过 200MB，暂不支持在阅读页直接打开', 'danger');
+    return;
+  }
+  try {
+    const buffer = await file.arrayBuffer();
+    if (buffer.byteLength > MAX_PDF_BYTES) {
+      showToast('文件超过 200MB，暂不支持在阅读页直接打开', 'danger');
+      return;
+    }
+    if (!looksLikePdf(buffer)) {
+      const error = new Error('不是有效的 PDF 文件');
+      error.name = 'InvalidPDFException';
+      throw error;
+    }
+    const title = name.replace(/\.pdf$/i, '') || '本地 PDF';
+    await openBuffer({ buffer, src: '', localFile: file, fileName: name, title, page: 1 });
+  } catch (error) {
+    const message = describeError(error);
+    setStatus(message, 'danger');
+    showToast(message, 'danger');
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* 页面文本提取与渲染                                                  */
+/* ------------------------------------------------------------------ */
+
 function buildUnits(blocks) {
   const units = [];
-  let tableId = 0;
-  for (const block of blocks) {
-    if (block.type === 'table') {
-      tableId += 1;
-      block.rows.forEach((row, rowIndex) => {
-        row.forEach((cell, colIndex) => {
+  let tableCounter = 0;
+  for (const block of blocks || []) {
+    if (block.type === 'paragraph') {
+      units.push({
+        kind: 'paragraph',
+        text: block.text,
+        translatable: Boolean(block.translatable),
+        heavy: mathDensity(block.text) >= 0.18,
+        rect: block.rect || null,
+        ocrRects: null
+      });
+    } else if (block.type === 'table') {
+      tableCounter += 1;
+      const tableId = tableCounter;
+      const columns = block.columns || 0;
+      (block.rows || []).forEach((row, rowIndex) => {
+        (row || []).forEach((cell, colIndex) => {
+          if (!cell) return;
           units.push({
             kind: 'cell',
             text: cell.text,
-            translatable: cell.translatable,
+            translatable: Boolean(cell.translatable),
             tableId,
             row: rowIndex,
             col: colIndex,
-            columns: block.columns
+            columns,
+            rect: cell.rect || null,
+            ocrRects: null
           });
         });
       });
-      continue;
+    } else if (block.type === 'formula') {
+      const rects = Array.isArray(block.rects) && block.rects.length
+        ? block.rects
+        : (block.rect ? [block.rect] : []);
+      units.push({
+        kind: 'formula',
+        text: block.text,
+        translatable: false,
+        rects,
+        rect: block.rect || null,
+        ocrRects: null
+      });
     }
-    if (block.type === 'formula') {
-      units.push({ kind: 'formula', text: block.text, translatable: false });
-      continue;
-    }
-    units.push({
-      kind: 'paragraph',
-      text: block.text,
-      translatable: Boolean(block.translatable),
-      // 公式占比高的段落，机翻只能作参考，界面上要说明
-      heavy: mathDensity(block.text) >= 0.18
-    });
   }
   return units;
 }
 
-/** 提取一页的版面块；结果按页缓存，来回翻页不重复解析 */
 async function loadPage(pageNo) {
-  const cached = state.pages.get(pageNo);
-  if (cached) return cached;
+  const existing = state.pages.get(pageNo);
+  if (existing) return existing;
+  const pending = state.pageLoads.get(pageNo);
+  if (pending) return pending;
+  const doc = state.doc;
+  if (!doc) {
+    const error = new Error('aborted');
+    error.name = 'AbortError';
+    throw error;
+  }
+  const promise = (async () => {
+    const page = await doc.getPage(pageNo);
+    if (state.doc !== doc) {
+      const error = new Error('aborted');
+      error.name = 'AbortError';
+      throw error;
+    }
+    const viewport = page.getViewport({ scale: 1 });
+    const content = await page.getTextContent();
+    if (state.doc !== doc) {
+      const error = new Error('aborted');
+      error.name = 'AbortError';
+      throw error;
+    }
+    const blocks = groupPageBlocks(content.items, {
+      width: viewport.width,
+      rotated: Math.abs(viewport.rotation % 180) === 90
+    });
+    const units = buildUnits(blocks);
+    const direction = detectDirection(units.map((unit) => unit.text).join('\n').slice(0, 4000));
+    const entry = createEntry({ pageNo, page, units, direction });
+    state.pages.set(pageNo, entry);
+    return entry;
+  })();
+  state.pageLoads.set(pageNo, promise);
+  try {
+    return await promise;
+  } finally {
+    if (state.pageLoads.get(pageNo) === promise) state.pageLoads.delete(pageNo);
+  }
+}
 
-  const page = await state.doc.getPage(pageNo);
-  const viewport = page.getViewport({ scale: 1 });
-  const content = await page.getTextContent();
-  const blocks = groupPageBlocks(content.items, {
-    width: viewport.width,
-    // 页面被旋转过时不做分栏推断，坐标轴已经不是水平方向了
-    rotated: Math.abs(viewport.rotation % 180) === 90
-  });
-  const entry = { units: buildUnits(blocks), translations: [], nodes: [] };
-  state.pages.set(pageNo, entry);
-  return entry;
+function hasTranslation(entry, index) {
+  const value = entry.translations[index];
+  return typeof value === 'string' && value.trim() !== '';
 }
 
 function paintUnit(entry, index) {
   const unit = entry.units[index];
   const node = entry.nodes[index];
   if (!node || !unit) return;
-  const translated = entry.translations[index];
+  const translated = hasTranslation(entry, index) ? entry.translations[index] : '';
+  const failed = entry.failed.has(index);
 
   if (unit.kind === 'cell') {
-    if (translated === undefined || translated === null || translated === '') return;
-    node.dst.textContent = translated;
-    node.article.classList.remove('is-pending');
-    node.article.classList.add('is-translated');
+    const cellNode = node.article;
+    if (!unit.translatable) {
+      cellNode.textContent = unit.text;
+      cellNode.classList.remove('is-pending', 'is-translated');
+      return;
+    }
+    if (translated) {
+      cellNode.textContent = translated;
+      cellNode.classList.remove('is-pending');
+      cellNode.classList.add('is-translated');
+    } else if (failed) {
+      cellNode.textContent = '翻译失败';
+      cellNode.classList.remove('is-translated');
+      cellNode.classList.add('is-pending');
+    } else {
+      cellNode.textContent = entry.missingLabel || '正在翻译…';
+      cellNode.classList.remove('is-translated');
+      cellNode.classList.add('is-pending');
+    }
+    return;
+  }
+
+  if (unit.kind === 'formula') {
+    node.dst.textContent = unit.text;
     return;
   }
 
   if (unit.kind !== 'paragraph') return;
+  const article = node.article;
   if (!unit.translatable) {
-    node.article.className = 'rb-para rb-para--raw';
+    article.classList.remove('is-translatable');
+    article.classList.add('rb-para--raw');
+    article.classList.remove('rb-para--pending', 'rb-para--error');
     node.dst.textContent = unit.text;
     return;
   }
-  if (translated === undefined || translated === null || translated === '') return;
-  node.article.className = 'rb-para';
-  node.dst.textContent = translated;
-}
-
-/** 表格容器：按行号补 <tr>，第一行用表头单元格 */
-function createTable(columns) {
-  const wrap = document.createElement('div');
-  wrap.className = 'rb-table-wrap';
-  const table = document.createElement('table');
-  table.className = 'rb-table';
-  wrap.append(table);
-  return { wrap, table, columns, rows: [] };
-}
-
-function tableCell(table, unit) {
-  let row = table.rows[unit.row];
-  if (!row) {
-    const tr = document.createElement('tr');
-    table.table.append(tr);
-    row = { tr, cells: [] };
-    table.rows[unit.row] = row;
+  article.classList.add('is-translatable');
+  if (translated) {
+    node.dst.textContent = translated;
+    article.classList.remove('rb-para--pending', 'rb-para--error');
+  } else if (failed) {
+    node.dst.textContent = '这一段翻译失败，可点「重新翻译」再试。';
+    article.classList.remove('rb-para--pending');
+    article.classList.add('rb-para--error');
+  } else {
+    node.dst.textContent = entry.missingLabel || '正在翻译…';
+    article.classList.remove('rb-para--error');
+    article.classList.add('rb-para--pending');
   }
-  let cell = row.cells[unit.col];
-  if (!cell) {
-    cell = document.createElement(unit.row === 0 ? 'th' : 'td');
-    cell.className = unit.row === 0 ? 'rb-cell rb-cell--head' : 'rb-cell';
-    row.tr.append(cell);
-    row.cells[unit.col] = cell;
-  }
-  return cell;
 }
 
-function createFormulaNode(unit) {
-  const details = document.createElement('details');
-  details.className = 'rb-block-formula';
-  const lines = unit.text.split('\n');
-  // 短公式直接展开；一屏放不下的一律折起来，避免整页被碎片填满
-  details.open = lines.length <= 6;
-  const summary = document.createElement('summary');
-  summary.className = 'rb-block-formula-title';
-  summary.textContent = lines.length > 1
-    ? `公式 / 表格碎片 ${lines.length} 行（保留原文）`
-    : '公式 / 表格碎片（保留原文）';
-  const pre = document.createElement('pre');
-  pre.className = 'rb-block-formula-body';
-  pre.textContent = unit.text;
-  details.append(summary, pre);
-  return details;
+function refreshAllUnits(entry) {
+  if (!entry) return;
+  entry.units.forEach((_, index) => paintUnit(entry, index));
+  scheduleSearchRefresh();
+}
+
+function createActionButton(action, label, index, title) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'rb-para-action';
+  button.dataset.action = action;
+  button.dataset.unit = String(index);
+  button.textContent = label;
+  if (title) button.title = title;
+  return button;
 }
 
 function renderUnits(entry) {
-  el.paragraphs.textContent = '';
+  const frag = document.createDocumentFragment();
   entry.nodes = new Array(entry.units.length).fill(null);
+  let tableWrap = null;
+  let tableBody = null;
+  let tableTbody = null;
+  let tableRowKey = '';
+  let tableRowNode = null;
+  let currentTableId = -1;
 
-  const fragment = document.createDocumentFragment();
-  let table = null;
   const flushTable = () => {
-    if (!table) return;
-    fragment.append(table.wrap);
-    table = null;
+    tableWrap = null;
+    tableBody = null;
+    tableTbody = null;
+    tableRowKey = '';
+    tableRowNode = null;
+    currentTableId = -1;
   };
 
   entry.units.forEach((unit, index) => {
     if (unit.kind === 'cell') {
-      if (!table || table.id !== unit.tableId) {
+      if (!tableWrap || currentTableId !== unit.tableId) {
         flushTable();
-        table = { ...createTable(unit.columns), id: unit.tableId };
+        tableWrap = document.createElement('div');
+        tableWrap.className = 'rb-table-wrap';
+        tableBody = document.createElement('table');
+        tableBody.className = 'rb-table';
+        tableWrap.appendChild(tableBody);
+        currentTableId = unit.tableId;
+        frag.appendChild(tableWrap);
       }
-      const cell = tableCell(table, unit);
+      const rowKey = `${unit.tableId}:${unit.row}`;
+      if (rowKey !== tableRowKey) {
+        const row = document.createElement('tr');
+        if (unit.row === 0) {
+          const thead = document.createElement('thead');
+          thead.appendChild(row);
+          tableBody.appendChild(thead);
+        } else {
+          if (!tableTbody) {
+            tableTbody = document.createElement('tbody');
+            tableBody.appendChild(tableTbody);
+          }
+          tableTbody.appendChild(row);
+        }
+        tableRowKey = rowKey;
+        tableRowNode = row;
+      }
+      const cell = document.createElement(unit.row === 0 ? 'th' : 'td');
+      cell.className = unit.row === 0 ? 'rb-cell rb-cell--head' : 'rb-cell';
+      cell.dataset.unit = String(index);
       cell.title = unit.text;
-      if (unit.translatable) {
-        cell.classList.add('is-pending');
-        cell.textContent = entry.translations[index] || '正在翻译…';
-      } else {
-        cell.textContent = unit.text;
-      }
-      entry.nodes[index] = { article: cell, dst: cell };
+      tableRowNode.appendChild(cell);
+      entry.nodes[index] = { article: cell, dst: cell, src: null };
       return;
     }
 
     flushTable();
 
     if (unit.kind === 'formula') {
-      const node = createFormulaNode(unit);
-      entry.nodes[index] = { article: node, dst: node };
-      fragment.append(node);
+      const details = document.createElement('details');
+      details.className = 'rb-block-formula';
+      details.dataset.unit = String(index);
+      const lineCount = String(unit.text || '').split('\n').length;
+      details.open = lineCount <= 6;
+      const summary = document.createElement('summary');
+      summary.className = 'rb-block-formula-title';
+      summary.textContent = '公式 / 代码块';
+      const pre = document.createElement('pre');
+      pre.className = 'rb-block-formula-body';
+      pre.textContent = unit.text;
+      details.append(summary, pre);
+      entry.nodes[index] = { article: details, dst: pre, src: null };
+      frag.appendChild(details);
       return;
     }
+
+    if (unit.kind !== 'paragraph') return;
 
     const article = document.createElement('article');
-    const dst = document.createElement('p');
-    dst.className = 'rb-para-dst';
-    const src = document.createElement('p');
-    src.className = 'rb-para-src';
-
-    if (unit.translatable) {
-      article.className = 'rb-para rb-para--pending';
-      article.append(dst, src);
-      src.textContent = unit.text;
-      dst.textContent = entry.translations[index] || '正在翻译…';
-      if (unit.heavy) {
-        const note = document.createElement('p');
-        note.className = 'rb-para-note';
-        note.textContent = '公式较多，机翻仅供对照，符号请以左侧原页为准。';
-        article.append(note);
-      }
-    } else {
+    article.dataset.unit = String(index);
+    if (!unit.translatable) {
       article.className = 'rb-para rb-para--raw';
+      const dst = document.createElement('div');
+      dst.className = 'rb-para-dst';
       dst.textContent = unit.text;
-      article.append(dst);
+      article.appendChild(dst);
+      entry.nodes[index] = { article, dst, src: null };
+      frag.appendChild(article);
+      return;
     }
 
-    entry.nodes[index] = { article, dst };
-    fragment.append(article);
-  });
-
-  flushTable();
-  el.paragraphs.append(fragment);
-}
-
-/** 引擎不可用或等待下载时，把还没翻的段落标成「未翻译」，别让它们一直停在「正在翻译…」 */
-function markUntranslated(entry, label) {
-  entry.units.forEach((unit, index) => {
-    if (!unit.translatable) return;
-    if (entry.translations[index] !== undefined && entry.translations[index] !== null) return;
-    const node = entry.nodes[index];
-    if (!node) return;
-    node.dst.textContent = label;
-  });
-}
-
-/** 本页还没翻译的可译单元下标 */
-function pendingIndexes(entry) {
-  const pending = [];
-  entry.units.forEach((unit, index) => {
-    if (unit.translatable && (entry.translations[index] === undefined || entry.translations[index] === null)) {
-      pending.push(index);
+    article.className = 'rb-para is-translatable';
+    article.tabIndex = 0;
+    const actions = document.createElement('div');
+    actions.className = 'rb-para-actions';
+    actions.append(
+      createActionButton('copy', '复制译文', index, '复制译文与页码出处'),
+      createActionButton('save', '存入笔记', index, '把这一段译文存入笔记本'),
+      createActionButton('retry', '重译', index, '只重新翻译这一段')
+    );
+    const dst = document.createElement('div');
+    dst.className = 'rb-para-dst';
+    const src = document.createElement('div');
+    src.className = 'rb-para-src';
+    src.textContent = unit.text;
+    article.append(actions, dst, src);
+    if (unit.heavy) {
+      const note = document.createElement('div');
+      note.className = 'rb-para-note';
+      note.textContent = '公式较多，机翻仅供对照，符号请以左侧原页为准。';
+      article.appendChild(note);
     }
+    entry.nodes[index] = { article, dst, src };
+    frag.appendChild(article);
   });
-  return pending;
-}
 
-/** 内置模型逐段翻译：离线、单次极快，逐段出结果对阅读更友好 */
-async function runLocal(entry, pending, job, signal) {
-  let failed = 0;
-  for (let cursor = 0; cursor < pending.length; cursor += 1) {
-    if (job !== state.job || signal.aborted) return { failed };
-    const index = pending[cursor];
-    setStatus(`正在翻译 ${cursor + 1}/${pending.length} 段`, 'loading');
+  el.paragraphs.replaceChildren(frag);
 
-    try {
-      const result = await translateLocal(entry.units[index].text, { signal });
-      state.localReady = true;
-      if (job !== state.job) return { failed };
-      entry.translations[index] = String(result.text || '').trim();
-      paintUnit(entry, index);
-    } catch (error) {
-      // 没下载模型、取消、翻页这类问题要整体停下；单段失败则标记后继续，
-      // 否则一个公式碎片就能让整页剩下几十段都翻不出来
-      if (error?.name === 'NotAllowedError' || error?.name === 'QuotaExceededError' || signal.aborted || job !== state.job) {
-        throw error;
-      }
-      failed += 1;
-      const node = entry.nodes[index];
-      if (node) {
-        node.article.className = 'rb-para rb-para--error';
-        node.dst.textContent = '这一段翻译失败，可点「重新翻译」再试。';
-      }
-    }
+  if (state.activeUnit && state.activeUnit.entry === entry) {
+    const node = entry.nodes[state.activeUnit.index];
+    if (node?.article) node.article.classList.add('is-active');
   }
-  return { failed };
-}
 
-/**
- * AI 精翻按批翻译：面板里每次请求有最小间隔（默认 1.5 秒）与每日请求上限（默认 200 次），
- * 逐段请求会让一篇几十页的论文立刻超出上限，因此把段落合并成批次，
- * 每批控制在 AI_BATCH_CHARS 字符内。
- */
-async function runAi(entry, pending, job, signal) {
-  const texts = pending.map((index) => entry.units[index].text);
-  const batches = planTextBatches(texts);
+  entry.units.forEach((_, index) => paintUnit(entry, index));
 
-  for (let cursor = 0; cursor < batches.length; cursor += 1) {
-    if (job !== state.job || signal.aborted) return;
-    const batch = batches[cursor];
-    setStatus(`正在翻译第 ${cursor + 1}/${batches.length} 批（共 ${pending.length} 段）`, 'loading');
-
-    let translated;
-    try {
-      translated = await translateAIBatch({
-        settings: state.settings,
-        texts: batch.map((textIndex) => texts[textIndex]),
-        direction: state.direction,
-        signal
-      });
-    } catch (error) {
-      // 段数对不上时逐段兜底：错位的译文比慢一点更糟
-      if (error?.name !== 'BatchFormatError') throw error;
-      translated = [];
-      for (const textIndex of batch) {
-        if (job !== state.job || signal.aborted) return;
-        const single = await translateAI({
-          settings: state.settings,
-          text: texts[textIndex],
-          direction: state.direction,
-          signal
-        });
-        translated.push(String(single || '').trim());
-      }
-    }
-
-    if (job !== state.job) return;
-    batch.forEach((textIndex, offset) => {
-      const paragraphIndex = pending[textIndex];
-      entry.translations[paragraphIndex] = String(translated[offset] || '').trim();
-      paintUnit(entry, paragraphIndex);
-    });
+  if (state.search.open && el.searchInput.value.trim()) {
+    refreshSearch({ keepIndex: false });
   }
 }
 
-async function runTranslation(entry, job) {
-  const pending = pendingIndexes(entry);
-  if (!pending.length) {
-    setStatus('');
+/* ------------------------------------------------------------------ */
+/* 原页渲染与双向定位                                                  */
+/* ------------------------------------------------------------------ */
+
+function applyZoomButtons() {
+  el.zoomFit.textContent = `${Math.round(state.zoom * 100)}%`;
+  el.zoomOut.disabled = state.zoom <= ZOOM_MIN + 0.001;
+  el.zoomIn.disabled = state.zoom >= ZOOM_MAX - 0.001;
+}
+
+function applyBilingualUi(on) {
+  state.bilingual = Boolean(on);
+  document.body.classList.toggle('is-bilingual', state.bilingual);
+  el.bilingual.setAttribute('aria-pressed', String(state.bilingual));
+  el.bilingual.classList.toggle('is-active', state.bilingual);
+  el.bilingual.textContent = state.bilingual ? '隐藏原文' : '显示原文';
+}
+
+function applyTextOnlyUi(on) {
+  state.textOnly = Boolean(on);
+  document.body.classList.toggle('is-text-only', state.textOnly);
+  el.textOnly.setAttribute('aria-pressed', String(state.textOnly));
+  el.textOnly.classList.toggle('is-active', state.textOnly);
+  el.textOnly.textContent = state.textOnly ? '显示公式' : '只看正文';
+}
+
+function setView(view) {
+  document.body.dataset.view = view;
+  el.viewSrc.classList.toggle('is-active', view === 'src');
+  el.viewDst.classList.toggle('is-active', view === 'dst');
+  el.viewSrc.setAttribute('aria-pressed', String(view === 'src'));
+  el.viewDst.setAttribute('aria-pressed', String(view === 'dst'));
+  if (view === 'src' && state.doc) {
+    const hostWidth = el.canvasHost.clientWidth;
+    if (!state.canvasInfo || Math.abs(hostWidth - state.canvasWidth) >= 1 || !el.canvasHost.firstElementChild) {
+      void renderCanvas(state.pageNo).catch(() => {});
+    } else {
+      updateCanvasHighlight();
+    }
+  }
+}
+
+function setZoom(value) {
+  const next = Math.round(Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, value)) * 10) / 10;
+  if (next === state.zoom) return;
+  state.zoom = next;
+  applyZoomButtons();
+  schedulePrefsSave();
+  if (state.doc) void renderCanvas(state.pageNo).catch(() => {});
+}
+
+function pdfRectToNormalized(rect, info) {
+  if (!rect || !info?.cssViewport) return null;
+  try {
+    const [x1, y1, x2, y2] = info.cssViewport.convertToViewportRectangle([
+      rect.x0,
+      rect.bottom,
+      rect.x1,
+      rect.top
+    ]);
+    const left = Math.max(0, Math.min(1, Math.min(x1, x2) / info.cssWidth));
+    const right = Math.max(0, Math.min(1, Math.max(x1, x2) / info.cssWidth));
+    const top = Math.max(0, Math.min(1, Math.min(y1, y2) / info.cssHeight));
+    const bottom = Math.max(0, Math.min(1, Math.max(y1, y2) / info.cssHeight));
+    if (right <= left || bottom <= top) return null;
+    return { x0: left, x1: right, y0: top, y1: bottom };
+  } catch {
+    return null;
+  }
+}
+
+function unitNormalizedRects(unit, info) {
+  const out = [];
+  if (!unit) return out;
+  if (Array.isArray(unit.ocrRects) && unit.ocrRects.length) {
+    for (const rect of unit.ocrRects) {
+      if (!rect || ![rect.x0, rect.y0, rect.x1, rect.y1].every(Number.isFinite)) continue;
+      const x0 = Math.max(0, Math.min(1, Math.min(rect.x0, rect.x1)));
+      const x1 = Math.max(0, Math.min(1, Math.max(rect.x0, rect.x1)));
+      const y0 = Math.max(0, Math.min(1, Math.min(rect.y0, rect.y1)));
+      const y1 = Math.max(0, Math.min(1, Math.max(rect.y0, rect.y1)));
+      if (x1 > x0 && y1 > y0) out.push({ x0, x1, y0, y1 });
+    }
+    if (out.length) return out;
+  }
+  const rects = Array.isArray(unit.rects) && unit.rects.length ? unit.rects : (unit.rect ? [unit.rect] : []);
+  for (const rect of rects) {
+    const normalized = pdfRectToNormalized(rect, info);
+    if (normalized) out.push(normalized);
+  }
+  return out;
+}
+
+function hideCanvasHighlight() {
+  const info = state.canvasInfo;
+  if (!info?.highlight) return;
+  info.highlight.hidden = true;
+  info.highlight.classList.remove('is-flashing');
+  state.pendingHighlightScroll = false;
+}
+
+function updateCanvasHighlight() {
+  const info = state.canvasInfo;
+  const active = state.activeUnit;
+  if (!info?.highlight) return;
+  if (!active || active.pageNo !== state.pageNo) {
+    hideCanvasHighlight();
     return;
   }
+  const entry = state.pages.get(state.pageNo);
+  if (!entry || entry !== active.entry) {
+    hideCanvasHighlight();
+    return;
+  }
+  const unit = entry.units[active.index];
+  const boxes = unitNormalizedRects(unit, info);
+  if (!boxes.length) {
+    info.highlight.hidden = true;
+    return;
+  }
+  let x0 = 1;
+  let y0 = 1;
+  let x1 = 0;
+  let y1 = 0;
+  for (const box of boxes) {
+    x0 = Math.min(x0, box.x0);
+    y0 = Math.min(y0, box.y0);
+    x1 = Math.max(x1, box.x1);
+    y1 = Math.max(y1, box.y1);
+  }
+  const left = x0 * 100;
+  const top = y0 * 100;
+  const width = Math.max(0.5, (x1 - x0) * 100);
+  const height = Math.max(0.5, (y1 - y0) * 100);
+  const style = info.highlight.style;
+  style.left = `${left}%`;
+  style.top = `${top}%`;
+  style.width = `${Math.min(100 - left, width)}%`;
+  style.height = `${Math.min(100 - top, height)}%`;
+  info.highlight.hidden = false;
+  info.highlight.classList.remove('is-flashing');
+  void info.highlight.offsetWidth;
+  info.highlight.classList.add('is-flashing');
+}
 
-  const controller = new AbortController();
-  state.controller = controller;
-  el.stop.hidden = false;
+function scrollHighlightIntoView() {
+  const info = state.canvasInfo;
+  if (!info?.highlight || info.highlight.hidden || !el.paneSrc) return;
+  const pane = el.paneSrc;
+  const paneRect = pane.getBoundingClientRect();
+  const rect = info.highlight.getBoundingClientRect();
+  const offset = rect.top - paneRect.top + pane.scrollTop - (pane.clientHeight - rect.height) / 2;
+  pane.scrollTo({ top: Math.max(0, offset), behavior: 'smooth' });
+}
 
-  try {
-    let failed = 0;
-    if (state.engine === 'ai') await runAi(entry, pending, job, controller.signal);
-    else failed = (await runLocal(entry, pending, job, controller.signal)).failed;
-    if (job === state.job) {
-      if (failed) setStatus(`本页 ${failed} 段翻译失败，可点「重新翻译」再试`, 'danger');
-      else setStatus(`本页 ${pending.length} 段已翻译`);
-    }
-  } catch (error) {
-    if (job !== state.job || error?.name === 'AbortError') {
-      setStatus('已停止');
-      return;
-    }
-    // 内置模型没下载时浏览器会拒绝，这不是错误而是需要用户点一下
-    if (error?.name === 'NotAllowedError') {
-      promptLocalDownload();
-      setStatus('等待下载离线翻译模型', 'loading');
-      return;
-    }
+function clearActiveUnit() {
+  const active = state.activeUnit;
+  if (active?.entry) {
+    const node = active.entry.nodes[active.index];
+    if (node?.article) node.article.classList.remove('is-active');
+  }
+  el.paragraphs.querySelectorAll('[data-unit].is-active').forEach((node) => node.classList.remove('is-active'));
+  state.activeUnit = null;
+  state.pendingHighlightScroll = false;
+  hideCanvasHighlight();
+}
 
-    const message = describeError(error);
-    const code = String(error?.code || '');
-    // 本地上限是插件自己的限制，直接把用户送去设置页调整，别让人误以为是服务商封了额度
-    if (code === 'local-limit') {
-      setStatus(message, 'danger');
-      showNotice(`${message}也可以在顶部把引擎切回「内置翻译」继续读。`, {
-        label: '去设置调整',
-        onClick: openOptions
-      });
-      return;
-    }
-    // 供应商额度、限流、鉴权这类问题换成本地模型就能继续读，直接给出切换入口
-    const canFallback = hasLocalTranslator() && ['quota', 'rate', 'auth', 'network', 'timeout'].includes(code);
-    setStatus(message, 'danger');
-    showNotice(`翻译中断：${message}`, canFallback
-      ? { label: '改用内置翻译', onClick: switchToLocalEngine }
-      : { label: '重新翻译', onClick: () => el.retry.click() });
-  } finally {
-    if (job === state.job) {
-      el.stop.hidden = true;
-      state.controller = null;
-    }
+function activateUnit(entry, index, { from = 'paragraph' } = {}) {
+  if (!entry || !entry.units[index]) return;
+  clearActiveUnit();
+  state.activeUnit = { entry, pageNo: state.pageNo, index };
+  const node = entry.nodes[index];
+  if (node?.article) node.article.classList.add('is-active');
+  updateCanvasHighlight();
+
+  if (from === 'paragraph') {
+    if (isNarrow()) setView('src');
+    state.pendingHighlightScroll = true;
+    requestAnimationFrame(() => {
+      if (!state.activeUnit) return;
+      updateCanvasHighlight();
+      if (state.pendingHighlightScroll) {
+        state.pendingHighlightScroll = false;
+        scrollHighlightIntoView();
+      }
+    });
+  } else if (from === 'canvas') {
+    if (isNarrow()) setView('dst');
+    if (node?.article) node.article.scrollIntoView({ block: 'center', behavior: 'smooth' });
   }
 }
 
-/** 内置模型的下载按钮：必须在这个点击回调里创建翻译器，否则浏览器拒绝下载 */
-function startLocalDownload() {
-  if (state.downloading) return;
-  state.downloading = true;
-  showNotice('正在下载内置翻译模型…');
+async function renderCanvas(pageNo) {
+  if (!state.doc) return;
+  const doc = state.doc;
+  const token = ++state.renderToken;
+  const page = await doc.getPage(pageNo);
+  if (token !== state.renderToken || state.doc !== doc) return;
 
-  prewarmLocalTranslator(state.direction, {
-    onProgress: (loaded) => {
-      const percent = Math.round(Math.min(1, Math.max(0, Number(loaded) || 0)) * 100);
-      showNotice(`正在下载内置翻译模型… ${percent}%`);
+  const base = page.getViewport({ scale: 1 });
+  const hostWidth = el.canvasHost.clientWidth || 720;
+  state.canvasWidth = hostWidth;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const fitScale = Math.min(2, Math.max(0.3, hostWidth / base.width));
+  const displayScale = fitScale * state.zoom;
+  const cssViewport = page.getViewport({ scale: displayScale });
+  const renderViewport = page.getViewport({ scale: displayScale * dpr });
+
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.floor(renderViewport.width));
+  canvas.height = Math.max(1, Math.floor(renderViewport.height));
+  canvas.style.width = `${Math.floor(cssViewport.width)}px`;
+  canvas.style.height = `${Math.floor(cssViewport.height)}px`;
+  await page.render({ canvasContext: canvas.getContext('2d'), viewport: renderViewport }).promise;
+  if (token !== state.renderToken || state.doc !== doc) return;
+
+  const wrap = document.createElement('div');
+  wrap.className = 'rb-reader-canvas-wrap';
+  wrap.style.width = `${Math.floor(cssViewport.width)}px`;
+  wrap.style.height = `${Math.floor(cssViewport.height)}px`;
+  const highlight = document.createElement('div');
+  highlight.className = 'rb-reader-highlight';
+  highlight.hidden = true;
+  wrap.append(canvas, highlight);
+  el.canvasHost.replaceChildren(wrap);
+  state.canvasInfo = {
+    pageNo,
+    page,
+    displayScale,
+    cssWidth: cssViewport.width,
+    cssHeight: cssViewport.height,
+    cssViewport,
+    wrap,
+    highlight
+  };
+
+  if (state.activeUnit && state.activeUnit.pageNo === pageNo) {
+    updateCanvasHighlight();
+    if (state.pendingHighlightScroll) {
+      state.pendingHighlightScroll = false;
+      requestAnimationFrame(() => scrollHighlightIntoView());
     }
-  })
-    .then(() => {
-      state.downloading = false;
-      state.localReady = true;
-      showNotice('');
-      el.retry.click();
-    })
-    .catch((error) => {
-      state.downloading = false;
-      const message = error?.name === 'NotAllowedError'
-        ? '浏览器要求下载模型时必须由点击触发，请再点一次按钮。'
-        : `下载失败：${describeError(error)}`;
-      showNotice(message, { label: '重试下载', onClick: startLocalDownload });
-    });
+  }
+  applyZoomButtons();
+  el.srcEmpty.hidden = true;
 }
 
-/** 内置模型需要下载时的提示 */
-function promptLocalDownload() {
-  showNotice('内置翻译模型还没下载到本机，首次使用需要下载一次，之后离线可用。', {
-    label: '下载并开始',
-    onClick: startLocalDownload
+function handleCanvasClick(event) {
+  const info = state.canvasInfo;
+  const entry = state.pages.get(state.pageNo);
+  if (!info || !entry) return;
+  if (event.target?.tagName !== 'CANVAS') return;
+  const rect = info.wrap.getBoundingClientRect();
+  if (!rect.width || !rect.height) return;
+  const x = (event.clientX - rect.left) / rect.width;
+  const y = (event.clientY - rect.top) / rect.height;
+  const tolerance = 0.004;
+  let bestIndex = -1;
+  let bestArea = Infinity;
+  entry.units.forEach((unit, index) => {
+    const boxes = unitNormalizedRects(unit, info);
+    for (const box of boxes) {
+      if (x < box.x0 - tolerance || x > box.x1 + tolerance || y < box.y0 - tolerance || y > box.y1 + tolerance) {
+        continue;
+      }
+      const area = Math.max(0, box.x1 - box.x0) * Math.max(0, box.y1 - box.y0);
+      if (area < bestArea) {
+        bestArea = area;
+        bestIndex = index;
+      }
+    }
+  });
+  if (bestIndex >= 0) activateUnit(entry, bestIndex, { from: 'canvas' });
+}
+
+/* ------------------------------------------------------------------ */
+/* 当前页翻译                                                          */
+/* ------------------------------------------------------------------ */
+
+function pendingIndexes(entry, engine, { all = false } = {}) {
+  const out = [];
+  entry.units.forEach((unit, index) => {
+    if (!unit.translatable || !String(unit.text || '').trim()) return;
+    if (all) {
+      out.push(index);
+      return;
+    }
+    if (!hasTranslation(entry, index) || entry.sources[index] !== engine) out.push(index);
+  });
+  return out;
+}
+
+function stopPageJob() {
+  state.job += 1;
+  if (state.controller) {
+    try {
+      state.controller.abort();
+    } catch {
+      // 忽略中止异常
+    }
+    state.controller = null;
+  }
+  el.stop.hidden = true;
+}
+
+function taskStopped(task) {
+  if (!task || task.signal.aborted) return true;
+  if (task.type === 'page') {
+    return task.id !== state.job ||
+      task.entry?.pageNo !== state.pageNo ||
+      state.pages.get(task.entry.pageNo) !== task.entry;
+  }
+  if (task.type === 'doc') {
+    const job = state.docJob;
+    return !job || task.job !== job || job.stopped || job.finished || job.controller.signal.aborted;
+  }
+  return false;
+}
+
+function waitJobPause(job) {
+  if (!job || job.stopped || job.finished || !job.paused) return Promise.resolve();
+  return new Promise((resolve) => {
+    job.wakeResolve = resolve;
   });
 }
 
-/** AI 因额度、限流或 Key 问题中断时，切回离线模型继续读 */
-function switchToLocalEngine() {
-  state.engine = 'local';
-  el.engine.value = 'local';
-  showNotice('');
-  el.retry.click();
+function wakeJob(job) {
+  if (!job) return;
+  const resolve = job.wakeResolve;
+  job.wakeResolve = null;
+  if (resolve) resolve();
 }
 
-/**
- * 翻译前确认当前引擎可用。
- * 返回值：ready（可以翻译）/ pending（等用户下载）/ blocked（不可用，已给出提示）。
- */
 async function ensureEngineReady() {
-  const aiProfile = state.settings?.ai?.enabled ? getActiveProfile(state.settings) : null;
-  const aiReady = Boolean(aiProfile?.baseUrl && aiProfile?.model);
-
-  if (state.engine === 'ai') {
-    if (aiReady) return 'ready';
+  const engine = activeEngine();
+  if (engine === 'ai') {
+    if (aiReady()) return 'ready';
     showNotice('AI 精翻还没配好，去设置页填写接口地址与模型即可使用。', {
       label: '去设置',
       onClick: openOptions
@@ -636,10 +1418,11 @@ async function ensureEngineReady() {
   }
 
   if (!hasLocalTranslator()) {
-    if (aiReady) {
+    if (aiReady()) {
       // 老版本 Chrome 没有内置模型，自动切到用户配好的 AI，避免直接卡住
       state.engine = 'ai';
       el.engine.value = 'ai';
+      schedulePrefsSave();
       showNotice('当前浏览器没有内置翻译模型（需要 Chrome 138+），已改用 AI 精翻。');
       return 'ready';
     }
@@ -654,120 +1437,1825 @@ async function ensureEngineReady() {
   if (state.localReady) return 'ready';
 
   const availability = await localAvailability(state.direction);
-  if (availability === 'available' || availability === 'readily') return 'ready';
+  if (availability === 'available' || availability === 'readily') {
+    state.localReady = true;
+    return 'ready';
+  }
   if (availability === 'downloadable' || availability === 'downloading' || availability === 'after-download') {
     promptLocalDownload();
     return 'pending';
   }
-  showNotice('本机缺少「英文 → 中文」的翻译模型，可能被系统策略禁用了。', {
+  showNotice(`本机缺少「${state.direction?.label || '当前方向'}」的翻译模型，可能被系统策略禁用了。`, {
     label: '去设置',
     onClick: openOptions
   });
   return 'blocked';
 }
 
-/** 打开某一页：画原页、渲染段落、按需翻译 */
-async function showPage(pageNo) {
-  if (!state.doc) return;
-  const target = Math.min(Math.max(1, pageNo), state.numPages);
-  state.pageNo = target;
-  state.job += 1;
-  state.controller?.abort();
-  el.stop.hidden = true;
-  el.pageInput.value = String(target);
-  el.prev.disabled = target <= 1;
-  el.next.disabled = target >= state.numPages;
-  showHint('');
-  showNotice('');
-  el.paragraphs.textContent = '';
-  el.canvasHost.textContent = '';
-  if (el.paneSrc) el.paneSrc.scrollTop = 0;
-  if (el.paneDst) el.paneDst.scrollTop = 0;
-  setStatus('正在渲染…', 'loading');
+/** 内置模型的下载按钮：必须在这个点击回调里创建翻译器，否则浏览器拒绝下载 */
+function startLocalDownload() {
+  if (state.downloading) return;
+  state.downloading = true;
+  showNotice('正在下载内置翻译模型…');
+  prewarmLocalTranslator(state.direction, {
+    onProgress: (loaded) => {
+      const percent = Math.round(Math.min(1, Math.max(0, Number(loaded) || 0)) * 100);
+      showNotice(`正在下载内置翻译模型… ${percent}%`);
+    }
+  })
+    .then(() => {
+      state.downloading = false;
+      state.localReady = true;
+      hideNotice();
+      el.retry.click();
+    })
+    .catch((error) => {
+      state.downloading = false;
+      const message = error?.name === 'NotAllowedError'
+        ? '浏览器要求下载模型时必须由点击触发，请再点一次按钮。'
+        : describeError(error);
+      showNotice(message, { label: '重新下载', onClick: startLocalDownload });
+    });
+}
 
-  const job = state.job;
+function promptLocalDownload() {
+  showNotice('内置翻译模型还没下载到本机，首次使用需要下载一次，之后离线可用。', {
+    label: '下载并开始',
+    onClick: startLocalDownload
+  });
+}
+
+function switchToAiEngine() {
+  state.engine = 'ai';
+  el.engine.value = 'ai';
+  schedulePrefsSave();
+  hideNotice();
+  el.retry.click();
+}
+
+function switchToLocalEngine() {
+  state.engine = 'local';
+  el.engine.value = 'local';
+  schedulePrefsSave();
+  hideNotice();
+  el.retry.click();
+}
+
+function handleTranslationError(error) {
+  const code = String(error?.code || '');
+  const message = describeError(error);
+  if (error?.name === 'NotAllowedError') {
+    promptLocalDownload();
+    setStatus('等待下载离线翻译模型', 'loading');
+    return;
+  }
+  if (error?.name === 'QuotaExceededError') {
+    setStatus(message, 'danger');
+    showNotice(message, {
+      label: aiReady() ? '改用 AI 精翻' : '去设置',
+      onClick: aiReady() ? switchToAiEngine : openOptions
+    });
+    return;
+  }
+  if (code === 'local-limit') {
+    setStatus(message, 'danger');
+    showNotice(`${message}也可以把引擎切回「内置翻译」继续读。`, {
+      label: '去设置调整',
+      onClick: openOptions
+    });
+    return;
+  }
+  if (code === 'config' || code === 'permission') {
+    setStatus(message, 'danger');
+    showNotice(message, { label: '去设置', onClick: openOptions });
+    return;
+  }
+  const canFallback = hasLocalTranslator() && ['quota', 'rate', 'auth', 'network', 'timeout'].includes(code);
+  setStatus(message, 'danger');
+  showNotice(`翻译中断：${message}`, canFallback
+    ? { label: '改用内置翻译', onClick: switchToLocalEngine }
+    : { label: '重新翻译', onClick: () => el.retry.click() });
+}
+
+async function runLocal(entry, pending, task) {
+  const signal = task.signal;
+  const engine = 'local';
+  const docJob = task.type === 'doc' ? task.job : null;
+  let failed = 0;
+  let quotaError = null;
+  let successCount = 0;
+
+  for (let cursor = 0; cursor < pending.length; cursor += 1) {
+    if (taskStopped(task)) return { failed, aborted: true };
+    if (docJob) {
+      await waitJobPause(docJob);
+      if (taskStopped(task)) return { failed, aborted: true };
+    }
+    const index = pending[cursor];
+    const prefix = docJob ? `整篇翻译：第 ${docJob.pageNo || entry.pageNo}/${docJob.total} 页 · ` : '';
+    setStatus(`${prefix}正在翻译 ${cursor + 1}/${pending.length} 段`, 'loading');
+    try {
+      const result = await translateLocal(entry.units[index].text, { signal });
+      if (taskStopped(task)) return { failed, aborted: true };
+      const text = String(result?.text || '').trim();
+      if (!text) throw new Error('译文为空');
+      state.localReady = true;
+      successCount += 1;
+      entry.translations[index] = text;
+      entry.sources[index] = engine;
+      entry.failed.delete(index);
+      paintUnit(entry, index);
+      schedulePersist(entry, engine);
+      scheduleSearchRefresh();
+    } catch (error) {
+      if (error?.name === 'AbortError' || taskStopped(task)) return { failed, aborted: true };
+      if (error?.name === 'NotAllowedError') throw error;
+      if (error?.name === 'QuotaExceededError') {
+        if (!quotaError) quotaError = error;
+        if (!hasTranslation(entry, index)) {
+          failed += 1;
+          entry.failed.add(index);
+          paintUnit(entry, index);
+        }
+        continue;
+      }
+      failed += 1;
+      if (!hasTranslation(entry, index)) {
+        entry.failed.add(index);
+        paintUnit(entry, index);
+      }
+    }
+  }
+
+  if (quotaError && successCount === 0) throw quotaError;
+  if (quotaError) {
+    showNotice(describeError(quotaError), {
+      label: aiReady() ? '改用 AI 精翻' : '去设置',
+      onClick: aiReady() ? switchToAiEngine : openOptions
+    });
+  }
+  return { failed, aborted: false };
+}
+
+async function runAi(entry, pending, task) {
+  const signal = task.signal;
+  const engine = 'ai';
+  const docJob = task.type === 'doc' ? task.job : null;
+  const glossary = state.glossary.length ? state.glossary.slice() : null;
+  const texts = pending.map((index) => entry.units[index].text);
+  const batches = planTextBatches(texts);
+  const prefix = docJob ? `整篇翻译：第 ${docJob.pageNo || entry.pageNo}/${docJob.total} 页 · ` : '';
+  let failed = 0;
+
+  for (let b = 0; b < batches.length; b += 1) {
+    if (taskStopped(task)) return { failed, aborted: true };
+    if (docJob) {
+      await waitJobPause(docJob);
+      if (taskStopped(task)) return { failed, aborted: true };
+    }
+    const batch = batches[b];
+    setStatus(`${prefix}正在翻译第 ${b + 1}/${batches.length} 批（共 ${pending.length} 段）`, 'loading');
+
+    let translated;
+    try {
+      translated = await translateAIBatch({
+        settings: state.settings,
+        texts: batch.map((item) => texts[item]),
+        direction: entry.direction,
+        signal,
+        ...(glossary ? { glossary } : {})
+      });
+      if (taskStopped(task)) return { failed, aborted: true };
+      if (!Array.isArray(translated) || translated.length !== batch.length) {
+        const error = new Error('批量译文段数不匹配');
+        error.name = 'BatchFormatError';
+        throw error;
+      }
+    } catch (error) {
+      if (error?.name === 'AbortError' || taskStopped(task)) return { failed, aborted: true };
+      if (error?.name !== 'BatchFormatError') throw error;
+      // 批量结果格式不对时逐段重试，避免整页卡死
+      translated = [];
+      let firstError = null;
+      for (const textIndex of batch) {
+        if (taskStopped(task)) return { failed, aborted: true };
+        if (docJob) {
+          await waitJobPause(docJob);
+          if (taskStopped(task)) return { failed, aborted: true };
+        }
+        try {
+          const single = await translateAI({
+            settings: state.settings,
+            text: texts[textIndex],
+            direction: entry.direction,
+            signal,
+            ...(glossary ? { glossary } : {})
+          });
+          if (taskStopped(task)) return { failed, aborted: true };
+          translated.push(String(single || '').trim());
+        } catch (singleError) {
+          if (singleError?.name === 'AbortError' || taskStopped(task)) return { failed, aborted: true };
+          if (!firstError) firstError = singleError;
+          translated.push('');
+        }
+      }
+      if (firstError && translated.every((value) => !value)) throw firstError;
+    }
+
+    batch.forEach((textIndex, offset) => {
+      const unitIndex = pending[textIndex];
+      const text = String(translated[offset] || '').trim();
+      if (!text) {
+        failed += 1;
+        if (!hasTranslation(entry, unitIndex)) {
+          entry.failed.add(unitIndex);
+          paintUnit(entry, unitIndex);
+        }
+        return;
+      }
+      entry.translations[unitIndex] = text;
+      entry.sources[unitIndex] = engine;
+      entry.failed.delete(unitIndex);
+      paintUnit(entry, unitIndex);
+      schedulePersist(entry, engine);
+    });
+    scheduleSearchRefresh();
+  }
+
+  return { failed, aborted: false };
+}
+
+async function runTranslation(entry, pending, task) {
   try {
-    await renderCanvas(target);
-    const entry = await loadPage(target);
-    if (job !== state.job) return;
-
-    // 中文 PDF 也支持反向翻译，方向按整页文字的字符占比判断
-    state.direction = detectDirection(entry.units.map((unit) => unit.text).join('\n'));
-
-    if (!entry.units.length) {
-      setStatus('');
-      showHint('这一页没有可提取的文字，可能是扫描件或纯图片页，请对照左侧原页阅读。');
-      return;
-    }
-
-    renderUnits(entry);
-    setStatus('');
-    const readiness = await ensureEngineReady();
-    if (job !== state.job) return;
-    if (readiness === 'blocked') {
-      markUntranslated(entry, '未开始翻译，请按底部提示处理后点「重新翻译」。');
-      setStatus('还没有可用的翻译引擎', 'danger');
-      return;
-    }
-    if (readiness === 'pending') {
-      markUntranslated(entry, '等待下载离线翻译模型，下载完成后会自动继续。');
-      setStatus('等待下载离线翻译模型', 'loading');
-      return;
-    }
-    await runTranslation(entry, job);
-  } catch (error) {
-    if (job !== state.job) return;
-    setStatus(describeError(error), 'danger');
-    showHint('渲染这一页时出错，可以试试重新翻译或翻到其他页。');
+    const result = task.engine === 'ai'
+      ? await runAi(entry, pending, task)
+      : await runLocal(entry, pending, task);
+    return { ...result, pendingCount: pending.length };
+  } finally {
+    await flushPersist(entry);
   }
 }
 
-function toggleBilingual() {
-  const on = document.body.classList.toggle('is-bilingual');
-  el.bilingual.setAttribute('aria-pressed', String(on));
-  el.bilingual.textContent = on ? '隐藏原文' : '显示原文';
+function beginPageTranslation(entry, { force = false } = {}) {
+  if (!entry) return;
+  stopPageJob();
+  const controller = new AbortController();
+  const task = {
+    type: 'page',
+    id: state.job,
+    engine: activeEngine(),
+    signal: controller.signal,
+    entry,
+    glossary: state.glossary.slice()
+  };
+  state.controller = controller;
+  state.direction = entry.direction;
+
+  let pending = pendingIndexes(entry, task.engine, { all: force });
+  entry.missingLabel = '';
+  refreshAllUnits(entry);
+
+  if (!pending.length) {
+    el.stop.hidden = true;
+    if (!hasActiveDocJob()) setStatus('');
+    if (entry.currentTask === task || entry.translating) {
+      entry.currentTask = null;
+      entry.translating = false;
+      entry.translatePromise = null;
+    }
+    if (state.controller === controller) state.controller = null;
+    return;
+  }
+  el.stop.hidden = false;
+
+  const promise = (async () => {
+    try {
+      const readiness = await ensureEngineReady();
+      if (taskStopped(task)) return;
+      if (readiness === 'blocked') {
+        entry.missingLabel = '未开始翻译，请按底部提示处理后点「重新翻译」。';
+        refreshAllUnits(entry);
+        if (!taskStopped(task)) setStatus('还没有可用的翻译引擎', 'danger');
+        return;
+      }
+      if (readiness === 'pending') {
+        entry.missingLabel = '等待下载离线翻译模型，下载完成后会自动继续。';
+        refreshAllUnits(entry);
+        if (!taskStopped(task)) setStatus('等待下载离线翻译模型', 'loading');
+        return;
+      }
+      task.engine = activeEngine();
+      pending = pendingIndexes(entry, task.engine, { all: force });
+      if (!pending.length) {
+        entry.missingLabel = '';
+        refreshAllUnits(entry);
+        if (!taskStopped(task)) setStatus('');
+        return;
+      }
+      const result = await runTranslation(entry, pending, task);
+      if (taskStopped(task)) return;
+      entry.missingLabel = '';
+      refreshAllUnits(entry);
+      if (result.failed > 0) {
+        setStatus(`本页 ${result.failed} 段翻译失败，可点「重新翻译」再试`, 'danger');
+      } else {
+        setStatus(`本页 ${result.pendingCount || pending.length} 段已翻译`);
+      }
+    } catch (error) {
+      if (taskStopped(task) || error?.name === 'AbortError') return;
+      entry.missingLabel = '翻译已中断，可点「重新翻译」再试。';
+      handleTranslationError(error);
+      refreshAllUnits(entry);
+    } finally {
+      if (entry.currentTask === task) {
+        entry.translating = false;
+        entry.translatePromise = null;
+        entry.currentTask = null;
+      }
+      if (state.job === task.id && state.controller === controller) {
+        state.controller = null;
+        el.stop.hidden = true;
+      }
+    }
+  })();
+
+  entry.currentTask = task;
+  entry.translating = true;
+  entry.translatePromise = promise;
 }
 
-/** 只看正文：公式密集的论文里，公式块会占掉大半屏幕，一键收起后只留段落 */
-function toggleTextOnly() {
-  const on = document.body.classList.toggle('is-text-only');
-  el.textOnly.setAttribute('aria-pressed', String(on));
-  el.textOnly.textContent = on ? '显示公式' : '只看正文';
+function stopCurrentPageTranslation() {
+  const entry = state.pages.get(state.pageNo);
+  stopPageJob();
+  if (entry) {
+    entry.missingLabel = '翻译已停止，可点「重新翻译」继续。';
+    refreshAllUnits(entry);
+    setStatus('已停止本页翻译');
+  }
 }
 
-function setView(view) {
-  document.body.dataset.view = view;
-  el.viewSrc.classList.toggle('is-active', view === 'src');
-  el.viewDst.classList.toggle('is-active', view === 'dst');
-  // 原文面板在窄屏默认隐藏，宽度是 0，切过来之后必须按真实宽度重画
-  if (view === 'src' && state.doc) void renderCanvas(state.pageNo).catch(() => {});
-}
-
-/** 重新翻译当前页：清掉本页译文与缓存，再走一遍确认与翻译 */
 function retryCurrentPage() {
   const entry = state.pages.get(state.pageNo);
   if (!entry) return;
-  state.job += 1;
-  state.controller?.abort();
-  entry.translations = [];
-  renderUnits(entry);
-  el.stop.hidden = true;
-  showNotice('');
-  void (async () => {
-    const job = state.job;
+  if (state.docJob && !state.docJob.finished) stopDocJobAndClear();
+  hideNotice();
+  beginPageTranslation(entry, { force: true });
+}
+
+async function retrySingleUnit(entry, index) {
+  const unit = entry.units[index];
+  if (!unit || !unit.translatable) return;
+  if (entry.translating) {
+    showToast('这一页正在翻译，请稍候再试。');
+    return;
+  }
+  if (hasActiveDocJob()) {
+    showToast('整篇翻译进行中，请先暂停或停止。');
+    return;
+  }
+  if (state.unitBusy) return;
+  state.unitBusy = true;
+  try {
     const readiness = await ensureEngineReady();
-    if (job !== state.job) return;
-    if (readiness === 'blocked') {
-      markUntranslated(entry, '未开始翻译，请按底部提示处理后点「重新翻译」。');
-      setStatus('还没有可用的翻译引擎', 'danger');
-      return;
-    }
     if (readiness === 'pending') {
-      markUntranslated(entry, '等待下载离线翻译模型，下载完成后会自动继续。');
-      setStatus('等待下载离线翻译模型', 'loading');
+      showToast('等待下载离线翻译模型后再重试。');
       return;
     }
-    await runTranslation(entry, job);
+    if (readiness === 'blocked') {
+      showToast('还没有可用的翻译引擎。', 'danger');
+      return;
+    }
+    const useEngine = activeEngine();
+    let translated = '';
+    if (useEngine === 'ai') {
+      translated = await translateAI({
+        settings: state.settings,
+        text: unit.text,
+        direction: entry.direction,
+        ...(state.glossary.length ? { glossary: state.glossary.slice() } : {})
+      });
+    } else {
+      const result = await translateLocal(unit.text);
+      translated = String(result?.text || '');
+    }
+    translated = String(translated || '').trim();
+    if (!translated) throw new Error('译文为空');
+    if (state.pages.get(entry.pageNo) !== entry) return;
+    entry.translations[index] = translated;
+    entry.sources[index] = useEngine;
+    entry.failed.delete(index);
+    paintUnit(entry, index);
+    schedulePersist(entry, useEngine);
+    scheduleSearchRefresh();
+    setStatus('这一段已重新翻译');
+  } catch (error) {
+    if (error?.name === 'NotAllowedError') {
+      promptLocalDownload();
+      return;
+    }
+    if (state.pages.get(entry.pageNo) === entry && !hasTranslation(entry, index)) {
+      entry.failed.add(index);
+      paintUnit(entry, index);
+    }
+    showToast(describeError(error), 'danger');
+  } finally {
+    state.unitBusy = false;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* 整篇翻译任务                                                        */
+/* ------------------------------------------------------------------ */
+
+function hasActiveDocJob() {
+  const job = state.docJob;
+  return Boolean(job && !job.finished && !job.stopped);
+}
+
+function renderDocProgressUi(phase) {
+  if (!phase) {
+    el.docProgress.hidden = true;
+    el.docPause.hidden = true;
+    el.docStop.hidden = true;
+    el.docSave.hidden = true;
+    el.docClose.hidden = true;
+    return;
+  }
+  el.docProgress.hidden = false;
+  if (phase === 'running') {
+    el.docPause.hidden = false;
+    el.docPause.textContent = '暂停';
+    el.docStop.hidden = false;
+    el.docSave.hidden = true;
+    el.docClose.hidden = true;
+  } else if (phase === 'paused') {
+    el.docPause.hidden = false;
+    el.docPause.textContent = '继续';
+    el.docStop.hidden = false;
+    el.docSave.hidden = true;
+    el.docClose.hidden = true;
+  } else if (phase === 'stopped') {
+    el.docPause.hidden = false;
+    el.docPause.textContent = '继续';
+    el.docStop.hidden = true;
+    el.docSave.hidden = true;
+    el.docClose.hidden = false;
+  } else if (phase === 'done') {
+    el.docPause.hidden = true;
+    el.docStop.hidden = true;
+    el.docSave.hidden = false;
+    el.docClose.hidden = false;
+  }
+}
+
+function updateDocProgress(text) {
+  el.docProgressText.textContent = text || '';
+}
+
+function markDocStopped(job) {
+  job.stopped = true;
+  job.running = false;
+  job.paused = false;
+  job.phase = 'stopped';
+  job.pageNo = null;
+  renderDocProgressUi('stopped');
+  updateDocProgress(`已停止在第 ${Math.min(job.cursor, job.total)}/${job.total} 页，已完成 ${job.donePages} 页，可点「继续」续跑。`);
+  setStatus('整篇翻译已停止');
+}
+
+async function startDocJob() {
+  if (!state.doc) return;
+  const existing = state.docJob;
+  if (existing && !existing.finished) {
+    if (existing.running && !existing.stopped) {
+      if (existing.paused) toggleDocPause();
+      return;
+    }
+    resumeDocJob();
+    return;
+  }
+  const seq = state.docsSeq;
+  stopPageJob();
+  hideNotice();
+  const readiness = await ensureEngineReady();
+  if (seq !== state.docsSeq || !state.doc) return;
+  if (state.docJob && !state.docJob.finished) return;
+  if (readiness === 'blocked') {
+    setStatus('还没有可用的翻译引擎', 'danger');
+    return;
+  }
+  if (readiness === 'pending') {
+    setStatus('等待下载离线翻译模型', 'loading');
+    return;
+  }
+
+  const job = {
+    controller: new AbortController(),
+    paused: false,
+    stopped: false,
+    finished: false,
+    running: true,
+    phase: 'running',
+    wakeResolve: null,
+    loopPromise: null,
+    total: state.numPages,
+    cursor: 1,
+    donePages: 0,
+    failedPages: 0,
+    pageNo: null,
+    engine: activeEngine(),
+    glossary: state.glossary.slice()
+  };
+  state.docJob = job;
+  renderDocProgressUi('running');
+  updateDocProgress(`正在处理第 1/${job.total} 页…`);
+  job.loopPromise = runDocJob(job);
+}
+
+function toggleDocPause() {
+  const job = state.docJob;
+  if (!job || job.finished) return;
+  if (job.stopped || !job.running) {
+    resumeDocJob();
+    return;
+  }
+  if (job.paused) {
+    job.paused = false;
+    job.phase = 'running';
+    wakeJob(job);
+    renderDocProgressUi('running');
+    updateDocProgress(`正在处理第 ${job.pageNo || job.cursor}/${job.total} 页…`);
+    setStatus(`整篇翻译：正在处理第 ${job.pageNo || job.cursor}/${job.total} 页`, 'loading');
+  } else {
+    job.paused = true;
+    job.phase = 'paused';
+    renderDocProgressUi('paused');
+    updateDocProgress(`已暂停在第 ${job.pageNo || job.cursor}/${job.total} 页，点「继续」可接着翻译。`);
+    setStatus('整篇翻译已暂停');
+  }
+}
+
+function stopDocJob() {
+  const job = state.docJob;
+  if (!job || job.finished) return;
+  job.stopped = true;
+  job.paused = false;
+  job.phase = 'stopped';
+  job.running = false;
+  wakeJob(job);
+  try {
+    job.controller.abort();
+  } catch {
+    // 忽略中止异常
+  }
+  job.pageNo = null;
+  renderDocProgressUi('stopped');
+  updateDocProgress(`已停止在第 ${Math.min(job.cursor, job.total)}/${job.total} 页，已完成 ${job.donePages} 页，可点「继续」续跑。`);
+  setStatus('整篇翻译已停止');
+}
+
+function stopDocJobAndClear() {
+  const job = state.docJob;
+  if (!job) return;
+  job.stopped = true;
+  job.paused = false;
+  wakeJob(job);
+  try {
+    job.controller.abort();
+  } catch {
+    // 忽略中止异常
+  }
+  state.docJob = null;
+  renderDocProgressUi('');
+  updateDocProgress('');
+}
+
+function resumeDocJob() {
+  const job = state.docJob;
+  if (!job || job.finished) return;
+  if (job.running && !job.stopped) {
+    if (job.paused) toggleDocPause();
+    return;
+  }
+  const start = async () => {
+    if (job.loopPromise) {
+      try {
+        await job.loopPromise;
+      } catch {
+        // 旧循环的异常由它自己处理
+      }
+    }
+    if (state.docJob !== job || job.finished || job.running) return;
+    job.stopped = false;
+    job.paused = false;
+    job.phase = 'running';
+    if (!job.controller || job.controller.signal.aborted) {
+      job.controller = new AbortController();
+    }
+    job.running = true;
+    job.wakeResolve = null;
+    hideNotice();
+    renderDocProgressUi('running');
+    updateDocProgress(`正在处理第 ${job.cursor}/${job.total} 页…`);
+    setStatus(`整篇翻译：正在处理第 ${job.cursor}/${job.total} 页`, 'loading');
+    job.loopPromise = runDocJob(job);
+  };
+  void start();
+}
+
+function closeDocProgress() {
+  const job = state.docJob;
+  if (job && job.running) return;
+  state.docJob = null;
+  renderDocProgressUi('');
+  updateDocProgress('');
+}
+
+function handleDocErrorNotice(error) {
+  const code = String(error?.code || '');
+  const message = describeError(error);
+  if (error?.name === 'NotAllowedError') {
+    promptLocalDownload();
+    updateDocProgress('等待下载离线翻译模型，下载完成后点「继续」。');
+    return;
+  }
+  if (error?.name === 'QuotaExceededError') {
+    showNotice(message, { label: '去设置', onClick: openOptions });
+    return;
+  }
+  if (code === 'local-limit') {
+    showNotice(`${message}也可以把引擎切回「内置翻译」后点「继续」。`, {
+      label: '去设置调整',
+      onClick: openOptions
+    });
+    return;
+  }
+  if (code === 'config' || code === 'permission') {
+    showNotice(message, { label: '去设置', onClick: openOptions });
+    return;
+  }
+  const canFallback = hasLocalTranslator() && ['quota', 'rate', 'auth', 'network', 'timeout'].includes(code);
+  if (canFallback) {
+    showNotice(`翻译中断：${message}`, {
+      label: '改用内置翻译',
+      onClick: () => {
+        state.engine = 'local';
+        el.engine.value = 'local';
+        schedulePrefsSave();
+        hideNotice();
+        const job = state.docJob;
+        if (job && !job.finished) {
+          job.engine = 'local';
+          job.glossary = state.glossary.slice();
+          resumeDocJob();
+        } else {
+          el.retry.click();
+        }
+      }
+    });
+  } else {
+    showNotice(`翻译中断：${message}`, {
+      label: '继续翻译',
+      onClick: resumeDocJob
+    });
+  }
+}
+
+async function runDocJob(job) {
+  try {
+    for (let pageNo = job.cursor; pageNo <= job.total; pageNo += 1) {
+      if (state.docJob !== job || job.stopped || job.controller.signal.aborted) break;
+      await waitJobPause(job);
+      if (state.docJob !== job || job.stopped || job.finished || job.controller.signal.aborted) break;
+
+      const seq = state.docsSeq;
+      job.pageNo = pageNo;
+      updateDocProgress(`正在处理第 ${pageNo}/${job.total} 页…`);
+      setStatus(`整篇翻译：正在处理第 ${pageNo}/${job.total} 页`, 'loading');
+
+      let entry = null;
+      try {
+        entry = await loadPage(pageNo);
+      } catch {
+        if (seq !== state.docsSeq || state.docJob !== job) break;
+        job.failedPages += 1;
+        job.donePages = pageNo;
+        job.cursor = pageNo + 1;
+        continue;
+      }
+      if (state.docJob !== job || job.stopped || job.finished || seq !== state.docsSeq) break;
+
+      if (state.pageNo !== pageNo) {
+        await showPage(pageNo, { autoTranslate: false, fromDoc: true });
+        if (state.docJob !== job || seq !== state.docsSeq) break;
+      }
+      await restoreCache(entry, job.engine);
+      if (state.docJob !== job || job.stopped || job.finished || seq !== state.docsSeq) break;
+      await waitJobPause(job);
+      if (state.docJob !== job || job.stopped || job.finished || job.controller.signal.aborted) break;
+
+      // 等当前页可能正在跑的翻译任务收尾，避免两套任务同时写同一段
+      if (entry.translating && entry.translatePromise) {
+        try {
+          await entry.translatePromise;
+        } catch {
+          // 页面任务自身已处理错误
+        }
+      }
+      if (state.docJob !== job || job.stopped || job.finished || seq !== state.docsSeq) break;
+
+      const pending = pendingIndexes(entry, job.engine, { all: false });
+      if (pending.length) {
+        const task = {
+          type: 'doc',
+          job,
+          engine: job.engine,
+          signal: job.controller.signal,
+          entry,
+          glossary: job.glossary.slice()
+        };
+        entry.currentTask = task;
+        entry.translating = true;
+        entry.missingLabel = '';
+        refreshAllUnits(entry);
+        scheduleSearchRefresh();
+        const promise = runTranslation(entry, pending, task)
+          .then((result) => {
+            if (result?.failed) job.failedPages += 1;
+            return result;
+          })
+          .finally(() => {
+            if (entry.currentTask === task) {
+              entry.translating = false;
+              entry.translatePromise = null;
+              entry.currentTask = null;
+            }
+          });
+        entry.translatePromise = promise;
+        await promise;
+        if (state.docJob !== job || job.stopped || job.finished || job.controller.signal.aborted || seq !== state.docsSeq) break;
+      } else {
+        await flushPersist(entry);
+        refreshAllUnits(entry);
+      }
+
+      job.donePages = pageNo;
+      job.cursor = pageNo + 1;
+      job.pageNo = null;
+      updateDocProgress(`已完成第 ${pageNo}/${job.total} 页`);
+      scheduleSearchRefresh();
+    }
+
+    if (state.docJob !== job) return;
+    if (job.stopped || job.controller.signal.aborted) {
+      markDocStopped(job);
+      return;
+    }
+    job.finished = true;
+    job.running = false;
+    job.paused = false;
+    job.phase = 'done';
+    job.donePages = job.total;
+    job.pageNo = null;
+    renderDocProgressUi('done');
+    updateDocProgress(`整篇翻译完成，共 ${job.total} 页${job.failedPages ? `，其中 ${job.failedPages} 页有失败段落` : ''}。`);
+    setStatus('整篇翻译完成');
+    const current = state.pages.get(state.pageNo);
+    if (current) refreshAllUnits(current);
+    scheduleSearchRefresh();
+  } catch (error) {
+    if (state.docJob !== job) return;
+    job.running = false;
+    job.pageNo = null;
+    if (job.stopped || job.controller.signal.aborted || error?.name === 'AbortError') {
+      markDocStopped(job);
+      return;
+    }
+    const message = describeError(error);
+    job.stopped = true;
+    job.paused = false;
+    job.phase = 'stopped';
+    renderDocProgressUi('stopped');
+    updateDocProgress(`整篇翻译中断：${message}`);
+    setStatus(message, 'danger');
+    handleDocErrorNotice(error);
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* 页面导航                                                            */
+/* ------------------------------------------------------------------ */
+
+function updateNav() {
+  el.pageInput.value = String(state.pageNo);
+  el.pageTotal.textContent = `/ ${state.numPages}`;
+  el.pageInput.max = String(state.numPages);
+  el.prev.disabled = state.pageNo <= 1;
+  el.next.disabled = state.pageNo >= state.numPages;
+}
+
+function gotoPage(value, { fromInput = false } = {}) {
+  if (!state.doc) return;
+  const page = clampPage(value, state.numPages);
+  if (fromInput) el.pageInput.value = String(page);
+  if (page !== state.pageNo) void showPage(page);
+}
+
+async function showPage(pageNo, { autoTranslate = true, fromDoc = false } = {}) {
+  if (!state.doc) return;
+  const target = clampPage(pageNo, state.numPages);
+  if (!fromDoc && state.docJob && !state.docJob.finished) stopDocJobAndClear();
+  flushPersistCurrent();
+  state.pageNo = target;
+  stopPageJob();
+  const token = ++state.pageToken;
+  updateNav();
+  syncUrl();
+  schedulePrefsSave();
+  updateOutlineCurrent();
+  clearActiveUnit();
+  showHint('');
+  hideNotice();
+  el.paragraphs.replaceChildren();
+  el.canvasHost.replaceChildren();
+  state.canvasInfo = null;
+  clearSearchHighlights();
+  state.search.matches = [];
+  state.search.index = 0;
+  updateSearchUi();
+  if (el.paneSrc) el.paneSrc.scrollTop = 0;
+  if (el.paneDst) el.paneDst.scrollTop = 0;
+  el.srcEmpty.hidden = true;
+  setStatus('正在渲染原页…', 'loading');
+
+  try {
+    const entry = await loadPage(target);
+    if (token !== state.pageToken || !state.doc) return;
+    state.direction = entry.direction;
+    await restoreCache(entry, activeEngine());
+    if (token !== state.pageToken || !state.doc) return;
+    await renderCanvas(target);
+    if (token !== state.pageToken || !state.doc) return;
+    renderUnits(entry);
+    updatePageNotice(entry);
+    if (!entry.units.length) {
+      showHint('这一页没有可提取的文字，可能是扫描页或纯图片页。');
+      el.srcEmpty.textContent = '这一页没有可提取的文字，可能是扫描页或纯图片页。';
+      el.srcEmpty.hidden = false;
+      setStatus('');
+      return;
+    }
+    el.srcEmpty.hidden = true;
+    if (autoTranslate) beginPageTranslation(entry, { force: false });
+    else if (!fromDoc && !hasActiveDocJob()) setStatus('');
+  } catch (error) {
+    if (token !== state.pageToken || !state.doc) return;
+    if (error?.name === 'AbortError') return;
+    const message = describeError(error);
+    setStatus(message, 'danger');
+    showHint('渲染这一页时出错，可以试试重新翻译或翻到其他页。');
+    el.srcEmpty.textContent = message;
+    el.srcEmpty.hidden = false;
+  }
+}
+
+function updatePageNotice(entry) {
+  if (!entry) return;
+  if (entry.ocr) {
+    showNotice('本页文字来自 OCR 识别，可能有少量错字或断行，可对照左侧原页核对。', null, 'scan');
+    return;
+  }
+  const hasText = entry.units.some((unit) => unit.kind !== 'formula' && String(unit.text || '').trim());
+  const hasTranslatable = entry.units.some((unit) => unit.translatable);
+  if (!hasText || !hasTranslatable) {
+    showNotice('这一页看起来是扫描页或没有可翻译的文字。', {
+      label: '识别文字（OCR）',
+      onClick: () => void recognizePage()
+    }, 'scan');
+    return;
+  }
+  hideNotice('scan');
+}
+
+function toggleBilingual() {
+  applyBilingualUi(!state.bilingual);
+  schedulePrefsSave();
+  scheduleSearchRefresh();
+}
+
+function toggleTextOnly() {
+  applyTextOnlyUi(!state.textOnly);
+  schedulePrefsSave();
+}
+
+/* ------------------------------------------------------------------ */
+/* 目录                                                                */
+/* ------------------------------------------------------------------ */
+
+function closeOutline() {
+  setOutlineOpen(false);
+}
+
+function setOutlineOpen(open) {
+  el.outlinePanel.hidden = !open;
+  el.outlineBtn.setAttribute('aria-pressed', String(Boolean(open)));
+  el.outlineBtn.classList.toggle('is-active', Boolean(open));
+  if (open) {
+    if (!state.outline.loaded && !state.outline.loading && state.doc) {
+      void loadOutline(state.docsSeq);
+    } else {
+      renderOutline();
+    }
+  }
+}
+
+async function resolveOutlineDest(doc, dest) {
+  let target = dest;
+  if (typeof target === 'string') {
+    try {
+      target = await doc.getDestination(target);
+    } catch {
+      return 0;
+    }
+  }
+  if (!Array.isArray(target) || !target.length) return 0;
+  const first = target[0];
+  if (typeof first === 'number') return Math.floor(first) + 1;
+  if (first && typeof first === 'object') {
+    try {
+      if (typeof first.num === 'number') return (await doc.getPageIndex(first)) + 1;
+      if (typeof first.pageNumber === 'number') return Math.floor(first.pageNumber);
+    } catch {
+      return 0;
+    }
+  }
+  return 0;
+}
+
+async function collectOutline(doc, items, level, out, seen) {
+  if (!Array.isArray(items) || level > 3 || out.length >= 200) return;
+  for (const item of items) {
+    if (!item || out.length >= 200) continue;
+    const title = truncate(String(item.title || '').replace(/\s+/g, ' ').trim(), 120);
+    const page = await resolveOutlineDest(doc, item.dest);
+    if (title && page >= 1 && page <= state.numPages) {
+      const key = title.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push({ title, page, level });
+      }
+    }
+    if (item.items?.length) await collectOutline(doc, item.items, level + 1, out, seen);
+  }
+}
+
+async function inferOutline(doc, seq) {
+  const maxScan = Math.min(state.numPages, OUTLINE_SCAN_PAGES);
+  const items = [];
+  const seen = new Set();
+  for (let pageNo = 1; pageNo <= maxScan && items.length < OUTLINE_MAX_ITEMS; pageNo += 1) {
+    let page;
+    try {
+      page = await doc.getPage(pageNo);
+    } catch {
+      continue;
+    }
+    if (seq !== state.docsSeq || state.doc !== doc) return [];
+    let content;
+    try {
+      content = await page.getTextContent();
+    } catch {
+      continue;
+    }
+    if (seq !== state.docsSeq || state.doc !== doc) return [];
+    const headings = extractHeadings(content.items || []);
+    for (const heading of headings) {
+      const title = truncate(String(heading?.text || '').replace(/\s+/g, ' ').trim(), 120);
+      if (!title) continue;
+      const key = title.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      items.push({ title, page: pageNo, level: 1 });
+      if (items.length >= OUTLINE_MAX_ITEMS) break;
+    }
+  }
+  return items;
+}
+
+async function loadOutline(seq = state.docsSeq) {
+  if (!state.doc || state.outline.loading) return;
+  const doc = state.doc;
+  state.outline = { loaded: false, loading: true, items: [], inferred: false };
+  renderOutline();
+  try {
+    let raw = null;
+    try {
+      raw = await doc.getOutline();
+    } catch {
+      raw = null;
+    }
+    if (seq !== state.docsSeq || state.doc !== doc) return;
+
+    let items = [];
+    let inferred = false;
+    if (Array.isArray(raw) && raw.length) {
+      const out = [];
+      await collectOutline(doc, raw, 1, out, new Set());
+      if (seq !== state.docsSeq || state.doc !== doc) return;
+      items = out;
+    }
+    if (!items.length) {
+      items = await inferOutline(doc, seq);
+      if (seq !== state.docsSeq || state.doc !== doc) return;
+      inferred = items.length > 0;
+    }
+    state.outline = { loaded: true, loading: false, items, inferred };
+    renderOutline();
+    updateOutlineCurrent();
+  } catch {
+    if (seq !== state.docsSeq || state.doc !== doc) return;
+    state.outline = { loaded: true, loading: false, items: [], inferred: false };
+    renderOutline();
+  }
+}
+
+function renderOutline() {
+  el.outlineList.replaceChildren();
+  if (state.outline.loading) {
+    const note = document.createElement('div');
+    note.className = 'rb-reader-outline-note';
+    note.textContent = '正在读取目录…';
+    el.outlineList.appendChild(note);
+    return;
+  }
+  if (!state.outline.loaded) return;
+  if (!state.outline.items.length) {
+    const note = document.createElement('div');
+    note.className = 'rb-reader-outline-note';
+    note.textContent = '这篇文档没有可用的目录。';
+    el.outlineList.appendChild(note);
+    return;
+  }
+  if (state.outline.inferred) {
+    const note = document.createElement('div');
+    note.className = 'rb-reader-outline-note';
+    note.textContent = '文档没有内置书签，以下目录按标题字号推断，仅供参考。';
+    el.outlineList.appendChild(note);
+  }
+  const frag = document.createDocumentFragment();
+  state.outline.items.forEach((item) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'rb-reader-outline-item';
+    button.style.paddingLeft = `${8 + (item.level - 1) * 12}px`;
+    button.dataset.page = String(item.page);
+    button.textContent = `${item.title} · ${item.page}`;
+    button.title = `${item.title}（第 ${item.page} 页）`;
+    button.addEventListener('click', () => {
+      if (isNarrow()) closeOutline();
+      if (item.page !== state.pageNo) void showPage(item.page);
+    });
+    frag.appendChild(button);
+  });
+  el.outlineList.appendChild(frag);
+  updateOutlineCurrent();
+}
+
+function updateOutlineCurrent() {
+  const buttons = el.outlineList.querySelectorAll('.rb-reader-outline-item');
+  let current = null;
+  buttons.forEach((button) => {
+    button.classList.remove('is-current');
+    const page = Number(button.dataset.page);
+    if (Number.isFinite(page) && page <= state.pageNo) current = button;
+  });
+  if (current) current.classList.add('is-current');
+}
+
+/* ------------------------------------------------------------------ */
+/* 本页搜索                                                            */
+/* ------------------------------------------------------------------ */
+
+function hasCssHighlights() {
+  return typeof CSS !== 'undefined' && Boolean(CSS.highlights) && typeof Highlight !== 'undefined';
+}
+
+function clearSearchHighlights() {
+  if (hasCssHighlights()) {
+    CSS.highlights.delete('rb-search');
+    CSS.highlights.delete('rb-search-current');
+  }
+  el.paragraphs.querySelectorAll('.is-search-hit, .is-search-current').forEach((node) => {
+    node.classList.remove('is-search-hit', 'is-search-current');
+  });
+}
+
+function collectSearchTargets(entry) {
+  const targets = [];
+  entry.units.forEach((unit, index) => {
+    const node = entry.nodes[index];
+    if (!node || !node.dst) return;
+    if (unit.kind === 'formula') {
+      targets.push({ node: node.dst, key: `f${index}`, source: false, unitIndex: index, text: unit.text });
+      return;
+    }
+    if (unit.kind === 'cell') {
+      const text = unit.translatable && hasTranslation(entry, index) ? entry.translations[index] : unit.text;
+      targets.push({ node: node.dst, key: `c${index}`, source: false, unitIndex: index, text });
+      return;
+    }
+    if (unit.kind !== 'paragraph') return;
+    if (!unit.translatable) {
+      targets.push({ node: node.dst, key: `u${index}`, source: false, unitIndex: index, text: unit.text });
+      return;
+    }
+    if (hasTranslation(entry, index)) {
+      targets.push({ node: node.dst, key: `t${index}`, source: false, unitIndex: index, text: entry.translations[index] });
+    }
+    if (node.src) {
+      targets.push({ node: node.src, key: `s${index}`, source: true, unitIndex: index, text: unit.text });
+    }
+  });
+  return targets;
+}
+
+function createTextRange(root, start, end) {
+  if (!root) return null;
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  let pos = 0;
+  let startNode = null;
+  let startOffset = 0;
+  let endNode = null;
+  let endOffset = 0;
+  let node = walker.nextNode();
+  while (node) {
+    const len = node.nodeValue.length;
+    if (!startNode && start >= pos && start <= pos + len) {
+      startNode = node;
+      startOffset = start - pos;
+    }
+    if (!endNode && end >= pos && end <= pos + len) {
+      endNode = node;
+      endOffset = end - pos;
+      break;
+    }
+    pos += len;
+    node = walker.nextNode();
+  }
+  if (!startNode || !endNode) return null;
+  try {
+    const range = document.createRange();
+    range.setStart(startNode, startOffset);
+    range.setEnd(endNode, endOffset);
+    return range;
+  } catch {
+    return null;
+  }
+}
+
+function applySearchHighlights() {
+  const matches = state.search.matches;
+  const current = matches[state.search.index];
+  if (hasCssHighlights()) {
+    const all = new Highlight();
+    for (const match of matches) all.add(match.range);
+    CSS.highlights.set('rb-search', all);
+    if (current) {
+      const one = new Highlight();
+      one.add(current.range);
+      CSS.highlights.set('rb-search-current', one);
+    } else {
+      CSS.highlights.delete('rb-search-current');
+    }
+  }
+  el.paragraphs.querySelectorAll('.is-search-current').forEach((node) => node.classList.remove('is-search-current'));
+  if (!hasCssHighlights() && current?.element) current.element.classList.add('is-search-current');
+}
+
+function updateSearchUi() {
+  const total = state.search.matches.length;
+  if (!state.search.query) el.searchCount.textContent = '0 / 0';
+  else if (!total) el.searchCount.textContent = '无匹配';
+  else el.searchCount.textContent = `${state.search.index + 1} / ${total}`;
+  el.searchPrev.disabled = !total;
+  el.searchNext.disabled = !total;
+}
+
+function refreshSearch({ keepIndex = true } = {}) {
+  const hadIndex = state.search.index;
+  clearSearchHighlights();
+  const query = el.searchInput.value.trim();
+  state.search.query = query;
+  if (!query) {
+    state.search.matches = [];
+    state.search.index = 0;
+    applySearchHighlights();
+    updateSearchUi();
+    return;
+  }
+  const entry = state.pages.get(state.pageNo);
+  if (!entry) {
+    state.search.matches = [];
+    state.search.index = 0;
+    applySearchHighlights();
+    updateSearchUi();
+    return;
+  }
+
+  const targets = collectSearchTargets(entry);
+  const matches = [];
+  let hitSrc = false;
+  for (const target of targets) {
+    const ranges = findMatchRanges(target.text, query, { limit: 300 });
+    if (!ranges.length) continue;
+    if (target.source) hitSrc = true;
+    const unitEl = target.node.closest?.('[data-unit]') || target.node;
+    if (unitEl?.classList) unitEl.classList.add('is-search-hit');
+    for (const range of ranges) {
+      const domRange = createTextRange(target.node, range.start, range.end);
+      if (!domRange) continue;
+      matches.push({
+        range: domRange,
+        unitIndex: target.unitIndex,
+        element: unitEl,
+        source: target.source,
+        start: range.start,
+        end: range.end
+      });
+    }
+  }
+
+  if (hitSrc && !state.bilingual) {
+    applyBilingualUi(true);
+    schedulePrefsSave();
+  }
+  state.search.matches = matches;
+  if (keepIndex) {
+    state.search.index = matches.length ? Math.min(matches.length - 1, Math.max(0, hadIndex)) : 0;
+  } else {
+    state.search.index = 0;
+  }
+  applySearchHighlights();
+  updateSearchUi();
+}
+
+function scrollToCurrentMatch() {
+  const match = state.search.matches[state.search.index];
+  if (!match) return;
+  const details = match.element.closest?.('details');
+  if (details) details.open = true;
+  if (isNarrow()) setView('dst');
+  if (match.element.scrollIntoView) {
+    match.element.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  }
+}
+
+function stepSearch(delta) {
+  if (!state.search.open) return;
+  let refreshed = false;
+  if (state.search.timer) {
+    clearTimeout(state.search.timer);
+    state.search.timer = 0;
+    refreshed = true;
+  }
+  if (refreshed || el.searchInput.value.trim() !== state.search.query) {
+    refreshSearch({ keepIndex: false });
+    if (!state.search.matches.length) return;
+    state.search.index = delta < 0 ? state.search.matches.length - 1 : 0;
+  } else {
+    const total = state.search.matches.length;
+    if (!total) return;
+    state.search.index = (state.search.index + delta + total) % total;
+  }
+  applySearchHighlights();
+  updateSearchUi();
+  scrollToCurrentMatch();
+}
+
+function openSearch() {
+  state.search.open = true;
+  el.searchBar.hidden = false;
+  el.searchBtn.setAttribute('aria-pressed', 'true');
+  el.searchBtn.classList.add('is-active');
+  el.searchInput.focus();
+  el.searchInput.select();
+  if (el.searchInput.value.trim()) refreshSearch({ keepIndex: false });
+}
+
+function closeSearch() {
+  state.search.open = false;
+  if (state.search.timer) {
+    clearTimeout(state.search.timer);
+    state.search.timer = 0;
+  }
+  if (state.search.refreshTimer) {
+    clearTimeout(state.search.refreshTimer);
+    state.search.refreshTimer = 0;
+  }
+  el.searchBar.hidden = true;
+  el.searchBtn.setAttribute('aria-pressed', 'false');
+  el.searchBtn.classList.remove('is-active');
+  el.searchInput.value = '';
+  state.search.query = '';
+  state.search.matches = [];
+  state.search.index = 0;
+  clearSearchHighlights();
+  el.searchCount.textContent = '0 / 0';
+  el.searchPrev.disabled = true;
+  el.searchNext.disabled = true;
+}
+
+function scheduleSearchRefresh() {
+  if (!state.search.open || !state.search.query) return;
+  if (state.search.refreshTimer) clearTimeout(state.search.refreshTimer);
+  state.search.refreshTimer = setTimeout(() => {
+    state.search.refreshTimer = 0;
+    if (!state.search.open || !el.searchInput.value.trim()) return;
+    refreshSearch({ keepIndex: true });
+  }, 250);
+}
+
+/* ------------------------------------------------------------------ */
+/* OCR                                                                 */
+/* ------------------------------------------------------------------ */
+
+const OCR_BULLET_RE = /^\s*(?:[•·●○▪◦–—\-*]|\d+[.)、]|[a-zA-Z][.)])\s+/;
+
+function joinOcrText(lines) {
+  let out = '';
+  for (const raw of lines || []) {
+    const line = String(raw || '').trim();
+    if (!line) continue;
+    if (!out) {
+      out = line;
+      continue;
+    }
+    if (/[A-Za-z]-$/.test(out) && /^[a-z]/.test(line)) {
+      out = out.slice(0, -1) + line;
+      continue;
+    }
+    const lastChar = out[out.length - 1];
+    const firstChar = line[0];
+    const cjkLast = /[\u3400-\u9fff]/.test(lastChar);
+    const cjkFirst = /[\u3400-\u9fff]/.test(firstChar);
+    out += cjkLast || cjkFirst ? line : ` ${line}`;
+  }
+  return out;
+}
+
+function shouldMergeOcrLine(group, line) {
+  const last = group.lines[group.lines.length - 1];
+  if (!last) return false;
+  const prevHeight = Math.max(0.001, last.height, line.height);
+  const gap = line.y0 - last.y1;
+  if (gap > prevHeight * 0.75 || gap < -prevHeight * 0.6) return false;
+  const overlap = Math.min(group.x1, line.x1) - Math.max(group.x0, line.x0);
+  const narrower = Math.max(0.0001, Math.min(group.x1 - group.x0, line.x1 - line.x0));
+  if (overlap / narrower < 0.25) return false;
+  if (line.x0 - group.x0 > prevHeight * 1.2) return false;
+  if (OCR_BULLET_RE.test(line.text)) return false;
+  return true;
+}
+
+function groupOcrLines(lines) {
+  const items = [];
+  for (const raw of lines || []) {
+    if (!raw) continue;
+    const words = Array.isArray(raw.words) ? raw.words : [];
+    const text = String(raw.text || words.map((word) => word?.text || '').join(' ')).trim();
+    if (!text) continue;
+    let x0 = Infinity;
+    let y0 = Infinity;
+    let x1 = -Infinity;
+    let y1 = -Infinity;
+    for (const word of words) {
+      const wx = Number(word?.x);
+      const wy = Number(word?.y);
+      const ww = Number(word?.w);
+      const wh = Number(word?.h);
+      if (![wx, wy, ww, wh].every(Number.isFinite)) continue;
+      x0 = Math.min(x0, wx);
+      y0 = Math.min(y0, wy);
+      x1 = Math.max(x1, wx + ww);
+      y1 = Math.max(y1, wy + wh);
+    }
+    if (!Number.isFinite(x0)) {
+      const top = Number(raw.top);
+      y0 = Number.isFinite(top) ? Math.max(0, Math.min(1, top)) : 0;
+      x0 = 0.05;
+      x1 = 0.95;
+      y1 = Math.min(1, y0 + 0.04);
+    }
+    const clampedX0 = Math.max(0, Math.min(1, x0));
+    const clampedY0 = Math.max(0, Math.min(1, y0));
+    const clampedX1 = Math.max(0, Math.min(1, x1));
+    const clampedY1 = Math.max(0, Math.min(1, y1));
+    const height = Math.max(0.001, clampedY1 - clampedY0);
+    items.push({ text, x0: clampedX0, y0: clampedY0, x1: clampedX1, y1: clampedY1, height });
+  }
+  items.sort((a, b) => (Math.abs(a.y0 - b.y0) <= 0.01 ? a.x0 - b.x0 : a.y0 - b.y0));
+
+  const groups = [];
+  for (const line of items) {
+    const lastGroup = groups[groups.length - 1];
+    if (lastGroup && shouldMergeOcrLine(lastGroup, line)) {
+      lastGroup.x0 = Math.min(lastGroup.x0, line.x0);
+      lastGroup.y0 = Math.min(lastGroup.y0, line.y0);
+      lastGroup.x1 = Math.max(lastGroup.x1, line.x1);
+      lastGroup.y1 = Math.max(lastGroup.y1, line.y1);
+      lastGroup.lines.push(line);
+    } else {
+      groups.push({ x0: line.x0, y0: line.y0, x1: line.x1, y1: line.y1, lines: [line] });
+    }
+  }
+
+  const units = [];
+  for (const group of groups) {
+    const text = joinOcrText(group.lines.map((line) => line.text));
+    if (!text) continue;
+    units.push({
+      kind: 'paragraph',
+      text,
+      translatable: isTranslatable(text),
+      heavy: mathDensity(text) >= 0.18,
+      rect: null,
+      ocrRects: group.lines.map((line) => ({ x0: line.x0, y0: line.y0, x1: line.x1, y1: line.y1 }))
+    });
+  }
+  return units;
+}
+
+async function recognizePage() {
+  if (state.ocrBusy || !state.doc) return;
+  state.ocrBusy = true;
+  const doc = state.doc;
+  const pageNo = state.pageNo;
+  const seq = state.docsSeq;
+  const entryOld = state.pages.get(pageNo);
+  try {
+    hideNotice();
+    setStatus('正在进行 OCR 识别…', 'loading');
+    const page = await doc.getPage(pageNo);
+    if (seq !== state.docsSeq || state.doc !== doc || state.pageNo !== pageNo) return;
+    const base = page.getViewport({ scale: 1 });
+    const scale = Math.max(0.5, Math.min(2, 1800 / base.width, 2400 / base.height));
+    const viewport = page.getViewport({ scale });
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.floor(viewport.width));
+    canvas.height = Math.max(1, Math.floor(viewport.height));
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    await page.render({ canvasContext: ctx, viewport }).promise;
+    if (seq !== state.docsSeq || state.doc !== doc || state.pageNo !== pageNo) return;
+    const source = canvas.toDataURL('image/png');
+    const response = await chrome.runtime.sendMessage({ type: 'rb:ocr-image', source });
+    if (seq !== state.docsSeq || state.doc !== doc || state.pageNo !== pageNo) return;
+    if (!response?.ok) throw new Error(response?.error || 'OCR 识别失败');
+    const lines = Array.isArray(response.lines) ? response.lines : [];
+
+    stopPageJob();
+    hideNotice();
+    clearActiveUnit();
+    const units = groupOcrLines(lines);
+    const direction = detectDirection(units.map((unit) => unit.text).join('\n').slice(0, 4000));
+    const entry = createEntry({ pageNo, page, units, direction });
+    entry.ocr = true;
+    entry.page = entryOld?.page || page;
+    state.pages.set(pageNo, entry);
+    state.direction = direction;
+    renderUnits(entry);
+    updatePageNotice(entry);
+    scheduleSearchRefresh();
+    if (!units.length) {
+      setStatus('没有识别到可用文字，可以靠近拍摄或换更清晰的页面重试。', 'danger');
+      showNotice('没有识别到可用文字。', {
+        label: '重新识别',
+        onClick: () => void recognizePage()
+      }, 'scan');
+      return;
+    }
+    setStatus(`OCR 已识别 ${units.length} 段`, 'loading');
+    beginPageTranslation(entry, { force: false });
+  } catch (error) {
+    if (seq !== state.docsSeq || state.doc !== doc || state.pageNo !== pageNo) return;
+    const message = describeError(error);
+    setStatus('OCR 识别失败，可以再试一次', 'danger');
+    showNotice(`OCR 识别失败：${message}`, {
+      label: '再试一次',
+      onClick: () => void recognizePage()
+    }, 'scan');
+  } finally {
+    state.ocrBusy = false;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* 笔记、复制、导出                                                    */
+/* ------------------------------------------------------------------ */
+
+function getDisplayTranslation(entry, index) {
+  return hasTranslation(entry, index) ? entry.translations[index] : entry.units[index]?.text || '';
+}
+
+async function copyUnitText(entry, index) {
+  if (!entry?.units[index]) return;
+  const text = getDisplayTranslation(entry, index);
+  const ok = await copyText(`${text}\n${buildCitation(state.docTitle, state.pageNo)}`);
+  if (ok) showToast('已复制译文与页码出处');
+  else showToast('复制失败，请手动选择文字复制', 'danger');
+}
+
+function makeNote(title, rawHtml) {
+  const html = sanitizeNoteHtml(rawHtml);
+  const text = htmlToPlainText(html, { codeIndent: '    ', quoteMark: true, keepLinks: true });
+  const now = Date.now();
+  return {
+    id: uid('note'),
+    title: truncate(title || 'PDF 译文', 80),
+    html,
+    text,
+    createdAt: now,
+    updatedAt: now
+  };
+}
+
+async function saveNoteToNotebook(note) {
+  try {
+    await putNote(note);
+    showToast(`已存入笔记：${note.title}`);
+  } catch (error) {
+    showToast(`存入笔记失败：${describeError(error)}`, 'danger');
+  }
+}
+
+async function saveParagraphToNotebook(entry, index) {
+  const unit = entry?.units[index];
+  if (!unit) return;
+  const display = getDisplayTranslation(entry, index);
+  const built = buildParagraphNote({
+    docTitle: state.docTitle,
+    page: state.pageNo,
+    original: unit.text,
+    translation: display,
+    readerLink: currentReaderLink(state.pageNo)
+  });
+  await saveNoteToNotebook(makeNote(built.title, built.html));
+}
+
+async function savePageToNotebook() {
+  const entry = state.pages.get(state.pageNo);
+  if (!entry || !entry.units.length) {
+    showToast('当前页没有可保存的内容', 'danger');
+    return;
+  }
+  const built = buildPageNote({
+    docTitle: state.docTitle,
+    page: state.pageNo,
+    items: unitsToNoteItems(entry.units, entry.translations),
+    readerLink: currentReaderLink(state.pageNo),
+    includeOriginal: state.bilingual
+  });
+  if (!built.html) {
+    showToast('当前页没有可保存的内容', 'danger');
+    return;
+  }
+  await saveNoteToNotebook(makeNote(built.title, built.html));
+}
+
+function collectTranslatedPages() {
+  const pages = [];
+  for (const [pageNo, entry] of state.pages.entries()) {
+    const hasAny = entry.units.some((unit, index) => unit.kind !== 'formula' && hasTranslation(entry, index));
+    if (!hasAny) continue;
+    pages.push({ page: pageNo, items: unitsToNoteItems(entry.units, entry.translations) });
+  }
+  pages.sort((a, b) => a.page - b.page);
+  return pages;
+}
+
+async function saveDocToNotebook() {
+  if (!state.doc) {
+    showToast('还没有打开文档', 'danger');
+    return;
+  }
+  const pages = collectTranslatedPages();
+  if (!pages.length) {
+    showToast('还没有可保存的译文，先翻译几页再试', 'danger');
+    return;
+  }
+  const built = buildDocumentNote({
+    docTitle: state.docTitle,
+    pages,
+    linkForPage: (page) => currentReaderLink(page),
+    includeOriginal: state.bilingual
+  });
+  await saveNoteToNotebook(makeNote(built.title, built.html));
+}
+
+function buildExportNote(scope, withLinks) {
+  if (!state.doc) return null;
+  if (scope === 'page') {
+    const entry = state.pages.get(state.pageNo);
+    if (!entry || !entry.units.length) return null;
+    const built = buildPageNote({
+      docTitle: state.docTitle,
+      page: state.pageNo,
+      items: unitsToNoteItems(entry.units, entry.translations),
+      readerLink: withLinks ? currentReaderLink(state.pageNo) : '',
+      includeOriginal: state.bilingual
+    });
+    return makeNote(built.title, built.html);
+  }
+  const pages = collectTranslatedPages();
+  if (!pages.length) return null;
+  const built = buildDocumentNote({
+    docTitle: state.docTitle,
+    pages,
+    linkForPage: withLinks ? (page) => currentReaderLink(page) : () => '',
+    includeOriginal: state.bilingual
+  });
+  return makeNote(built.title, built.html);
+}
+
+async function handleExport(scope, format) {
+  const note = buildExportNote(scope, false);
+  if (!note) {
+    showToast('还没有可导出的内容', 'danger');
+    return;
+  }
+  try {
+    let result;
+    if (format === 'txt') result = await exportNoteAsTxt(note);
+    else if (format === 'docx') result = await exportNoteAsDocx(note);
+    else result = await exportNoteAsPdf(note);
+    const status = result?.status;
+    if (status === 'saved-picker' || status === 'saved-download') {
+      showToast('已导出译文');
+      closeDialog();
+    } else if (status === 'print') {
+      showToast('已打开打印页，选择「另存为 PDF」即可保存');
+      closeDialog();
+    } else if (status === 'cancelled') {
+      showToast('已取消导出');
+    }
+  } catch (error) {
+    showToast(`导出失败：${describeError(error)}`, 'danger');
+  }
+}
+
+function exportButtons(scope) {
+  const wrap = document.createElement('div');
+  const formats = [['txt', 'TXT'], ['docx', 'Word'], ['pdf', 'PDF']];
+  for (const [format, label] of formats) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'rb-btn rb-btn--sm';
+    button.dataset.scope = scope;
+    button.dataset.format = format;
+    button.textContent = label;
+    button.addEventListener('click', () => void handleExport(scope, format));
+    wrap.appendChild(button);
+  }
+  return wrap;
+}
+
+function openExportDialog() {
+  if (!state.doc) {
+    showToast('还没有打开文档', 'danger');
+    return;
+  }
+  const tip = document.createElement('p');
+  tip.textContent = '导出当前页或已翻译页面的译文；整篇导出只包含已经翻译过的页面。';
+  const pageRow = document.createElement('div');
+  pageRow.className = 'rb-reader-export-row';
+  const pageLabel = document.createElement('span');
+  pageLabel.className = 'rb-reader-export-label';
+  pageLabel.textContent = '本页';
+  pageRow.append(pageLabel, exportButtons('page'));
+  // 导出按钮组在行内并排
+  pageLabel.style.flex = '0 0 auto';
+  const docRow = document.createElement('div');
+  docRow.className = 'rb-reader-export-row';
+  const docLabel = document.createElement('span');
+  docLabel.className = 'rb-reader-export-label';
+  docLabel.textContent = '整篇';
+  docLabel.style.flex = '0 0 auto';
+  docRow.append(docLabel, exportButtons('doc'));
+  openDialog('导出译文', [tip, pageRow, docRow]);
+}
+
+function openGlossaryDialog() {
+  if (!state.doc) {
+    showToast('还没有打开文档', 'danger');
+    return;
+  }
+  const tip = document.createElement('p');
+  tip.textContent = '每行一条，格式为「英文术语 = 中文译名」，也支持 -> 或冒号分隔；# 开头为注释。仅 AI 精翻生效，最多 60 条，保存在本机。';
+  const textarea = document.createElement('textarea');
+  textarea.className = 'rb-reader-textarea';
+  textarea.placeholder = '例如：\nattention = 注意力机制';
+  textarea.value = formatGlossaryText(state.glossary);
+  textarea.spellcheck = false;
+  const actions = document.createElement('div');
+  actions.className = 'rb-reader-dialog-actions';
+  const cancel = document.createElement('button');
+  cancel.type = 'button';
+  cancel.className = 'rb-btn rb-btn--sm';
+  cancel.textContent = '取消';
+  cancel.addEventListener('click', closeDialog);
+  const save = document.createElement('button');
+  save.type = 'button';
+  save.className = 'rb-btn rb-btn--sm rb-btn--primary';
+  save.textContent = '保存术语表';
+  save.addEventListener('click', () => {
+    const list = parseGlossary(textarea.value, 60);
+    state.glossary = list;
+    schedulePrefsSave();
+    closeDialog();
+    showToast(list.length ? `术语表已保存 ${list.length} 条` : '术语表已清空');
+  });
+  actions.append(cancel, save);
+  openDialog('术语表', [tip, textarea, actions]);
+}
+
+function saveBlobAsFile(filename, blob) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = sanitizeFilename(filename, 'pdf-page.png');
+  link.style.display = 'none';
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
+async function copyPageImage() {
+  if (!state.doc) {
+    showToast('还没有打开文档', 'danger');
+    return;
+  }
+  const doc = state.doc;
+  const pageNo = state.pageNo;
+  try {
+    const page = await doc.getPage(pageNo);
+    if (state.doc !== doc || state.pageNo !== pageNo) return;
+    const base = page.getViewport({ scale: 1 });
+    const scale = Math.max(0.5, Math.min(2, 2000 / base.width, 2800 / base.height));
+    const viewport = page.getViewport({ scale });
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.floor(viewport.width));
+    canvas.height = Math.max(1, Math.floor(viewport.height));
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    await page.render({ canvasContext: ctx, viewport }).promise;
+    if (state.doc !== doc || state.pageNo !== pageNo) return;
+    const blob = await new Promise((resolve) => canvas.toBlob((value) => resolve(value), 'image/png'));
+    if (!blob) throw new Error('生成图片失败');
+    let copied = false;
+    try {
+      if (navigator.clipboard?.write && typeof ClipboardItem !== 'undefined') {
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+        copied = true;
+      }
+    } catch {
+      copied = false;
+    }
+    if (copied) {
+      showToast('已复制本页原图');
+    } else {
+      saveBlobAsFile(`${state.docTitle} 第 ${pageNo} 页.png`, blob);
+      showToast('浏览器不允许直接复制图片，已改为下载到本机');
+    }
+  } catch (error) {
+    showToast(`复制原图失败：${describeError(error)}`, 'danger');
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* 事件绑定                                                            */
+/* ------------------------------------------------------------------ */
+
+function handleEngineChange() {
+  const next = el.engine.value === 'ai' ? 'ai' : 'local';
+  const entry = state.pages.get(state.pageNo);
+  if (entry) void flushPersist(entry);
+  if (state.docJob && !state.docJob.finished) stopDocJobAndClear();
+  state.engine = next;
+  schedulePrefsSave();
+  hideNotice();
+  if (!entry) return;
+  stopPageJob();
+  entry.missingLabel = '';
+  // 保留旧译文直到新引擎译文到达；先恢复新引擎的缓存，其余段落再交给新引擎
+  void (async () => {
+    await restoreCache(entry, next);
+    if (state.pages.get(state.pageNo) !== entry) return;
+    refreshAllUnits(entry);
+    scheduleSearchRefresh();
+    beginPageTranslation(entry, { force: false });
   })();
 }
 
@@ -785,17 +3273,16 @@ function bindEvents() {
     window.close();
   });
 
-  el.prev.addEventListener('click', () => void showPage(state.pageNo - 1));
-  el.next.addEventListener('click', () => void showPage(state.pageNo + 1));
+  el.prev.addEventListener('click', () => gotoPage(state.pageNo - 1));
+  el.next.addEventListener('click', () => gotoPage(state.pageNo + 1));
 
-  // 页码输入：长文档不必点几十次下一页
   const jumpToPage = () => {
     const value = Number(el.pageInput.value);
-    if (!Number.isFinite(value)) {
+    if (!Number.isFinite(value) || !el.pageInput.value.trim()) {
       el.pageInput.value = String(state.pageNo);
       return;
     }
-    void showPage(value);
+    gotoPage(value, { fromInput: true });
   };
   el.pageInput.addEventListener('change', jumpToPage);
   el.pageInput.addEventListener('keydown', (event) => {
@@ -806,98 +3293,288 @@ function bindEvents() {
     }
   });
 
-  el.engine.addEventListener('change', () => {
-    state.engine = el.engine.value === 'ai' ? 'ai' : 'local';
-    showNotice('');
-    // 换引擎后当前页的重译才有意义，否则会命中已有译文
-    retryCurrentPage();
-  });
-
+  el.engine.addEventListener('change', handleEngineChange);
   el.retry.addEventListener('click', retryCurrentPage);
-
-  el.stop.addEventListener('click', () => {
-    state.controller?.abort();
-    el.stop.hidden = true;
-  });
+  el.stop.addEventListener('click', stopCurrentPageTranslation);
+  el.translateAll.addEventListener('click', () => void startDocJob());
 
   el.bilingual.addEventListener('click', toggleBilingual);
   el.textOnly.addEventListener('click', toggleTextOnly);
+  el.outlineBtn.addEventListener('click', () => setOutlineOpen(el.outlinePanel.hidden));
+  el.outlineClose.addEventListener('click', closeOutline);
+
+  el.searchBtn.addEventListener('click', () => {
+    if (state.search.open) closeSearch();
+    else openSearch();
+  });
+  el.searchClose.addEventListener('click', closeSearch);
+  el.searchPrev.addEventListener('click', () => stepSearch(-1));
+  el.searchNext.addEventListener('click', () => stepSearch(1));
+  el.searchInput.addEventListener('input', () => {
+    if (state.search.timer) clearTimeout(state.search.timer);
+    state.search.timer = setTimeout(() => {
+      state.search.timer = 0;
+      refreshSearch({ keepIndex: false });
+    }, 150);
+  });
+  el.searchInput.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      stepSearch(event.shiftKey ? -1 : 1);
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      closeSearch();
+    }
+  });
+
+  el.docPause.addEventListener('click', toggleDocPause);
+  el.docStop.addEventListener('click', stopDocJob);
+  el.docSave.addEventListener('click', () => void saveDocToNotebook());
+  el.docClose.addEventListener('click', closeDocProgress);
+
+  el.toolsBtn.addEventListener('click', (event) => {
+    event.stopPropagation();
+    setToolsMenuOpen(el.toolsMenu.hidden);
+  });
+  el.toolsMenu.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-tool]');
+    if (!button) return;
+    handleTool(button.dataset.tool);
+  });
+  document.addEventListener('click', (event) => {
+    if (el.toolsMenu.hidden) return;
+    if (el.toolsMenu.contains(event.target) || el.toolsBtn.contains(event.target)) return;
+    setToolsMenuOpen(false);
+  });
+
+  el.dialogClose.addEventListener('click', closeDialog);
+  el.dialog.addEventListener('click', (event) => {
+    if (event.target === el.dialog) closeDialog();
+  });
+
+  el.localFile.addEventListener('change', () => {
+    const file = el.localFile.files?.[0];
+    el.localFile.value = '';
+    if (file) void readLocalFile(file);
+  });
+
   el.viewSrc.addEventListener('click', () => setView('src'));
   el.viewDst.addEventListener('click', () => setView('dst'));
-
   el.zoomIn.addEventListener('click', () => setZoom(state.zoom + ZOOM_STEP));
   el.zoomOut.addEventListener('click', () => setZoom(state.zoom - ZOOM_STEP));
   el.zoomFit.addEventListener('click', () => setZoom(1));
 
+  el.paragraphs.addEventListener('click', (event) => {
+    const actionBtn = event.target.closest('[data-action]');
+    const entry = state.pages.get(state.pageNo);
+    if (actionBtn && el.paragraphs.contains(actionBtn)) {
+      event.stopPropagation();
+      const index = Number(actionBtn.dataset.unit);
+      if (!entry || !Number.isInteger(index)) return;
+      const action = actionBtn.dataset.action;
+      if (action === 'copy') void copyUnitText(entry, index);
+      else if (action === 'save') void saveParagraphToNotebook(entry, index);
+      else if (action === 'retry') void retrySingleUnit(entry, index);
+      return;
+    }
+    const target = event.target.closest('[data-unit]');
+    if (!target) return;
+    const selection = window.getSelection();
+    if (selection && !selection.isCollapsed && selection.toString().trim()) return;
+    const index = Number(target.dataset.unit);
+    if (entry && Number.isInteger(index)) activateUnit(entry, index, { from: 'paragraph' });
+  });
+
+  el.paragraphs.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    const target = event.target;
+    if (!(target instanceof HTMLElement)) return;
+    if (target.closest('button')) return;
+    const unitEl = target.closest('[data-unit]');
+    if (!unitEl || unitEl !== target) return;
+    const entry = state.pages.get(state.pageNo);
+    const index = Number(unitEl.dataset.unit);
+    if (!entry || !Number.isInteger(index)) return;
+    event.preventDefault();
+    activateUnit(entry, index, { from: 'paragraph' });
+  });
+
+  el.canvasHost.addEventListener('click', handleCanvasClick);
+
+  if (typeof ResizeObserver !== 'undefined') {
+    const observer = new ResizeObserver(() => {
+      if (!state.doc) return;
+      const width = el.canvasHost.clientWidth;
+      if (!width) return;
+      if (Math.abs(width - state.canvasWidth) < 24) return;
+      window.clearTimeout(state.resizeTimer);
+      state.resizeTimer = window.setTimeout(() => {
+        if (!state.doc) return;
+        if (isNarrow() && document.body.dataset.view !== 'src') return;
+        void renderCanvas(state.pageNo).catch(() => {});
+      }, 200);
+    });
+    observer.observe(el.canvasHost);
+  }
+
+  let dragDepth = 0;
+  const hasFileDrag = (event) => {
+    const types = event.dataTransfer?.types;
+    if (!types) return false;
+    if (typeof types.includes === 'function') return types.includes('Files');
+    return Array.from(types).includes('Files');
+  };
+  document.addEventListener('dragenter', (event) => {
+    if (!hasFileDrag(event)) return;
+    event.preventDefault();
+    dragDepth += 1;
+    el.dropOverlay.hidden = false;
+  });
+  document.addEventListener('dragover', (event) => {
+    if (!hasFileDrag(event)) return;
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+  });
+  document.addEventListener('dragleave', (event) => {
+    if (!hasFileDrag(event)) return;
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) el.dropOverlay.hidden = true;
+  });
+  document.addEventListener('drop', (event) => {
+    if (!hasFileDrag(event)) return;
+    event.preventDefault();
+    dragDepth = 0;
+    el.dropOverlay.hidden = true;
+    const file = event.dataTransfer?.files?.[0];
+    if (file) void readLocalFile(file);
+  });
+
   document.addEventListener('keydown', (event) => {
-    const tag = String(event.target?.tagName || '').toLowerCase();
-    if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+    const dialogOpen = !el.dialog.hidden;
+    const mod = event.ctrlKey || event.metaKey;
+    if (mod && event.key.toLowerCase() === 'f' && !dialogOpen) {
+      event.preventDefault();
+      openSearch();
+      return;
+    }
+    if (event.key === 'Escape') {
+      if (dialogOpen) {
+        event.preventDefault();
+        closeDialog();
+        return;
+      }
+      if (!el.toolsMenu.hidden) {
+        event.preventDefault();
+        setToolsMenuOpen(false);
+        return;
+      }
+      if (state.search.open) {
+        event.preventDefault();
+        closeSearch();
+        return;
+      }
+      if (!el.outlinePanel.hidden) {
+        event.preventDefault();
+        closeOutline();
+        return;
+      }
+      if (!el.dropOverlay.hidden) {
+        event.preventDefault();
+        dragDepth = 0;
+        el.dropOverlay.hidden = true;
+      }
+      return;
+    }
+    if (dialogOpen) return;
+    const target = event.target;
+    const tag = target?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) return;
+    if (mod || event.altKey) return;
+
     if (event.key === 'ArrowLeft' || event.key === 'PageUp') {
+      if (!state.doc) return;
       event.preventDefault();
-      void showPage(state.pageNo - 1);
-    } else if (event.key === 'ArrowRight' || event.key === 'PageDown') {
+      gotoPage(state.pageNo - 1);
+      return;
+    }
+    if (event.key === 'ArrowRight' || event.key === 'PageDown') {
+      if (!state.doc) return;
       event.preventDefault();
-      void showPage(state.pageNo + 1);
-    } else if (event.key === '+' || event.key === '=') {
+      gotoPage(state.pageNo + 1);
+      return;
+    }
+    if (event.key === '+' || event.key === '=') {
       event.preventDefault();
       setZoom(state.zoom + ZOOM_STEP);
-    } else if (event.key === '-') {
+      return;
+    }
+    if (event.key === '-') {
       event.preventDefault();
       setZoom(state.zoom - ZOOM_STEP);
+      return;
+    }
+    if (event.key === '0') {
+      event.preventDefault();
+      setZoom(1);
     }
   });
 
-  // 窗口尺寸变化后画布要按新宽度重画，否则会被拉伸或模糊
-  const observer = new ResizeObserver(() => {
-    if (!state.doc) return;
-    // 窄屏切到译文视图时原页栏是隐藏的，宽度为 0，此时不重画，切回来时 setView 会补画
-    if (!el.canvasHost.clientWidth) return;
-    if (Math.abs(el.canvasHost.clientWidth - state.canvasWidth) < 24) return;
-    window.clearTimeout(state.resizeTimer);
-    state.resizeTimer = window.setTimeout(() => {
-      void renderCanvas(state.pageNo).catch(() => {});
-    }, 200);
+  window.addEventListener('beforeunload', () => {
+    flushPrefs();
+    flushPersistCurrent();
   });
-  observer.observe(el.canvasHost);
+
+  // 从设置页配置完 AI 回来时刷新设置，不用重新打开阅读页才能用上 AI 精翻
+  window.addEventListener('focus', () => {
+    void (async () => {
+      try {
+        const next = await getSettings();
+        state.settings = next;
+        applyTheme(next?.theme || 'auto');
+      } catch {
+        // 读取失败保留当前设置
+      }
+    })();
+  });
 }
 
+/* ------------------------------------------------------------------ */
+/* 启动                                                                */
+/* ------------------------------------------------------------------ */
+
 async function init() {
-  const query = readQuery();
   bindEvents();
+  applyBilingualUi(false);
+  applyTextOnlyUi(false);
   applyZoomButtons();
+  setView('dst');
 
   try {
     state.settings = await getSettings();
   } catch {
     state.settings = null;
   }
-  if (state.settings?.theme) applyTheme(state.settings.theme);
-
-  if (!query) {
-    el.title.textContent = 'PDF 对照阅读';
-    el.meta.textContent = '地址参数不正确';
-    setStatus('没有拿到 PDF 地址，请回到原标签页重新打开。', 'danger');
-    showHint('这个页面需要从 RuleBox 面板翻译页的「对照阅读」进入。');
-    return;
-  }
-
-  state.src = query.src;
-  el.title.textContent = guessTitle(query.src, query.title);
-  el.title.title = el.title.textContent;
   applyTheme(state.settings?.theme || 'auto');
+  state.engine = defaultEngine();
+  el.engine.value = state.engine;
 
-  try {
-    await loadDocument();
-  } catch (error) {
-    setStatus(describeError(error), 'danger');
-    showNotice('读取这篇 PDF 失败，可以回到原标签页确认能正常打开后再试。', {
-      label: '重新载入',
-      onClick: () => location.reload()
-    });
+  const { src, title, page } = readQuery();
+  if (src) {
+    await openRemote(src, { title, page });
     return;
   }
-
-  await showPage(1);
+  el.title.textContent = 'PDF 对照阅读';
+  el.title.title = '';
+  el.meta.textContent = '打开本地 PDF 或从页面跳转开始阅读';
+  state.numPages = 0;
+  el.pageTotal.textContent = '/ -';
+  el.prev.disabled = true;
+  el.next.disabled = true;
+  showHint('还没有打开文档，可以把本地 PDF 拖到窗口，或点下方「选择 PDF」开始阅读。');
+  showNotice('把本地 PDF 拖到窗口，或者选择文件开始阅读（只解析与本机翻译，文档不会上传）。', {
+    label: '选择 PDF',
+    onClick: openLocalPicker
+  });
 }
 
 void init();

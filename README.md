@@ -2,7 +2,7 @@
 
 <div align="center">
 
-![Version](https://img.shields.io/badge/version-2.10.6-blue) ![Chrome](https://img.shields.io/badge/Chrome-116%2B-green) ![Edge](https://img.shields.io/badge/Edge-116%2B-green) ![Manifest](https://img.shields.io/badge/Manifest-V3-3fb950) ![License](https://img.shields.io/badge/license-MIT-3fb950) ![Build](https://img.shields.io/badge/build-none-3fb950) ![Backend](https://img.shields.io/badge/backend-none-3fb950) ![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)
+![Version](https://img.shields.io/badge/version-2.11.0-blue) ![Chrome](https://img.shields.io/badge/Chrome-116%2B-green) ![Edge](https://img.shields.io/badge/Edge-116%2B-green) ![Manifest](https://img.shields.io/badge/Manifest-V3-3fb950) ![License](https://img.shields.io/badge/license-MIT-3fb950) ![Build](https://img.shields.io/badge/build-none-3fb950) ![Backend](https://img.shields.io/badge/backend-none-3fb950) ![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)
 
 **面向网络安全工程师的浏览器速取面板** — 测绘语法、安全测试 Payload、聚合查询、AI 助手、中英翻译、加解密工具箱、笔记本与 GitHub 图片预览，收进一个面板，一键复制。
 
@@ -32,6 +32,19 @@
 - 🖼️ **GitHub 图片预览**：在 GitHub 的 README、Issue、PR、Wiki 与 Gist 里点图片就地放大，不再跳到图片地址或 blob 页；支持滚轮 / 双指缩放、拖拽、旋转、同页多图切换与缩略图条、下载、复制地址和键盘快捷键，界面跟 GitHub 暗色阅读节奏一致；点文字按钮识别图中文字后可划选复制或翻译，右侧面板还能直接改、全选、复制识别出的全文；同样可以在图上标注、抠图改字与打码后导出
 
 目前内置 **963 条语法、540 条 Payload、20 条 AI 提示词**，全部可搜索、可筛选、可收藏。
+
+### v2.11.0 新增：PDF 对照阅读从「能翻」到「好用」
+
+- **段落与原页双向定位**：点击右侧段落，左侧原页自动滚动并框出对应位置；点击左侧原页，右侧对应段落自动高亮并滚动到位。窄屏下自动切到对应面板
+- **段落操作**：悬停或聚焦段落可复制带页码出处的译文、单段存入笔记、只重译这一段，不必整页重跑
+- **本机缓存与阅读偏好**：按文档指纹和每页译文缓存，同一篇文档再次打开直接恢复译文；记住末页页码、缩放、双语与只看正文偏好；切换引擎时保留旧译文直到新译文到达
+- **整篇翻译任务**：支持进度条、暂停、继续、停止与续跑，已完成的页面与段落写入缓存，中断后接着翻；完成后可整篇存入笔记
+- **存入笔记**：单段、整页、整篇译文可存入笔记本，保留标题、页码出处与回到阅读页的深链（复用现有笔记本与导出链路）
+- **目录与搜索**：目录优先使用 PDF 内置书签，没有书签时按标题字号推断；Ctrl+F 搜索本页译文或原文，支持高亮、上一个、下一个，命中原文时自动展开双语对照
+- **术语表**：自定义术语表传给 AI 精翻，支持 `=`、`->`、`:` 分隔与 `#` 注释，最多 60 条，保存在本机
+- **OCR 与本地文件**：扫描页或无文字页可调用现成 OCR 识别文字后翻译；支持拖拽或选择本地 PDF，校验扩展名、大小与文件头魔数
+- **导出与复制**：本页或整篇译文可导出 TXT / DOCX / PDF；支持复制本页原图（不支持剪贴板图片时降级为下载）与打印样式
+- **深链与窄屏适配**：支持 `?page=N` 深链恢复页码；平板、手机窄屏采用单栏按需切换原页与译文
 
 ### v2.10.6 改进：TXT 里代码、引用、链接能看出来了
 
@@ -338,7 +351,7 @@
 
 - **PDF 对照阅读**：当前标签打开的是 PDF 时，翻译面板顶部会出现「对照阅读」入口；点开后在扩展自己的阅读页里左侧看原页、右侧看这一页的中文译文，不必再把论文一段段复制粘贴进文本框。逐页自动翻译、可显示原文对照、可切换内置翻译与 AI 精翻、可随时停止
 - **版面还原**：按 PDF 的文字坐标重建阅读顺序，双栏论文先左栏后右栏，跨栏的标题与图注单独放在最前；公式、表格碎片、页码这类不适合机翻的内容只保留原文并标注为等宽样式，不混进译文
-- **本机解析**：PDF 用随扩展分发的 PDF.js 在本机解析，文档不上传服务器、不写入存储，关掉阅读页即释放；扫描版 PDF 没有文字层时会明确提示对照原页阅读
+- **本机解析**：PDF 用随扩展分发的 PDF.js 在本机解析，文档不上传服务器、不写入存储，关掉阅读页即释放；用户翻译产生的译文按文档指纹缓存在本机 IndexedDB，便于下次打开直接恢复；扫描版 PDF 没有文字层时会明确提示对照原页阅读，并可按需调用 OCR 识别
 
 ### v2.8.2 修复
 

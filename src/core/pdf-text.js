@@ -367,6 +367,7 @@ export function mergeParagraphs(lines) {
       current.lastY = line.y;
       current.lastX1 = Math.max(current.lastX1, line.x1);
       current.maxX1 = Math.max(current.maxX1, line.x1);
+      current.minY = Math.min(current.minY, line.y);
       current.reachedEdge = current.reachedEdge || line.x1 >= rightEdge - Math.max(2, 1.5 * line.size);
       continue;
     }
@@ -393,6 +394,8 @@ export function mergeParagraphs(lines) {
         size: line.size,
         x0: line.x0,
         y: line.y,
+        topY: line.y,
+        minY: line.y,
         lastY: line.y,
         lastX1: line.x1,
         maxX1: line.x1,
@@ -405,6 +408,7 @@ export function mergeParagraphs(lines) {
     current.lastY = line.y;
     current.lastX1 = line.x1;
     current.maxX1 = Math.max(current.maxX1, line.x1);
+    current.minY = Math.min(current.minY, line.y);
     current.reachedEdge = current.reachedEdge || reachedEdge;
   }
 
@@ -412,6 +416,13 @@ export function mergeParagraphs(lines) {
     text: paragraph.text,
     size: Math.round(paragraph.size * 10) / 10,
     y: paragraph.y,
+    // PDF 坐标系 y 向上：top 取首行基线以上的字高，bottom 取末行基线以下的降部
+    rect: {
+      x0: paragraph.x0,
+      x1: paragraph.maxX1,
+      top: paragraph.topY + paragraph.size * 0.82,
+      bottom: paragraph.minY - paragraph.size * 0.22
+    },
     translatable: isTranslatable(paragraph.text)
   }));
 }
@@ -498,19 +509,36 @@ function makeTableBlock(region) {
   const rows = region.rows.map((row, rowIndex) => {
     const cells = row.cells.slice(0, columns);
     if (row.cells.length > columns) {
-      cells[columns - 1] = row.cells.slice(columns - 1).join(' ');
+      const first = row.cells[columns - 1];
+      const last = row.cells[row.cells.length - 1];
+      cells[columns - 1] = {
+        text: row.cells.slice(columns - 1).map((cell) => cell.text).join(' '),
+        x0: first.x0,
+        x1: last.x1 ?? first.x1
+      };
     }
-    while (cells.length < columns) cells.push({ text: '', x0: 0 });
-    return cells.map((cell) => ({
-      text: cell.text,
-      // 表头多为单词（Implementation、Rule），单独放宽；正文单元格只翻成句的说明，
-      // 代号、函数名、数字一律保留原样
-      translatable: isTranslatable(cell.text) && (rowIndex === 0
-        ? cell.text.length >= 4
-        : cell.text.length >= 10 && /\s/.test(cell.text))
-    }));
+    while (cells.length < columns) cells.push({ text: '', x0: 0, x1: 0 });
+    const rowSize = row.size || region.size || 10;
+    const top = row.y + rowSize * 0.82;
+    const bottom = row.y - rowSize * 0.22;
+    return cells.map((cell) => {
+      const hasCoords = typeof cell.x0 === 'number' && cell.x0 > 0 && typeof cell.x1 === 'number' && cell.x1 >= cell.x0;
+      return {
+        text: cell.text,
+        // 表头多为单词（Implementation、Rule），单独放宽；正文单元格只翻成句的说明，
+        // 代号、函数名、数字一律保留原样
+        translatable: isTranslatable(cell.text) && (rowIndex === 0
+          ? cell.text.length >= 4
+          : cell.text.length >= 10 && /\s/.test(cell.text)),
+        ...(hasCoords ? { rect: { x0: cell.x0, x1: cell.x1, top, bottom } } : {})
+      };
+    });
   });
-  return { type: 'table', rows, columns, y: region.rows[0].y };
+  return { type: 'table', rows, columns, y: region.rows[0].y, rect: unionRects(region.rows.flatMap((row) => row.cells.map((cell) => {
+    if (typeof cell.x0 !== 'number' || !cell.x0 || typeof cell.x1 !== 'number') return null;
+    const rowSize = row.size || region.size || 10;
+    return { x0: cell.x0, x1: cell.x1, top: row.y + rowSize * 0.82, bottom: row.y - rowSize * 0.22 };
+  }).filter(Boolean))) };
 }
 
 /** 中位数 */
@@ -604,7 +632,8 @@ function extractTables(lines, pageWidth) {
       }
       region.rows.push({
         y: band.y,
-        cells: cells.map((cell) => ({ text: cell.text, x0: cell.x0 })),
+        size: band.size,
+        cells: cells.map((cell) => ({ text: cell.text, x0: cell.x0, x1: cell.x1 })),
         lines: band.lines
       });
       region.lastY = band.y;
@@ -629,6 +658,24 @@ function extractTables(lines, pageWidth) {
   return { tables, rest };
 }
 
+/** 多个矩形求并集，用于公式碎片 / 表格整体在原文页上的定位高亮 */
+function unionRects(rects) {
+  const list = (rects || []).filter(Boolean);
+  if (!list.length) return null;
+  let x0 = Infinity;
+  let x1 = -Infinity;
+  let top = -Infinity;
+  let bottom = Infinity;
+  for (const rect of list) {
+    x0 = Math.min(x0, rect.x0);
+    x1 = Math.max(x1, rect.x1);
+    top = Math.max(top, rect.top);
+    bottom = Math.min(bottom, rect.bottom);
+  }
+  if (!Number.isFinite(x0) || !Number.isFinite(x1) || x1 <= x0 || top <= bottom) return null;
+  return { x0, x1, top, bottom };
+}
+
 /** 纯符号碎片（箭头、连字残片、表格线）既翻不了也没有阅读价值 */
 function isJunkText(text) {
   if (!text) return true;
@@ -648,16 +695,33 @@ function collapseBlocks(blocks) {
       continue;
     }
     if (block.translatable) {
-      result.push({ type: 'paragraph', text: block.text, size: block.size, y: block.y, translatable: true });
+      result.push({
+        type: 'paragraph',
+        text: block.text,
+        size: block.size,
+        y: block.y,
+        rect: block.rect || null,
+        translatable: true
+      });
       continue;
     }
     if (isJunkText(block.text)) continue;
     const last = result[result.length - 1];
     if (last?.type === 'formula') {
       last.text += `\n${block.text}`;
+      if (block.rect) last.rects.push(block.rect);
+      last.rect = unionRects(last.rects);
       continue;
     }
-    result.push({ type: 'formula', text: block.text, size: block.size, y: block.y });
+    const rects = block.rect ? [block.rect] : [];
+    result.push({
+      type: 'formula',
+      text: block.text,
+      size: block.size,
+      y: block.y,
+      rects,
+      rect: unionRects(rects)
+    });
   }
   return result;
 }
@@ -687,5 +751,35 @@ export function groupPageBlocks(items, meta = {}) {
     ...collapseBlocks([...mergeParagraphs(crossing), ...tables].sort((a, b) => b.y - a.y)),
     ...columns.flatMap((stream) => collapseBlocks(mergeParagraphs(stream)))
   ];
+}
+
+/**
+ * 没有 PDF 书签时的目录兜底：按字号挑出页面里明显大于正文的短行作为标题。
+ * 只返回本页候选，跨页合并与去重由调用方负责。
+ */
+export function extractHeadings(items) {
+  const lines = toLines(items);
+  if (!lines.length) return [];
+  const sizes = lines.map((line) => line.size).filter((size) => size > 0);
+  if (!sizes.length) return [];
+  const bodySize = median(sizes);
+  if (!(bodySize > 0)) return [];
+  const threshold = Math.max(bodySize * 1.18, bodySize + 1.5);
+  const headings = [];
+  for (const line of lines) {
+    if (line.size < threshold) continue;
+    const text = String(line.text || '').trim();
+    if (text.length < 2 || text.length > 120) continue;
+    if (!/[A-Za-z\u3400-\u9fff]/.test(text)) continue;
+    if (isNoiseLine(text)) continue;
+    const last = headings[headings.length - 1];
+    if (last && Math.abs(last.y - line.y) <= 1.5) {
+      // 同一标题被 PDF 拆成多个文字块时拼回一行
+      last.text = `${last.text} ${text}`.trim();
+      continue;
+    }
+    headings.push({ text, y: line.y, size: Math.round(line.size * 10) / 10 });
+  }
+  return headings;
 }
 

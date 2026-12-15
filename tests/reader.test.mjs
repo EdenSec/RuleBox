@@ -1,0 +1,281 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  hashText,
+  documentFingerprint,
+  cacheKey,
+  buildCachePayload,
+  matchCachedTranslations,
+  clampPage,
+  truncate,
+  buildReaderPath,
+  buildReaderLink,
+  buildCitation,
+  buildParagraphNote,
+  buildPageNote,
+  buildDocumentNote,
+  findMatchRanges,
+  parseGlossary,
+  formatGlossaryText,
+  unitsToNoteItems
+} from '../src/core/reader-model.js';
+import { isAllowedNoteLink } from '../src/core/notebook-export.js';
+import { groupPageBlocks, extractHeadings } from '../src/core/pdf-text.js';
+import {
+  buildTranslateSystemPrompt,
+  buildBatchTranslateSystemPrompt,
+  normalizeGlossary
+} from '../src/core/translate.js';
+
+function pdfChunk(str, x, y, size = 10) {
+  return {
+    str,
+    transform: [size, 0, 0, size, x, y],
+    width: str.length * size * 0.5,
+    height: size
+  };
+}
+
+test('阅读模型：文档指纹与缓存键隔离文档、页码、引擎与方向', () => {
+  const a = documentFingerprint({ src: 'https://example.test/a.pdf', bytes: 100, numPages: 3, sample: 'hello' });
+  const b = documentFingerprint({ src: 'https://example.test/a.pdf', bytes: 100, numPages: 3, sample: 'hello' });
+  const c = documentFingerprint({ src: 'https://example.test/a.pdf', bytes: 101, numPages: 3, sample: 'hello' });
+  assert.equal(a, b);
+  assert.notEqual(a, c);
+  assert.equal(hashText('').length, 8);
+
+  const keyZh = cacheKey(a, 2, 'local', { source: 'en', target: 'zh' });
+  const keyEn = cacheKey(a, 2, 'local', { source: 'zh', target: 'en' });
+  const keyAi = cacheKey(a, 2, 'ai', { source: 'en', target: 'zh' });
+  assert.notEqual(keyZh, keyEn);
+  assert.notEqual(keyZh, keyAi);
+  assert.equal(keyZh, `${a}:2:local:en>zh`);
+  assert.equal(cacheKey(a, 2, 'local', null), `${a}:2:local:en>zh`);
+});
+
+test('阅读模型：缓存载荷校验原文一致才复用，允许部分完成', () => {
+  const units = [{ text: 'alpha' }, { text: 'beta' }, { text: 'gamma' }];
+  const payload = buildCachePayload(units, ['甲', '', null]);
+  assert.deepEqual(payload.texts, ['alpha', 'beta', 'gamma']);
+  assert.deepEqual(payload.translations, ['甲', null, null]);
+
+  const restored = matchCachedTranslations(units, payload);
+  assert.equal(restored[0], '甲');
+  assert.equal(restored[1], undefined);
+  assert.equal(restored[2], undefined);
+
+  const changed = [{ text: 'alpha' }, { text: 'beta changed' }, { text: 'gamma' }];
+  assert.equal(matchCachedTranslations(changed, payload), null);
+  assert.equal(matchCachedTranslations(units, { texts: ['alpha'], translations: ['甲'] }), null);
+  assert.equal(matchCachedTranslations(units, { texts: payload.texts, translations: [null, null, null] }), null);
+});
+
+test('阅读模型：页码、截断与深链生成', () => {
+  assert.equal(clampPage(0, 10), 1);
+  assert.equal(clampPage(99, 10), 10);
+  assert.equal(clampPage('abc', 10), 1);
+  assert.equal(clampPage(3.9, 5), 3);
+  assert.equal(truncate('  a   b  ', 10), 'a b');
+  assert.equal(truncate('abcdef', 4), 'abc…');
+
+  const path = buildReaderPath({ src: 'https://example.test/a.pdf', title: '示例 文档', page: 1 });
+  assert.match(path, /^src\/reader\/reader\.html\?/);
+  assert.ok(path.includes('page=') === false);
+  const deep = buildReaderPath({ src: 'https://example.test/a.pdf', title: '示例', page: 3 });
+  assert.ok(deep.includes('page=3'));
+
+  const link = buildReaderLink('chrome-extension://abc/', { src: 'https://example.test/a.pdf', title: '论文', page: 2 });
+  assert.ok(link.startsWith('chrome-extension://abc/src/reader/reader.html?'));
+  assert.ok(link.includes('page=2'));
+  assert.equal(buildReaderLink('chrome-extension://abc', { src: '', page: 2 }), '');
+  assert.equal(buildReaderLink('', { src: 'https://example.test/a.pdf' }), '');
+});
+
+test('阅读模型：页码出处与三类笔记 HTML 转义并保留阅读页深链', () => {
+  assert.equal(buildCitation('论文', 3), '（来源：论文 第 3 页）');
+  assert.equal(buildCitation('', 3), '（第 3 页）');
+  assert.equal(buildCitation('论文', 0), '（来源：论文）');
+  assert.equal(buildCitation('', 0), '');
+
+  const link = 'chrome-extension://abc/src/reader/reader.html?src=https%3A%2F%2Fexample.test%2Fa.pdf&page=2';
+  const para = buildParagraphNote({
+    docTitle: '论文 <A>',
+    page: 2,
+    original: 'a < b & c',
+    translation: '甲 & 乙',
+    readerLink: link
+  });
+  assert.ok(para.html.includes('&lt;A&gt;'));
+  assert.ok(para.html.includes('&lt;blockquote&gt;') === false);
+  assert.ok(para.html.includes('<blockquote>a &lt; b &amp; c</blockquote>'));
+  assert.ok(para.html.includes('<p>甲 &amp; 乙</p>'));
+  assert.ok(para.html.includes(`href="${link.replace(/&/g, '&amp;')}"`));
+
+  const same = buildParagraphNote({ docTitle: '论文', page: 1, original: 'same', translation: 'same' });
+  assert.ok(same.html.includes('<blockquote>') === false);
+
+  const items = [
+    { kind: 'paragraph', text: 'orig', translation: '译' },
+    { kind: 'formula', text: 'x < y', translation: '' },
+    { kind: 'paragraph', text: 'only src', translation: '' }
+  ];
+  const page = buildPageNote({
+    docTitle: '论文',
+    page: 4,
+    items,
+    readerLink: 'https://example.test/r',
+    includeOriginal: true
+  });
+  assert.ok(page.html.includes('<h3>论文 · 第 4 页</h3>'));
+  assert.ok(page.html.includes('<blockquote>orig</blockquote>'));
+  assert.ok(page.html.includes('<p>译</p>'));
+  assert.ok(page.html.includes('<pre>x &lt; y</pre>'));
+  assert.ok(page.html.includes('<p>only src</p>'));
+  assert.ok(page.html.includes('回到 PDF 阅读页第 4 页'));
+
+  const doc = buildDocumentNote({
+    docTitle: '整篇论文',
+    pages: [
+      { page: 1, items: [{ kind: 'paragraph', text: 'one', translation: '一' }] },
+      { page: 2, items: [{ kind: 'paragraph', text: 'two', translation: '' }] }
+    ],
+    linkForPage: (pageNo) => `https://example.test/r?page=${pageNo}`,
+    includeOriginal: false
+  });
+  assert.ok(doc.html.includes('<h2>整篇论文</h2>'));
+  assert.ok(doc.html.includes('<h3>第 1 页</h3>'));
+  assert.ok(doc.html.includes('打开 PDF 阅读页第 2 页'));
+  assert.ok(doc.html.includes('page=2'));
+
+  const converted = unitsToNoteItems(
+    [{ kind: 'paragraph', text: 'a', translatable: true }, { kind: 'cell', text: 'b', translatable: true }],
+    ['甲', '']
+  );
+  assert.equal(converted[0].translation, '甲');
+  assert.equal(converted[1].translation, '');
+});
+
+test('阅读模型：搜索区间大小写不敏感且不重叠', () => {
+  const ranges = findMatchRanges('Alpha alpha ALPHA', 'alpha');
+  assert.deepEqual(ranges, [
+    { start: 0, end: 5 },
+    { start: 6, end: 11 },
+    { start: 12, end: 17 }
+  ]);
+  assert.deepEqual(findMatchRanges('aaaa', 'aa'), [{ start: 0, end: 2 }, { start: 2, end: 4 }]);
+  assert.deepEqual(findMatchRanges('Alpha', 'alpha', { caseSensitive: true }), []);
+  assert.deepEqual(findMatchRanges('abc', ''), []);
+  assert.equal(findMatchRanges('a'.repeat(1000), 'a', { limit: 30 }).length, 30);
+});
+
+test('阅读模型：术语表解析支持多种分隔符、注释与去重', () => {
+  const list = parseGlossary([
+    '# 注释行',
+    'attention = 注意力机制',
+    'embedding -> 嵌入',
+    'token: 词元',
+    'token : 重复词元',
+    'mixed => 混合  空格',
+    'invalid line',
+    '  = 空术语',
+    'max = '
+  ].join('\n'));
+  assert.deepEqual(list, [
+    { term: 'attention', target: '注意力机制' },
+    { term: 'embedding', target: '嵌入' },
+    { term: 'token', target: '词元' },
+    { term: 'mixed', target: '混合 空格' }
+  ]);
+  assert.equal(parseGlossary('a=1\nb=2\nc=3', 2).length, 2);
+  assert.equal(formatGlossaryText(list).split('\n').length, 4);
+  assert.ok(formatGlossaryText(list).includes('attention = 注意力机制'));
+});
+
+test('阅读模型：笔记链接白名单只允许 http(s)、mailto 与本扩展阅读页', () => {
+  assert.equal(isAllowedNoteLink('https://example.test/a', 'abcdef'), true);
+  assert.equal(isAllowedNoteLink('http://example.test/a', 'abcdef'), true);
+  assert.equal(isAllowedNoteLink('mailto:someone@example.test', 'abcdef'), true);
+  assert.equal(isAllowedNoteLink('javascript:alert(1)', 'abcdef'), false);
+  assert.equal(isAllowedNoteLink('chrome-extension://abcdef/src/reader/reader.html?page=2', 'abcdef'), true);
+  assert.equal(isAllowedNoteLink('chrome-extension://abcdef/src/popup/popup.html', 'abcdef'), false);
+  assert.equal(isAllowedNoteLink('chrome-extension://otherid/src/reader/reader.html', 'abcdef'), false);
+  assert.equal(isAllowedNoteLink('chrome-extension://abcdef/src/reader/reader.html', ''), false);
+  assert.equal(isAllowedNoteLink('', 'abcdef'), false);
+});
+
+test('PDF 版面：段落与表格单元格带定位框，公式保留矩形列表', () => {
+  const items = [
+    pdfChunk('Abstract', 60, 730, 15),
+    pdfChunk('This paragraph describes the method.', 60, 708, 10),
+    pdfChunk('and continues on the next line.', 60, 696, 10)
+  ];
+  const rows = [
+    ['rule', 'effect'],
+    ['O-Insert', 'context created'],
+    ['O-Retire', 'context removed'],
+    ['O-Remove', 'field dropped'],
+    ['L-Begin', 'fiber started'],
+    ['L-Leave', 'fiber stopped']
+  ];
+  rows.forEach((row, index) => {
+    const y = 660 - index * 16;
+    items.push(pdfChunk(row[0], 60, y, 9));
+    items.push(pdfChunk(row[1], 300, y, 9));
+  });
+  const blocks = groupPageBlocks(items, { width: 612, rotated: false });
+  const table = blocks.find((block) => block.type === 'table');
+  assert.ok(table, '应识别出表格');
+  const cell = table.rows[1][1];
+  assert.ok(cell.rect && typeof cell.rect.x0 === 'number');
+  assert.ok(cell.rect.top > cell.rect.bottom);
+  const paragraphs = blocks.filter((block) => block.type === 'paragraph');
+  assert.ok(paragraphs.length > 0);
+  for (const paragraph of paragraphs) {
+    assert.ok(paragraph.rect, '段落应带定位框');
+    assert.ok(paragraph.rect.x0 <= paragraph.rect.x1);
+    assert.ok(paragraph.rect.top >= paragraph.rect.bottom);
+  }
+});
+
+test('PDF 目录兜底：按字号从正文中挑出标题候选', () => {
+  const items = [
+    pdfChunk('A Large Document Title', 72, 730, 20),
+    pdfChunk('1 Introduction', 72, 690, 15),
+    pdfChunk('Body text line one is here.', 72, 670, 10),
+    pdfChunk('Body text line two is here.', 72, 658, 10),
+    pdfChunk('Body text line three is here.', 72, 646, 10),
+    pdfChunk('2 Method', 72, 620, 15),
+    pdfChunk('Body text line four is here.', 72, 600, 10)
+  ];
+  const headings = extractHeadings(items);
+  assert.deepEqual(headings.map((heading) => heading.text), [
+    'A Large Document Title',
+    '1 Introduction',
+    '2 Method'
+  ]);
+  assert.ok(headings.every((heading) => heading.y > 0 && heading.size > 10));
+  assert.deepEqual(extractHeadings([]), []);
+});
+
+test('翻译提示词：术语表只拼接清洗后的条目，且出现在单段与批量提示中', () => {
+  const glossary = normalizeGlossary([
+    { term: 'attention', target: '注意力机制' },
+    { term: 'bad\nterm', target: '过滤\n换行' },
+    { term: '', target: '无效' }
+  ]);
+  assert.equal(glossary.length, 2);
+  assert.equal(glossary[1].term, 'bad term');
+
+  const single = buildTranslateSystemPrompt({ source: 'en', target: 'zh' }, glossary);
+  assert.ok(single.includes('- attention → 注意力机制'));
+  assert.ok(single.includes('术语表'));
+  assert.equal(single.includes('过滤\n换行'), false);
+
+  const batch = buildBatchTranslateSystemPrompt({ source: 'en', target: 'zh' }, 3, glossary);
+  assert.ok(batch.includes('- attention → 注意力机制'));
+  assert.ok(batch.includes('<<<SEG>>>'));
+
+  const none = buildTranslateSystemPrompt({ source: 'en', target: 'zh' }, []);
+  assert.equal(none.includes('术语表（原文出现'), false);
+});

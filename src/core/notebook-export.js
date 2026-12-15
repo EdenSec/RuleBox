@@ -30,6 +30,25 @@ export function isAllowedImageDataUrl(value) {
   return typeof value === 'string' && IMAGE_DATA_URL.test(value.trim());
 }
 
+/**
+ * 笔记里允许保留的链接：外链只放行 http(s) / mailto；
+ * 本扩展自己的 PDF 阅读页（带页码的深链）也放行，其余 chrome-extension: 地址一律拒绝。
+ */
+export function isAllowedNoteLink(href, extensionId = '') {
+  const value = String(href || '').trim();
+  if (!value) return false;
+  if (SAFE_LINK.test(value)) return true;
+  try {
+    const url = new URL(value);
+    if (url.protocol !== 'chrome-extension:') return false;
+    const id = String(extensionId || (typeof chrome !== 'undefined' ? chrome.runtime?.id : '') || '');
+    if (!id || url.host !== id) return false;
+    return url.pathname === '/src/reader/reader.html';
+  } catch {
+    return false;
+  }
+}
+
 /** 递归清洗节点，返回可插入文档的安全节点 */
 function cleanNode(node, doc) {
   if (node.nodeType === Node.TEXT_NODE) return doc.createTextNode(node.nodeValue);
@@ -64,7 +83,7 @@ function cleanNode(node, doc) {
   const out = doc.createElement(tag);
   if (tag === 'A') {
     const href = (node.getAttribute('href') || '').trim();
-    if (SAFE_LINK.test(href)) {
+    if (isAllowedNoteLink(href)) {
       out.setAttribute('href', href);
       out.setAttribute('target', '_blank');
       out.setAttribute('rel', 'noopener noreferrer');
@@ -137,7 +156,7 @@ export function htmlToPlainText(html, options = {}) {
         // 纯文本里链接只剩文字就断了，把地址补在括号里
         const href = String(child.getAttribute('href') || '').trim();
         const text = walk(child, list);
-        out += href && SAFE_LINK.test(href) && !text.includes(href) ? `${text} (${href})` : text;
+        out += href && isAllowedNoteLink(href) && !text.includes(href) ? `${text} (${href})` : text;
         continue;
       }
       // 每层列表单独计数：嵌套列表的序号不能接着外层的编号往下排

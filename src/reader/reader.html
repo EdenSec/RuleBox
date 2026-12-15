@@ -29,11 +29,28 @@
           <option value="ai">AI 精翻</option>
         </select>
       </label>
+      <button id="btn-outline" class="rb-btn rb-btn--sm" type="button" aria-pressed="false">目录</button>
+      <button id="btn-search" class="rb-btn rb-btn--sm" type="button" aria-pressed="false">搜索</button>
       <button id="btn-bilingual" class="rb-btn rb-btn--sm" type="button" aria-pressed="false">显示原文</button>
       <button id="btn-text-only" class="rb-btn rb-btn--sm" type="button" aria-pressed="false"
         title="隐藏公式与表格碎片，只读正文">只看正文</button>
       <button id="btn-retry" class="rb-btn rb-btn--sm" type="button">重新翻译</button>
       <button id="btn-stop" class="rb-btn rb-btn--sm rb-btn--danger" type="button" hidden>停止</button>
+      <button id="btn-translate-all" class="rb-btn rb-btn--sm" type="button">整篇翻译</button>
+      <div class="rb-reader-menu-wrap">
+        <button id="btn-tools" class="rb-btn rb-btn--sm" type="button" aria-haspopup="menu"
+          aria-expanded="false">工具 ▾</button>
+        <div id="tools-menu" class="rb-reader-menu" role="menu" hidden>
+          <button class="rb-reader-menu-item" type="button" role="menuitem" data-tool="save-page">存入笔记（本页）</button>
+          <button class="rb-reader-menu-item" type="button" role="menuitem" data-tool="save-doc">存入笔记（整篇）</button>
+          <button class="rb-reader-menu-item" type="button" role="menuitem" data-tool="export">导出译文…</button>
+          <button class="rb-reader-menu-item" type="button" role="menuitem" data-tool="glossary">术语表…</button>
+          <button class="rb-reader-menu-item" type="button" role="menuitem" data-tool="copy-page-image">复制本页原图</button>
+          <button class="rb-reader-menu-item" type="button" role="menuitem" data-tool="print">打印本页</button>
+          <button class="rb-reader-menu-item" type="button" role="menuitem" data-tool="open-local">打开本地 PDF</button>
+        </div>
+      </div>
+      <input id="local-file" type="file" accept="application/pdf,.pdf" hidden>
     </div>
   </header>
 
@@ -59,21 +76,67 @@
     <span id="reader-status" class="rb-reader-status" role="status" aria-live="polite"></span>
   </div>
 
-  <main class="rb-reader-body">
-    <section class="rb-reader-pane rb-reader-pane--src" aria-label="PDF 原页">
-      <div id="canvas-host" class="rb-reader-canvas-host"></div>
-    </section>
-    <section class="rb-reader-pane rb-reader-pane--dst" aria-label="本页译文">
-      <div id="paragraphs" class="rb-reader-paragraphs"></div>
-      <div id="reader-hint" class="rb-reader-hint">
-        正在准备阅读器…如果一直停在这里，请把浏览器升级到最新版后重试。
+  <div id="search-bar" class="rb-reader-search" hidden>
+    <input id="search-input" class="rb-input rb-reader-search-input" type="search" placeholder="搜索本页译文或原文（回车下一个）"
+      aria-label="搜索本页">
+    <span id="search-count" class="rb-reader-search-count">0 / 0</span>
+    <button id="search-prev" class="rb-btn rb-btn--sm" type="button" title="上一处（Shift+Enter）">上一个</button>
+    <button id="search-next" class="rb-btn rb-btn--sm" type="button" title="下一处（Enter）">下一个</button>
+    <button id="search-close" class="rb-btn rb-btn--sm rb-btn--ghost" type="button" aria-label="关闭搜索">关闭</button>
+  </div>
+
+  <div id="doc-progress" class="rb-reader-progress" hidden>
+    <span id="doc-progress-text" class="rb-reader-progress-text"></span>
+    <div class="rb-reader-progress-actions">
+      <button id="doc-pause" class="rb-btn rb-btn--sm" type="button">暂停</button>
+      <button id="doc-stop" class="rb-btn rb-btn--sm rb-btn--danger" type="button">停止</button>
+      <button id="doc-save" class="rb-btn rb-btn--sm" type="button" hidden>存入笔记</button>
+      <button id="doc-close" class="rb-btn rb-btn--sm rb-btn--ghost" type="button" hidden>收起</button>
+    </div>
+  </div>
+
+  <div class="rb-reader-layout">
+    <aside id="outline-panel" class="rb-reader-side" aria-label="文档目录" hidden>
+      <div class="rb-reader-side-head">
+        <span class="rb-reader-side-title">目录</span>
+        <button id="outline-close" class="rb-btn rb-btn--sm rb-btn--ghost" type="button">关闭</button>
       </div>
-    </section>
-  </main>
+      <div id="outline-list" class="rb-reader-outline"></div>
+    </aside>
+
+    <main class="rb-reader-body">
+      <section class="rb-reader-pane rb-reader-pane--src" aria-label="PDF 原页">
+        <div id="canvas-host" class="rb-reader-canvas-host"></div>
+        <div id="src-empty" class="rb-reader-hint" hidden></div>
+      </section>
+      <section class="rb-reader-pane rb-reader-pane--dst" aria-label="本页译文">
+        <div id="paragraphs" class="rb-reader-paragraphs"></div>
+        <div id="reader-hint" class="rb-reader-hint">
+          正在准备阅读器…如果一直停在这里，请把浏览器升级到最新版后重试。
+        </div>
+      </section>
+    </main>
+  </div>
 
   <div id="reader-notice" class="rb-reader-notice" hidden>
     <span id="reader-notice-text"></span>
     <button id="reader-notice-action" class="rb-btn rb-btn--sm" type="button" hidden></button>
+  </div>
+
+  <div id="reader-toast" class="rb-reader-toast" role="status" aria-live="polite" hidden></div>
+
+  <div id="reader-dialog" class="rb-reader-dialog" hidden>
+    <div class="rb-reader-dialog-card" role="dialog" aria-modal="true" aria-labelledby="reader-dialog-title">
+      <div class="rb-reader-dialog-head">
+        <span id="reader-dialog-title" class="rb-reader-dialog-title"></span>
+        <button id="reader-dialog-close" class="rb-btn rb-btn--sm rb-btn--ghost" type="button">关闭</button>
+      </div>
+      <div id="reader-dialog-body" class="rb-reader-dialog-body"></div>
+    </div>
+  </div>
+
+  <div id="drop-overlay" class="rb-reader-drop" hidden>
+    <div class="rb-reader-drop-box">松开鼠标打开这个 PDF（只在本机解析）</div>
   </div>
 
   <script type="module" src="reader.js"></script>

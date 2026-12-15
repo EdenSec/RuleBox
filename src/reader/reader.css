@@ -11,6 +11,10 @@ body {
   overflow: hidden;
 }
 
+[hidden] {
+  display: none !important;
+}
+
 /* ---------------- 顶部工具条 ---------------- */
 
 .rb-reader-head {
@@ -57,6 +61,13 @@ body {
   align-items: center;
   gap: 8px;
   flex: 0 0 auto;
+}
+
+/* 目录、搜索、双语、只看正文这类开关按钮：开启时给出明确的按下状态 */
+.rb-reader-actions .rb-btn[aria-pressed="true"] {
+  color: var(--rb-accent);
+  border-color: var(--rb-accent);
+  background: var(--rb-accent-weak);
 }
 
 .rb-reader-field {
@@ -197,14 +208,88 @@ body {
 
 /* ---------------- 阅读区 ---------------- */
 
+.rb-reader-layout {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+
 .rb-reader-body {
   flex: 1 1 auto;
+  min-width: 0;
   min-height: 0;
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 12px;
   padding: 12px;
   overflow: hidden;
+}
+
+/* 目录侧栏 */
+.rb-reader-side {
+  flex: 0 0 264px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-right: 1px solid var(--rb-border);
+  background: var(--rb-bg-elev);
+}
+
+.rb-reader-side-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--rb-border);
+}
+
+.rb-reader-side-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--rb-fg-muted);
+}
+
+.rb-reader-outline {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.rb-reader-outline-item {
+  display: block;
+  width: 100%;
+  padding: 6px 8px;
+  border: none;
+  border-radius: var(--rb-radius-sm);
+  background: transparent;
+  color: var(--rb-fg);
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.rb-reader-outline-item:hover {
+  background: var(--rb-bg-hover);
+}
+
+.rb-reader-outline-item.is-current {
+  color: var(--rb-accent);
+  background: var(--rb-accent-weak);
+}
+
+.rb-reader-outline-note {
+  padding: 8px 10px;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--rb-fg-muted);
 }
 
 .rb-reader-pane {
@@ -222,15 +307,42 @@ body {
   display: block;
 }
 
+.rb-reader-canvas-wrap {
+  position: relative;
+  display: table;
+  margin: 0 auto;
+}
+
 .rb-reader-canvas-host canvas {
   display: block;
   /* 宽度由脚本按栏宽与缩放算好，放大后允许横向滚动，不能再被 100% 卡回去 */
   max-width: none;
-  margin: 0 auto;
   height: auto;
   border-radius: var(--rb-radius-sm);
   background: #ffffff;
   box-shadow: var(--rb-shadow-sm);
+}
+
+/* 段落 ↔ 原文页定位高亮：覆盖在渲染后的 canvas 上，不改变文档流 */
+.rb-reader-highlight {
+  position: absolute;
+  pointer-events: none;
+  border: 2px solid var(--rb-accent);
+  border-radius: 2px;
+  background: var(--rb-accent-weak);
+}
+
+.rb-reader-highlight.is-flashing {
+  animation: rb-highlight-pulse 0.9s ease-out;
+}
+
+@keyframes rb-highlight-pulse {
+  from {
+    box-shadow: 0 0 0 6px var(--rb-accent-weak);
+  }
+  to {
+    box-shadow: 0 0 0 0 transparent;
+  }
 }
 
 /* ---------------- 段落 ---------------- */
@@ -241,8 +353,62 @@ body {
 }
 
 .rb-para {
-  padding: 9px 0;
+  position: relative;
+  padding: 9px 8px;
   border-bottom: 1px dashed var(--rb-border);
+  border-left: 2px solid transparent;
+  border-radius: var(--rb-radius-sm);
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.rb-para.is-translatable:hover {
+  background: var(--rb-bg-elev-2);
+}
+
+.rb-para.is-active {
+  border-left-color: var(--rb-accent);
+  background: var(--rb-bg-elev-2);
+}
+
+.rb-para.is-search-hit {
+  border-left-color: var(--rb-warn);
+}
+
+.rb-para-actions {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  display: flex;
+  gap: 4px;
+  padding: 2px;
+  border-radius: var(--rb-radius-sm);
+  background: var(--rb-bg-elev);
+  border: 1px solid var(--rb-border);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
+}
+
+.rb-para:hover .rb-para-actions,
+.rb-para:focus-within .rb-para-actions,
+.rb-para.is-active .rb-para-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.rb-para-action {
+  padding: 2px 6px;
+  border: none;
+  border-radius: var(--rb-radius-sm);
+  background: transparent;
+  color: var(--rb-fg-muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.rb-para-action:hover {
+  background: var(--rb-bg-hover);
+  color: var(--rb-fg);
 }
 
 /* 表格：按原页的行列还原，窄屏横向滚动，不把单元格拆成一段段文字 */
@@ -297,6 +463,19 @@ body {
 
 .rb-cell.is-translated {
   color: var(--rb-fg);
+}
+
+/* 双向高亮：点击原页命中表格单元格或公式块时给出同款强调边 */
+.rb-cell.is-active,
+.rb-block-formula.is-active {
+  box-shadow: inset 0 0 0 1px var(--rb-accent);
+}
+
+/* CSS Highlight API 不可用时的降级标记：给当前命中所在的块加轮廓 */
+.rb-para.is-search-current,
+.rb-cell.is-search-current,
+.rb-block-formula.is-search-current {
+  box-shadow: inset 0 0 0 1px var(--rb-warn);
 }
 
 /* 公式与表格碎片：合并成一个可折叠的等宽块 */
@@ -487,6 +666,295 @@ body:not(.is-bilingual) .rb-para-src {
   }
 }
 
+/* ---------------- 工具菜单 ---------------- */
+
+.rb-reader-menu-wrap {
+  position: relative;
+}
+
+.rb-reader-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 30;
+  min-width: 188px;
+  display: flex;
+  flex-direction: column;
+  padding: 4px;
+  border: 1px solid var(--rb-border);
+  border-radius: var(--rb-radius);
+  background: var(--rb-bg-elev);
+  box-shadow: var(--rb-shadow-md, var(--rb-shadow-sm));
+}
+
+.rb-reader-menu-item {
+  display: block;
+  width: 100%;
+  padding: 7px 10px;
+  border: none;
+  border-radius: var(--rb-radius-sm);
+  background: transparent;
+  color: var(--rb-fg);
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.rb-reader-menu-item:hover {
+  background: var(--rb-bg-hover);
+}
+
+/* ---------------- 本页搜索 ---------------- */
+
+.rb-reader-search {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--rb-border);
+  background: var(--rb-bg-elev);
+}
+
+.rb-reader-search-input {
+  flex: 1 1 auto;
+  max-width: 380px;
+  padding: 5px 8px;
+  font-size: 12px;
+}
+
+.rb-reader-search-count {
+  flex: 0 0 auto;
+  font-family: var(--rb-mono);
+  font-size: 11px;
+  color: var(--rb-fg-muted);
+  white-space: nowrap;
+}
+
+::highlight(rb-search) {
+  background-color: var(--rb-warn-weak);
+}
+
+::highlight(rb-search-current) {
+  background-color: var(--rb-warn);
+  color: var(--rb-bg);
+}
+
+/* ---------------- 整篇翻译进度 ---------------- */
+
+.rb-reader-progress {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--rb-border);
+  background: var(--rb-bg-elev-2);
+  font-size: 12px;
+}
+
+.rb-reader-progress-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--rb-fg);
+}
+
+.rb-reader-progress-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+/* ---------------- 轻提示 ---------------- */
+
+.rb-reader-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  z-index: 60;
+  transform: translateX(-50%);
+  max-width: min(440px, calc(100vw - 32px));
+  padding: 8px 14px;
+  border: 1px solid var(--rb-border);
+  border-radius: var(--rb-radius);
+  background: var(--rb-bg-elev-2);
+  color: var(--rb-fg);
+  font-size: 12px;
+  line-height: 1.6;
+  text-align: center;
+  overflow-wrap: anywhere;
+  box-shadow: var(--rb-shadow-md, var(--rb-shadow-sm));
+}
+
+.rb-reader-toast[data-kind="danger"] {
+  border-color: var(--rb-danger);
+  color: var(--rb-danger);
+}
+
+/* ---------------- 弹窗 ---------------- */
+
+.rb-reader-dialog {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(0, 0, 0, 0.55);
+}
+
+.rb-reader-dialog-card {
+  display: flex;
+  flex-direction: column;
+  width: min(560px, 100%);
+  max-height: 82vh;
+  border: 1px solid var(--rb-border);
+  border-radius: var(--rb-radius);
+  background: var(--rb-bg-elev);
+  box-shadow: var(--rb-shadow-md, var(--rb-shadow-sm));
+  overflow: hidden;
+}
+
+.rb-reader-dialog-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--rb-border);
+}
+
+.rb-reader-dialog-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.rb-reader-dialog-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 14px;
+  font-size: 12.5px;
+  line-height: 1.7;
+  color: var(--rb-fg-muted);
+}
+
+.rb-reader-dialog-body p {
+  margin: 0 0 8px;
+}
+
+.rb-reader-textarea {
+  width: 100%;
+  min-height: 190px;
+  padding: 10px;
+  border: 1px solid var(--rb-border);
+  border-radius: var(--rb-radius-sm);
+  background: var(--rb-bg-input);
+  color: var(--rb-fg);
+  font-family: var(--rb-mono);
+  font-size: 12px;
+  line-height: 1.7;
+  resize: vertical;
+}
+
+.rb-reader-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.rb-reader-export-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 0;
+  border-bottom: 1px dashed var(--rb-border);
+}
+
+.rb-reader-export-row:last-child {
+  border-bottom: none;
+}
+
+.rb-reader-export-label {
+  flex: 1 1 100%;
+  font-size: 12px;
+  color: var(--rb-fg);
+}
+
+/* ---------------- 拖入本地 PDF ---------------- */
+
+.rb-reader-drop {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(0, 0, 0, 0.62);
+  pointer-events: none;
+}
+
+.rb-reader-drop-box {
+  padding: 18px 26px;
+  border: 1px dashed var(--rb-accent);
+  border-radius: var(--rb-radius);
+  background: var(--rb-bg-elev);
+  color: var(--rb-fg);
+  font-size: 13px;
+  text-align: center;
+}
+
+@media (hover: none) {
+  .rb-para-actions {
+    position: static;
+    margin-top: 6px;
+    width: fit-content;
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+@media (max-width: 900px) {
+  .rb-reader-side {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 25;
+    width: min(300px, 82vw);
+    box-shadow: var(--rb-shadow-md, var(--rb-shadow-sm));
+  }
+
+  .rb-reader-search {
+    padding: 8px 10px;
+    flex-wrap: wrap;
+  }
+
+  .rb-reader-search-input {
+    max-width: none;
+    flex: 1 1 180px;
+  }
+
+  .rb-reader-progress {
+    padding: 8px 10px;
+    flex-wrap: wrap;
+  }
+
+  .rb-reader-progress-text {
+    flex: 1 1 100%;
+  }
+}
+
 @media (max-width: 520px) {
   .rb-reader-doc-title {
     font-size: 12px;
@@ -504,5 +972,94 @@ body:not(.is-bilingual) .rb-para-src {
   .rb-para-dst {
     font-size: 13.5px;
     line-height: 1.72;
+  }
+
+  .rb-reader-menu {
+    right: auto;
+    left: 0;
+    max-width: calc(100vw - 24px);
+  }
+}
+
+/* ---------------- 打印 ---------------- */
+
+@media print {
+  html,
+  body {
+    height: auto;
+    overflow: visible;
+    background: #ffffff;
+    color: #000000;
+  }
+
+  .rb-reader-head,
+  .rb-reader-bar,
+  .rb-reader-search,
+  .rb-reader-progress,
+  .rb-reader-side,
+  .rb-reader-notice,
+  .rb-reader-toast,
+  .rb-reader-dialog,
+  .rb-reader-drop,
+  .rb-para-actions,
+  .rb-reader-highlight {
+    display: none !important;
+  }
+
+  .rb-reader-layout,
+  .rb-reader-body {
+    display: block;
+    overflow: visible;
+    padding: 0;
+  }
+
+  .rb-reader-pane {
+    overflow: visible;
+    padding: 0;
+    margin-bottom: 16px;
+    border: none;
+    border-radius: 0;
+    background: #ffffff;
+  }
+
+  .rb-reader-pane--src {
+    break-after: page;
+  }
+
+  .rb-reader-canvas-wrap {
+    display: block;
+    margin: 0;
+  }
+
+  .rb-reader-canvas-host canvas {
+    max-width: 100%;
+    height: auto;
+    box-shadow: none;
+  }
+
+  .rb-reader-paragraphs {
+    display: block;
+  }
+
+  .rb-para {
+    background: transparent !important;
+    border-left: none;
+    border-bottom: 1px solid #cccccc;
+  }
+
+  .rb-para-dst,
+  .rb-cell,
+  .rb-para--raw .rb-para-dst {
+    color: #000000;
+    background: transparent;
+  }
+
+  .rb-para-src {
+    color: #444444;
+  }
+
+  .rb-table,
+  .rb-table-wrap {
+    break-inside: avoid;
   }
 }

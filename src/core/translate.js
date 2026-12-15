@@ -347,8 +347,35 @@ const TRANSLATE_RULES = [
   '6. 译文中可能出现 ⟦M1⟧、⟦M2⟧ 这样的占位符，它们代表数学符号或公式，必须原样保留，不要翻译、改写或调换顺序。'
 ];
 
+/** 术语表条目清洗：去掉换行与控制字符，限制长度与条数，避免把用户输入拼成指令 */
+export function normalizeGlossary(glossary, max = 60) {
+  const list = Array.isArray(glossary) ? glossary : [];
+  const seen = new Set();
+  const out = [];
+  for (const item of list) {
+    const term = String(item?.term ?? '').replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60);
+    const target = String(item?.target ?? '').replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60);
+    if (!term || !target) continue;
+    const key = term.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ term, target });
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+/** 术语表提示词片段：仅 AI 精翻生效，本地离线模型不接受自定义提示词 */
+export function formatGlossaryPrompt(glossary) {
+  const list = normalizeGlossary(glossary);
+  if (!list.length) return '';
+  return `\n\n术语表（原文出现下列术语时必须使用指定译名，其余部分仍按上述要求翻译）：\n${list
+    .map((item) => `- ${item.term} → ${item.target}`)
+    .join('\n')}`;
+}
+
 /** 单段翻译的系统提示词 */
-export function buildTranslateSystemPrompt(direction) {
+export function buildTranslateSystemPrompt(direction, glossary = null) {
   const target = direction.target === 'en' ? '英文' : '简体中文';
   const source = direction.source === 'en' ? '英文' : '中文';
   return [
@@ -356,7 +383,7 @@ export function buildTranslateSystemPrompt(direction) {
     '',
     '要求：',
     ...TRANSLATE_RULES
-  ].join('\n');
+  ].join('\n') + formatGlossaryPrompt(glossary);
 }
 
 /**
@@ -364,7 +391,7 @@ export function buildTranslateSystemPrompt(direction) {
  * 论文一篇几十页时，逐段请求会很快打满每日请求上限，因此把多段合并成一次请求，
  * 用固定标记分隔，要求模型原样保留段落数与顺序。
  */
-export function buildBatchTranslateSystemPrompt(direction, count) {
+export function buildBatchTranslateSystemPrompt(direction, count, glossary = null) {
   const target = direction.target === 'en' ? '英文' : '简体中文';
   const source = direction.source === 'en' ? '英文' : '中文';
   return [
@@ -374,7 +401,7 @@ export function buildBatchTranslateSystemPrompt(direction, count) {
     '输出要求：',
     `0. 逐段翻译，段与段之间也用单独一行的 ${BATCH_SEPARATOR} 分隔，分段数量与顺序必须与原文完全一致，不要合并、不要拆分、不要遗漏，不要给每段加编号。`,
     ...TRANSLATE_RULES
-  ].join('\n');
+  ].join('\n') + formatGlossaryPrompt(glossary);
 }
 
 /**
@@ -405,25 +432,25 @@ export function planTextBatches(texts, max = AI_BATCH_CHARS) {
  * 复用扩展的 AI 请求通道，遵守其频率限制、额度与超时设置，
  * 不支持 AI 时由调用方先做可用性判断并给出引导。
  */
-export async function translateAI({ settings, text, direction, signal, onDelta }) {
+export async function translateAI({ settings, text, direction, signal, onDelta, glossary = null }) {
   const dir = direction || detectDirection(text);
   const guarded = protectMath(text);
   const answer = await requestAI({
     settings,
-    systemPrompt: buildTranslateSystemPrompt(dir),
+    systemPrompt: buildTranslateSystemPrompt(dir, glossary),
     question: guarded.text,
     history: [],
     signal,
     onDelta
   });
   if (!placeholdersIntact(answer, guarded.tokens.length)) {
-    return translateSegmentsByAI({ settings, text, direction: dir, signal });
+    return translateSegmentsByAI({ settings, text, direction: dir, signal, glossary });
   }
   return restoreMath(answer, guarded.tokens);
 }
 
 /** 占位符没保住时的兜底：把正文片段当成一批短段重新翻 */
-async function translateSegmentsByAI({ settings, text, direction, signal, depth = 0 }) {
+async function translateSegmentsByAI({ settings, text, direction, signal, glossary = null, depth = 0 }) {
   const parts = splitMathSegments(text);
   const pieces = parts
     .filter((part) => !part.math && String(part.text || '').trim())
@@ -431,7 +458,7 @@ async function translateSegmentsByAI({ settings, text, direction, signal, depth 
   if (!pieces.length) return parts.map((part) => part.text).join('');
   // 片段里已经没有公式，再失败就不再往下兜底，避免请求无限套娃
   if (depth > 0) return parts.map((part) => part.text).join('');
-  const translated = await translateAIBatch({ settings, texts: pieces, direction, signal, depth: depth + 1 });
+  const translated = await translateAIBatch({ settings, texts: pieces, direction, signal, glossary, depth: depth + 1 });
   return joinMathSegments(parts, translated);
 }
 
@@ -440,7 +467,7 @@ async function translateSegmentsByAI({ settings, text, direction, signal, depth 
  * 段数对不上说明模型合并或漏掉了段落，抛 BatchFormatError 交给调用方逐段兜底，
  * 宁可多花几次请求，也不能把错位的译文贴到别的段落上。
  */
-export async function translateAIBatch({ settings, texts, direction, signal, depth = 0 }) {
+export async function translateAIBatch({ settings, texts, direction, signal, depth = 0, glossary = null }) {
   const list = (texts || []).map((text) => String(text || ''));
   if (!list.length) return [];
   const dir = direction || detectDirection(list.join('\n'));
@@ -448,7 +475,7 @@ export async function translateAIBatch({ settings, texts, direction, signal, dep
   const guarded = list.map((text) => protectMath(text));
   const answer = await requestAI({
     settings,
-    systemPrompt: buildBatchTranslateSystemPrompt(dir, list.length),
+    systemPrompt: buildBatchTranslateSystemPrompt(dir, list.length, glossary),
     question: guarded.map((item) => item.text).join(`\n${BATCH_SEPARATOR}\n`),
     history: [],
     signal
@@ -488,7 +515,7 @@ export async function translateAIBatch({ settings, texts, direction, signal, dep
 
   let segmentTranslations = [];
   try {
-    segmentTranslations = await translateAIBatch({ settings, texts: pieces, direction: dir, signal, depth: depth + 1 });
+    segmentTranslations = await translateAIBatch({ settings, texts: pieces, direction: dir, signal, depth: depth + 1, glossary });
   } catch {
     // 追加请求失败时保留原文，好过把错位的译文贴出去
     segmentTranslations = [];
