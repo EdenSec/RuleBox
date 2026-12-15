@@ -2,7 +2,7 @@
 
 <div align="center">
 
-![Version](https://img.shields.io/badge/version-2.11.1-blue) ![Chrome](https://img.shields.io/badge/Chrome-116%2B-green) ![Edge](https://img.shields.io/badge/Edge-116%2B-green) ![Manifest](https://img.shields.io/badge/Manifest-V3-3fb950) ![License](https://img.shields.io/badge/license-MIT-3fb950) ![Build](https://img.shields.io/badge/build-none-3fb950) ![Backend](https://img.shields.io/badge/backend-none-3fb950) ![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)
+![Version](https://img.shields.io/badge/version-2.11.2-blue) ![Chrome](https://img.shields.io/badge/Chrome-116%2B-green) ![Edge](https://img.shields.io/badge/Edge-116%2B-green) ![Manifest](https://img.shields.io/badge/Manifest-V3-3fb950) ![License](https://img.shields.io/badge/license-MIT-3fb950) ![Build](https://img.shields.io/badge/build-none-3fb950) ![Backend](https://img.shields.io/badge/backend-none-3fb950) ![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)
 
 **面向网络安全工程师的浏览器速取面板** — 测绘语法、安全测试 Payload、聚合查询、AI 助手、中英翻译、加解密工具箱、笔记本与 GitHub 图片预览，收进一个面板，一键复制。
 
@@ -32,6 +32,13 @@
 - 🖼️ **GitHub 图片预览**：在 GitHub 的 README、Issue、PR、Wiki 与 Gist 里点图片就地放大，不再跳到图片地址或 blob 页；支持滚轮 / 双指缩放、拖拽、旋转、同页多图切换与缩略图条、下载、复制地址和键盘快捷键，界面跟 GitHub 暗色阅读节奏一致；点文字按钮识别图中文字后可划选复制或翻译，右侧面板还能直接改、全选、复制识别出的全文；同样可以在图上标注、抠图改字与打码后导出
 
 目前内置 **963 条语法、540 条 Payload、20 条 AI 提示词**，全部可搜索、可筛选、可收藏。
+
+### v2.11.2 修复：笔记链接直达对照阅读、划词高亮不再丢
+
+- **笔记本里的 PDF 链接直接进对照阅读**：点笔记中指向 `.pdf` 的地址，打开的是左侧原页、右侧译文的阅读页，而不是浏览器内置阅读器；悬停时会说明去向
+- **阅读页回链可以点了**：从阅读页存进笔记的「原文第 N 页」链接之前点了没反应（扩展页地址被当成普通链接拦下），现在会重新打开同一篇文档并回到对应页码
+- **划词高亮不再消失**：翻页、缩放、调整窗口时原页会重画，覆盖层随之重建，之前选中的原文词框会一起消失；现在重画后自动补回，且不会把阅读位置拽走
+- **回归测试覆盖**：用多页论文（双栏正文、矢量插图、表格、无文字扫描页）与模拟翻译接口跑了 31 项端到端检查，覆盖首屏速度、翻页、划选定位、目录、搜索、整篇任务、缓存恢复、深链、缩放平移、双语、打印、窄屏与平板、扫描页 OCR 引导、加密与 404 提示、笔记本链接与面板入口
 
 ### v2.11.1 改进：PDF 阅读提速、划词定位、译文保留插图
 

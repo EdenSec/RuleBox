@@ -1636,7 +1636,7 @@ function currentSelectionInfo() {
  * 译文与原文没有词级对齐数据，这里先按句子配对、句内按字符比例反推原文区间，
  * 再取与该区间重叠的单词框，做到“划哪个词、原页亮哪个词”的近似定位。
  */
-function applySelectionHighlight() {
+function applySelectionHighlight({ center = true } = {}) {
   const entry = state.pages.get(state.pageNo);
   const info = state.canvasInfo;
   if (!entry || !info?.words) {
@@ -1673,13 +1673,13 @@ function applySelectionHighlight() {
     placeBoxes(info.words, fallback, 'rb-reader-words-box');
     if (fallback.length) {
       if (isNarrow()) setView('src');
-      centerOnBoxes(fallback);
+      if (center) centerOnBoxes(fallback);
     }
     return;
   }
   placeBoxes(info.words, boxes, 'rb-reader-words-box');
   if (isNarrow()) setView('src');
-  centerOnBoxes(boxes);
+  if (center) centerOnBoxes(boxes);
 }
 
 function clearActiveUnit() {
@@ -1773,6 +1773,11 @@ async function renderCanvas(pageNo) {
   // 原页画完就能裁图块：即使文字还在解析，插图也不会一直空着
   const entry = state.pages.get(pageNo);
   if (entry) fillFigureImages(entry, canvas, renderViewport);
+
+  // 翻页、缩放、改窗口都会重画原页，覆盖层是新建的：
+  // 把仍然有效的划选高亮补回来，否则用户选中的词框会在重绘后凭空消失。
+  // 这里不重新滚动定位，避免重绘把用户的阅读位置拽走。
+  applySelectionHighlight({ center: false });
 
   if (state.activeUnit && state.activeUnit.pageNo === pageNo) {
     updateCanvasHighlight();

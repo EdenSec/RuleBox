@@ -37,6 +37,7 @@ import {
   linkifyPlainUrl,
   revealLinkAddress
 } from '../core/notebook-export.js';
+import { buildReaderPath } from '../core/reader-model.js';
 
 const ALLOWED_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
@@ -53,6 +54,60 @@ const DRAFT_DELAY = 600;
 
 function emptyNote() {
   return { id: '', title: '', html: '', text: '', createdAt: 0, updatedAt: 0 };
+}
+
+/**
+ * 判断链接是不是本扩展的对照阅读页。
+ * 笔记里的原文出处由阅读页生成，点击后要回到同一个阅读页，
+ * 不能交给浏览器当普通地址处理（扩展页地址会被拦下，表现为点了没反应）。
+ */
+function isReaderLink(href) {
+  try {
+    const url = new URL(String(href || ''));
+    if (url.protocol !== 'chrome-extension:') return false;
+    const id = String(chrome?.runtime?.id || '');
+    return Boolean(id) && url.host === id && url.pathname === '/src/reader/reader.html';
+  } catch {
+    return false;
+  }
+}
+
+/** 直接指向 PDF 的链接：点击时转成对照阅读，避免落到浏览器内置阅读器 */
+function isPdfLink(href) {
+  const value = String(href || '');
+  if (!/^https?:\/\//i.test(value)) return false;
+  return /\.pdf(?:[?#]|$)/i.test(value);
+}
+
+/** 笔记本里点链接的统一出口：PDF 与阅读页深链都走对照阅读，其余按普通链接打开 */
+function openNoteLink(href) {
+  let target = String(href || '').trim();
+  if (!target) return;
+  if (isPdfLink(target)) {
+    try {
+      target = chrome.runtime.getURL(buildReaderPath({ src: target }));
+    } catch {
+      return;
+    }
+  }
+  if (chrome?.tabs?.create) void chrome.tabs.create({ url: target });
+  else window.open(target, '_blank', 'noopener');
+}
+
+/** 悬停说明链接去向，避免“看起来能点却不知道点去哪” */
+function noteLinkHint(href) {
+  if (isReaderLink(href)) return '在对照阅读中打开，可回到原文页码';
+  if (isPdfLink(href)) return '这篇 PDF 会在对照阅读中打开';
+  return '';
+}
+
+/** 给阅读态里的链接补上去向说明；只改提示，不改正文与保存内容 */
+function decorateNoteLinks(root) {
+  if (!root) return;
+  root.querySelectorAll('a[href]').forEach((anchor) => {
+    const hint = noteLinkHint(anchor.getAttribute('href'));
+    if (hint) anchor.title = hint;
+  });
 }
 
 export function createNotebook() {
@@ -948,17 +1003,17 @@ export function createNotebook() {
       openNoteImage(image);
     });
 
-    // 点击链接：编辑时按住 Ctrl / Cmd 再点才跳转，阅读模式直接打开
+    // 点击链接：编辑时按住 Ctrl / Cmd 再点才跳转，阅读模式直接打开。
+    // PDF 与阅读页深链统一交给 openNoteLink，转成对照阅读而不是浏览器内置阅读器。
     editor.addEventListener('click', (event) => {
       const anchor = event.target instanceof Element ? event.target.closest('a[href]') : null;
       if (!anchor || !editor.contains(anchor)) return;
       if (editing && !(event.ctrlKey || event.metaKey)) return;
       const href = String(anchor.getAttribute('href') || '').trim();
-      if (!/^https?:\/\//i.test(href)) return;
+      if (!isReaderLink(href) && !/^https?:\/\//i.test(href)) return;
       event.preventDefault();
       event.stopPropagation();
-      if (chrome?.tabs?.create) void chrome.tabs.create({ url: href });
-      else window.open(href, '_blank', 'noopener');
+      openNoteLink(href);
     });
 
     // 点击兜底：光标落在代码块里、而点击位置在代码块下边缘以外时，主动退出去。
@@ -1396,6 +1451,7 @@ export function createNotebook() {
     let normalized = normalizeCodeBlocks(editor);
     if (ensureCodeBlockNeighbors()) normalized = true;
     if (normalized) current.html = editor.innerHTML;
+    decorateNoteLinks(editor);
     dirty = false;
     deleteButton.hidden = !current.id;
     refreshStatus();
