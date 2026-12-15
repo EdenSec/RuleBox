@@ -19,7 +19,7 @@
 import * as pdfjsLib from '../../vendor/pdfjs/pdf.min.mjs';
 import { getSettings } from '../core/storage.js';
 import { applyTheme } from '../ui/theme.js';
-import { groupPageBlocks, extractHeadings, isTranslatable } from '../core/pdf-text.js';
+import { groupPageBlocks, extractHeadings, isTranslatable, toLines } from '../core/pdf-text.js';
 import {
   translateLocal,
   translateAI,
@@ -48,7 +48,10 @@ import {
   findMatchRanges,
   parseGlossary,
   formatGlossaryText,
-  unitsToNoteItems
+  unitsToNoteItems,
+  mapSelectionToSource,
+  wordsInRange,
+  mergeFigureBoxes
 } from '../core/reader-model.js';
 import {
   getReaderPrefs,
@@ -77,10 +80,11 @@ const MAX_PDF_BYTES = 200 * 1024 * 1024;
 /** 推断目录时最多扫描的页数与条目数 */
 const OUTLINE_SCAN_PAGES = 60;
 const OUTLINE_MAX_ITEMS = 150;
+/** 跨文档共用的术语表存放位置 */
+const GLOSSARY_KEY = 'rb.readerGlossary';
 
 const state = {
-  src: '',
-  localFile: null,
+  src: '',  localFile: null,
   fileName: '',
   doc: null,
   numPages: 0,
@@ -89,6 +93,8 @@ const state = {
   settings: null,
   direction: { source: 'en', target: 'zh', label: '英文 → 中文' },
   glossary: [],
+  /** 跨文档共用的术语表：换一篇论文也沿用同一套译名 */
+  sharedGlossary: [],
   /** 页码 → entry */
   pages: new Map(),
   /** 页码 → 正在读取的 Promise，避免同一页重复解析 */
@@ -108,6 +114,9 @@ const state = {
   downloading: false,
   /** 本次会话里已经成功拿到内置翻译器：availability 查询可能滞后，用它避免重复提示下载 */
   localReady: false,
+  /** 内置模型在本机的可用状态，用来决定默认引擎（没下载过就别让用户先等下载） */
+  localStatus: 'unknown',
+  aiNoticeShown: false,
   fingerprint: '',
   docTitle: 'PDF 对照阅读',
   docBytes: 0,
@@ -121,6 +130,7 @@ const state = {
   activeUnit: null,
   pendingHighlightScroll: false,
   noticeMode: '',
+  lastPanAt: 0,
   unitBusy: false,
   docsSeq: 0,
   pageToken: 0
@@ -311,6 +321,7 @@ function handleTool(tool) {
   else if (tool === 'copy-page-image') void copyPageImage();
   else if (tool === 'print') window.print();
   else if (tool === 'open-local') openLocalPicker();
+  else if (tool === 'help') openHelpDialog();
 }
 
 /* ------------------------------------------------------------------ */
@@ -388,7 +399,25 @@ function aiReady() {
 }
 
 function defaultEngine() {
+  // 内置模型在本机、毫秒级，优先用它；但没下载过模型时先走已配好的 AI，
+  // 免得一打开就停在“下载模型”这一步（用户也可以随时切回内置翻译）
+  if (hasLocalTranslator()) {
+    if (state.localStatus === 'downloadable' && aiReady()) return 'ai';
+    return 'local';
+  }
   return aiReady() ? 'ai' : 'local';
+}
+
+/** 给本地缓存这类“可失败、不该挡首屏”的操作加超时，卡住时按没有缓存处理 */
+function withTimeout(promise, ms, fallback) {
+  return Promise.race([
+    Promise.resolve(promise).catch(() => fallback),
+    new Promise((resolve) => setTimeout(() => resolve(fallback), ms))
+  ]);
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function activeEngine() {
@@ -397,6 +426,8 @@ function activeEngine() {
 
 function collectPrefs() {
   return {
+    // version 用来区分“用户手动选的引擎”和旧版本自动写入的默认值
+    version: 1,
     page: state.pageNo,
     zoom: state.zoom,
     bilingual: state.bilingual,
@@ -461,7 +492,7 @@ async function persistPageCache(entry, engine) {
   if (!translations.some((value) => typeof value === 'string' && value.trim())) return;
   const payload = buildCachePayload(entry.units, translations);
   const key = cacheKey(fp, entry.pageNo, engine, entry.direction);
-  await putPageCache(key, payload);
+  await withTimeout(putPageCache(key, payload), 4000, undefined);
 }
 
 async function flushPersist(entry) {
@@ -486,7 +517,8 @@ async function restoreCache(entry, engine) {
   const fp = entry?.fingerprint || state.fingerprint;
   if (!entry || !fp) return false;
   const key = cacheKey(fp, entry.pageNo, engine, entry.direction);
-  const payload = await getPageCache(key);
+  // 本地缓存读不出来（首次打开、库被占用）不能把整页卡住，超时按没有缓存继续
+  const payload = await withTimeout(getPageCache(key), 1200, null);
   if (!payload || state.pages.get(entry.pageNo) !== entry) return false;
   const cached = matchCachedTranslations(entry.units, payload);
   if (!cached) return false;
@@ -509,6 +541,35 @@ async function restoreCache(entry, engine) {
   return changed;
 }
 
+function normalizeGlossaryList(list) {
+  return (Array.isArray(list) ? list : [])
+    .filter((item) => item && item.term && item.target)
+    .slice(0, 60)
+    .map((item) => ({
+      term: String(item.term).slice(0, 60),
+      target: String(item.target).slice(0, 60)
+    }));
+}
+
+/** 术语表跨文档复用：换一篇论文时不用重新录一遍译名 */
+async function loadSharedGlossary() {
+  try {
+    const got = await chrome.storage.local.get(GLOSSARY_KEY);
+    state.sharedGlossary = normalizeGlossaryList(got?.[GLOSSARY_KEY]);
+  } catch {
+    state.sharedGlossary = [];
+  }
+}
+
+function saveSharedGlossary(list) {
+  state.sharedGlossary = normalizeGlossaryList(list);
+  try {
+    void chrome.storage.local.set({ [GLOSSARY_KEY]: state.sharedGlossary });
+  } catch {
+    // 写入失败只影响下次复用
+  }
+}
+
 function applyPrefs(prefs) {
   if (prefs) {
     const zoom = Number(prefs.zoom);
@@ -518,22 +579,19 @@ function applyPrefs(prefs) {
     applyBilingualUi(Boolean(prefs.bilingual));
     applyTextOnlyUi(Boolean(prefs.textOnly));
     state.savedPage = clampPage(prefs.page || 1, state.numPages || 1);
-    if (Array.isArray(prefs.glossary)) {
-      state.glossary = prefs.glossary
-        .filter((item) => item && item.term && item.target)
-        .slice(0, 60)
-        .map((item) => ({
-          term: String(item.term).slice(0, 60),
-          target: String(item.target).slice(0, 60)
-        }));
-    }
+    state.glossary = normalizeGlossaryList(
+      Array.isArray(prefs.glossary) && prefs.glossary.length ? prefs.glossary : state.sharedGlossary
+    );
   } else {
     applyBilingualUi(false);
     applyTextOnlyUi(false);
-    state.glossary = [];
+    state.glossary = normalizeGlossaryList(state.sharedGlossary);
     state.savedPage = 1;
   }
-  const preferred = prefs?.engine === 'ai' || prefs?.engine === 'local' ? prefs.engine : defaultEngine();
+  const savedEngine = Number(prefs?.version) >= 1 && (prefs.engine === 'ai' || prefs.engine === 'local')
+    ? prefs.engine
+    : '';
+  const preferred = savedEngine || defaultEngine();
   state.engine = preferred;
   el.engine.value = preferred;
   applyZoomButtons();
@@ -700,7 +758,7 @@ async function openBuffer({ buffer, src = '', localFile = null, fileName = '', t
 
     let prefs = null;
     try {
-      prefs = await getReaderPrefs(state.fingerprint);
+      prefs = await withTimeout(getReaderPrefs(state.fingerprint), 1200, null);
     } catch {
       prefs = null;
     }
@@ -818,6 +876,238 @@ function buildUnits(blocks) {
   return units;
 }
 
+/**
+ * 把一行文字按词切成定位框：PDF 只给整行坐标，词框按字符占比在行宽内均分。
+ * 行内是两端对齐时这一层近似足够用，划选译文时能定位到具体单词。
+ */
+function buildLineWords(line, textOffset) {
+  const words = [];
+  const text = String(line?.text || '');
+  const width = Math.max(0, Number(line?.x1) - Number(line?.x0));
+  const size = Number(line?.size) || 10;
+  if (!text || !width) return words;
+  const top = Number(line.y) + size * 0.82;
+  const bottom = Number(line.y) - size * 0.24;
+  const pattern = /\S+/g;
+  let match;
+  while ((match = pattern.exec(text)) !== null) {
+    const x0 = Number(line.x0) + width * (match.index / text.length);
+    const x1 = Number(line.x0) + width * ((match.index + match[0].length) / text.length);
+    if (x1 - x0 <= 0) continue;
+    words.push({
+      start: textOffset + match.index,
+      end: textOffset + match.index + match[0].length,
+      rect: { x0, x1, top, bottom }
+    });
+  }
+  return words;
+}
+
+/** 给每个可翻译单元补一份词框，划选译文时用它反查原页上的具体单词 */
+function attachUnitWords(units, lines) {
+  const list = (lines || []).slice().sort((a, b) => Number(b.y) - Number(a.y));
+  for (const unit of units || []) {
+    const text = String(unit.text || '');
+    const rect = unit.rect;
+    if (!text || !rect) continue;
+    if (unit.kind === 'paragraph') {
+      const words = [];
+      let cursor = 0;
+      for (const line of list) {
+        // 只取落在这个段落纵向范围内的行，避免把上下段落或图注的字算进来
+        if (Number(line.y) + Number(line.size) * 0.6 < rect.bottom) continue;
+        if (Number(line.y) - Number(line.size) * 0.6 > rect.top) continue;
+        const index = text.indexOf(String(line.text || ''), cursor);
+        if (index < 0) continue;
+        words.push(...buildLineWords(line, index));
+        cursor = index + String(line.text || '').length;
+      }
+      if (words.length) unit.words = words;
+      continue;
+    }
+    if (unit.kind === 'cell') {
+      const width = Math.max(0, rect.x1 - rect.x0);
+      if (!width) continue;
+      const words = [];
+      const pattern = /\S+/g;
+      let match;
+      while ((match = pattern.exec(text)) !== null) {
+        words.push({
+          start: match.index,
+          end: match.index + match[0].length,
+          rect: {
+            x0: rect.x0 + width * (match.index / text.length),
+            x1: rect.x0 + width * ((match.index + match[0].length) / text.length),
+            top: rect.top,
+            bottom: rect.bottom
+          }
+        });
+      }
+      if (words.length) unit.words = words;
+    }
+  }
+}
+
+function bboxOfPoints(points) {
+  let x0 = Infinity;
+  let y0 = Infinity;
+  let x1 = -Infinity;
+  let y1 = -Infinity;
+  for (const [x, y] of points) {
+    x0 = Math.min(x0, x);
+    y0 = Math.min(y0, y);
+    x1 = Math.max(x1, x);
+    y1 = Math.max(y1, y);
+  }
+  if (!Number.isFinite(x0) || x1 <= x0 || y1 <= y0) return null;
+  return { x0, y0, x1, y1 };
+}
+
+/**
+ * 从绘图指令里找出原页上的图片与矢量图区域。
+ * 论文里的插图常是矢量绘制的，只认图片对象会漏掉，所以连路径坐标一起统计，
+ * 再按面积阈值筛掉分隔线、底色与公式碎片。
+ */
+async function collectDrawingBoxes(page) {
+  const ops = pdfjsLib.OPS;
+  const util = pdfjsLib.Util;
+  if (!ops || !util) return [];
+  let list;
+  try {
+    list = await page.getOperatorList();
+  } catch {
+    return [];
+  }
+  const boxes = [];
+  const stack = [];
+  let ctm = [1, 0, 0, 1, 0, 0];
+  const fnArray = list.fnArray || [];
+  const argsArray = list.argsArray || [];
+  for (let i = 0; i < fnArray.length; i += 1) {
+    const fn = fnArray[i];
+    const args = argsArray[i];
+    if (fn === ops.save || fn === ops.paintFormXObjectBegin) {
+      stack.push(ctm.slice());
+      if (fn === ops.paintFormXObjectBegin && Array.isArray(args?.[0]) && args[0].length === 6) {
+        ctm = util.transform(ctm, args[0]);
+      }
+      continue;
+    }
+    if (fn === ops.restore || fn === ops.paintFormXObjectEnd) {
+      ctm = stack.pop() || [1, 0, 0, 1, 0, 0];
+      continue;
+    }
+    if (fn === ops.transform) {
+      if (Array.isArray(args) && args.length === 6) ctm = util.transform(ctm, args);
+      continue;
+    }
+    if (fn === ops.paintImageXObject || fn === ops.paintInlineImageXObject ||
+      fn === ops.paintImageMaskXObject || fn === ops.paintSolidColorImageMask) {
+      const box = bboxOfPoints([[0, 0], [1, 0], [0, 1], [1, 1]]
+        .map(([x, y]) => util.applyTransform([x, y], ctm)));
+      if (box) boxes.push(box);
+      continue;
+    }
+    if (fn === ops.constructPath) {
+      // args[2] 是这条路径的 [minX, minY, maxX, maxY]；没有时退回按坐标点估算
+      const minMax = Array.isArray(args?.[2]) && args[2].length === 4 ? args[2] : null;
+      let points = [];
+      if (minMax) {
+        const [mx0, my0, mx1, my1] = minMax.map(Number);
+        if ([mx0, my0, mx1, my1].every(Number.isFinite)) {
+          points = [[mx0, my0], [mx1, my0], [mx0, my1], [mx1, my1]];
+        }
+      }
+      if (!points.length) {
+        const numbers = Array.isArray(args?.[1]) ? args[1] : (Array.isArray(args?.[0]) ? args[0] : []);
+        for (let k = 0; k + 1 < numbers.length; k += 2) {
+          const x = Number(numbers[k]);
+          const y = Number(numbers[k + 1]);
+          if (Number.isFinite(x) && Number.isFinite(y)) points.push([x, y]);
+        }
+      }
+      if (!points.length) continue;
+      const box = bboxOfPoints(points.map((point) => util.applyTransform(point, ctm)));
+      if (box) boxes.push(box);
+    }
+  }
+  return boxes;
+}
+
+/** 图块里如果压着大量正文，说明它只是版心底色或段落阴影，不是插图 */
+function figureCoversText(figure, units) {
+  let chars = 0;
+  for (const unit of units) {
+    if (!unit.rect || unit.kind === 'figure') continue;
+    const overlapW = Math.min(unit.rect.x1, figure.x1) - Math.max(unit.rect.x0, figure.x0);
+    const overlapH = Math.min(unit.rect.top, figure.y1) - Math.max(unit.rect.bottom, figure.y0);
+    if (overlapW <= 0 || overlapH <= 0) continue;
+    const unitArea = Math.max(1e-6, (unit.rect.x1 - unit.rect.x0) * (unit.rect.top - unit.rect.bottom));
+    if ((overlapW * overlapH) / unitArea > 0.6) chars += String(unit.text || '').length;
+  }
+  return chars > 120;
+}
+
+/** 图表单元插到“它上方最后一个段落”之后，译文排版尽量贴近原文顺序 */
+function insertFigureUnits(units, figures, viewport) {
+  const pageWidth = Number(viewport?.width) || 1;
+  const prepared = (figures || []).map((box) => ({
+    kind: 'figure',
+    text: '',
+    translatable: false,
+    rect: { x0: box.x0, x1: box.x1, top: box.y1, bottom: box.y0 },
+    figureBox: box,
+    side: (box.x0 + box.x1) / 2 > pageWidth / 2 ? 'right' : 'left',
+    src: ''
+  }));
+  for (const figure of prepared) {
+    let insertAt = -1;
+    units.forEach((unit, index) => {
+      if (unit.rect && unit.rect.top >= figure.figureBox.y1) insertAt = index;
+    });
+    units.splice(insertAt + 1, 0, figure);
+  }
+}
+
+/** 用已经渲染好的原页 canvas 裁出图块；失败就保留占位，不影响正文阅读 */
+function fillFigureImages(entry, canvas, viewport) {
+  if (!entry || !canvas || !viewport) return;
+  entry.units.forEach((unit, index) => {
+    if (unit.kind !== 'figure' || !unit.figureBox || unit.src) return;
+    try {
+      const box = unit.figureBox;
+      const [x1, y1, x2, y2] = viewport.convertToViewportRectangle([box.x0, box.y0, box.x1, box.y1]);
+      const sx = Math.max(0, Math.floor(Math.min(x1, x2)));
+      const sy = Math.max(0, Math.floor(Math.min(y1, y2)));
+      const sw = Math.min(canvas.width - sx, Math.ceil(Math.abs(x2 - x1)));
+      const sh = Math.min(canvas.height - sy, Math.ceil(Math.abs(y2 - y1)));
+      if (sw < 12 || sh < 12) return;
+      const temp = document.createElement('canvas');
+      temp.width = sw;
+      temp.height = sh;
+      const ctx = temp.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, sw, sh);
+      ctx.drawImage(canvas, sx, sy, sw, sh, 0, 0, sw, sh);
+      unit.src = temp.toDataURL('image/png');
+      const figure = entry.nodes[index]?.article;
+      if (!figure) return;
+      let img = figure.querySelector('img');
+      if (!img) {
+        // 原页先画好、文字后到时，图块位置还是占位符，这里换成真图
+        figure.replaceChildren();
+        img = document.createElement('img');
+        img.alt = '原页插图';
+        img.loading = 'lazy';
+        figure.appendChild(img);
+      }
+      img.src = unit.src;
+    } catch {
+      // 裁剪失败时保留占位块
+    }
+  });
+}
+
 async function loadPage(pageNo) {
   const existing = state.pages.get(pageNo);
   if (existing) return existing;
@@ -848,6 +1138,27 @@ async function loadPage(pageNo) {
       rotated: Math.abs(viewport.rotation % 180) === 90
     });
     const units = buildUnits(blocks);
+    // 词框与图表位置都只用于定位与排版，失败不能影响这一页的正文
+    try {
+      attachUnitWords(units, toLines(content.items));
+    } catch {
+      // 词框失败时划选只能回到整段定位
+    }
+    try {
+      const boxes = await collectDrawingBoxes(page);
+      const figures = mergeFigureBoxes(boxes, {
+        pageWidth: viewport.width,
+        pageHeight: viewport.height
+      }).filter((figure) => !figureCoversText(figure, units));
+      if (figures.length) insertFigureUnits(units, figures, viewport);
+    } catch {
+      // 图表提取失败时按纯文字排版
+    }
+    if (state.doc !== doc) {
+      const error = new Error('aborted');
+      error.name = 'AbortError';
+      throw error;
+    }
     const direction = detectDirection(units.map((unit) => unit.text).join('\n').slice(0, 4000));
     const entry = createEntry({ pageNo, page, units, direction });
     state.pages.set(pageNo, entry);
@@ -900,6 +1211,9 @@ function paintUnit(entry, index) {
     node.dst.textContent = unit.text;
     return;
   }
+
+  if (unit.kind === 'figure') return;
+
 
   if (unit.kind !== 'paragraph') return;
   const article = node.article;
@@ -1016,6 +1330,27 @@ function renderUnits(entry) {
       details.append(summary, pre);
       entry.nodes[index] = { article: details, dst: pre, src: null };
       frag.appendChild(details);
+      return;
+    }
+
+    if (unit.kind === 'figure') {
+      const figure = document.createElement('figure');
+      figure.className = `rb-figure rb-figure--${unit.side === 'left' ? 'left' : 'right'}`;
+      figure.dataset.unit = String(index);
+      if (unit.src) {
+        const img = document.createElement('img');
+        img.src = unit.src;
+        img.alt = '原页插图';
+        img.loading = 'lazy';
+        figure.appendChild(img);
+      } else {
+        const placeholder = document.createElement('div');
+        placeholder.className = 'rb-figure-pending';
+        placeholder.textContent = '原页插图';
+        figure.appendChild(placeholder);
+      }
+      entry.nodes[index] = { article: figure, dst: figure, src: null };
+      frag.appendChild(figure);
       return;
     }
 
@@ -1166,12 +1501,49 @@ function unitNormalizedRects(unit, info) {
   return out;
 }
 
+/** 在覆盖层里按归一化坐标摆一组色块；层本身铺满整页，不参与命中 */
+function placeBoxes(layer, boxes, className, { flash = false } = {}) {
+  if (!layer) return;
+  layer.replaceChildren();
+  if (!boxes.length) {
+    layer.hidden = true;
+    return;
+  }
+  const frag = document.createDocumentFragment();
+  for (const box of boxes) {
+    const div = document.createElement('div');
+    div.className = className;
+    const left = Math.max(0, Math.min(100, box.x0 * 100));
+    const top = Math.max(0, Math.min(100, box.y0 * 100));
+    div.style.left = `${left}%`;
+    div.style.top = `${top}%`;
+    div.style.width = `${Math.max(0.4, Math.min(100 - left, (box.x1 - box.x0) * 100))}%`;
+    div.style.height = `${Math.max(0.4, Math.min(100 - top, (box.y1 - box.y0) * 100))}%`;
+    frag.appendChild(div);
+  }
+  layer.appendChild(frag);
+  layer.hidden = false;
+  if (flash) {
+    layer.classList.remove('is-flashing');
+    void layer.offsetWidth;
+    layer.classList.add('is-flashing');
+  }
+}
+
 function hideCanvasHighlight() {
   const info = state.canvasInfo;
   if (!info?.highlight) return;
+  info.highlight.replaceChildren();
   info.highlight.hidden = true;
   info.highlight.classList.remove('is-flashing');
   state.pendingHighlightScroll = false;
+}
+
+function hideWordHighlight() {
+  const info = state.canvasInfo;
+  if (!info?.words) return;
+  info.words.replaceChildren();
+  info.words.hidden = true;
 }
 
 function updateCanvasHighlight() {
@@ -1189,43 +1561,125 @@ function updateCanvasHighlight() {
   }
   const unit = entry.units[active.index];
   const boxes = unitNormalizedRects(unit, info);
-  if (!boxes.length) {
-    info.highlight.hidden = true;
-    return;
-  }
-  let x0 = 1;
-  let y0 = 1;
-  let x1 = 0;
-  let y1 = 0;
-  for (const box of boxes) {
-    x0 = Math.min(x0, box.x0);
-    y0 = Math.min(y0, box.y0);
-    x1 = Math.max(x1, box.x1);
-    y1 = Math.max(y1, box.y1);
-  }
-  const left = x0 * 100;
-  const top = y0 * 100;
-  const width = Math.max(0.5, (x1 - x0) * 100);
-  const height = Math.max(0.5, (y1 - y0) * 100);
-  const style = info.highlight.style;
-  style.left = `${left}%`;
-  style.top = `${top}%`;
-  style.width = `${Math.min(100 - left, width)}%`;
-  style.height = `${Math.min(100 - top, height)}%`;
-  info.highlight.hidden = false;
-  info.highlight.classList.remove('is-flashing');
-  void info.highlight.offsetWidth;
-  info.highlight.classList.add('is-flashing');
+  placeBoxes(info.highlight, boxes, 'rb-reader-highlight-box', { flash: true });
+}
+
+/** 把原页滚到某组色块的位置（取最上面一块作为锚点） */
+function centerOnBoxes(boxes) {
+  const info = state.canvasInfo;
+  if (!info?.highlight || !boxes.length || !el.paneSrc) return;
+  const pane = el.paneSrc;
+  const top = Math.min(...boxes.map((box) => box.y0));
+  const bottom = Math.max(...boxes.map((box) => box.y1));
+  const wrapRect = info.wrap.getBoundingClientRect();
+  const paneRect = pane.getBoundingClientRect();
+  const targetTop = wrapRect.top - paneRect.top + pane.scrollTop + top * wrapRect.height;
+  const targetHeight = Math.max(8, (bottom - top) * wrapRect.height);
+  const offset = targetTop - (pane.clientHeight - targetHeight) / 2;
+  pane.scrollTo({ top: Math.max(0, offset), behavior: 'smooth' });
 }
 
 function scrollHighlightIntoView() {
   const info = state.canvasInfo;
-  if (!info?.highlight || info.highlight.hidden || !el.paneSrc) return;
-  const pane = el.paneSrc;
-  const paneRect = pane.getBoundingClientRect();
-  const rect = info.highlight.getBoundingClientRect();
-  const offset = rect.top - paneRect.top + pane.scrollTop - (pane.clientHeight - rect.height) / 2;
-  pane.scrollTo({ top: Math.max(0, offset), behavior: 'smooth' });
+  if (!info?.highlight || info.highlight.hidden) return;
+  const boxes = [];
+  info.highlight.querySelectorAll('.rb-reader-highlight-box').forEach((box) => {
+    boxes.push({
+      y0: box.offsetTop / Math.max(1, info.wrap.clientHeight),
+      y1: (box.offsetTop + box.offsetHeight) / Math.max(1, info.wrap.clientHeight)
+    });
+  });
+  if (boxes.length) centerOnBoxes(boxes);
+}
+
+/**
+ * 读出当前划选在译文里的字符区间。
+ * 只在译文 / 原文 / 表格单元格里生效，选正文以外的地方不影响原页高亮。
+ */
+function currentSelectionInfo() {
+  const selection = window.getSelection();
+  if (!selection || selection.isCollapsed || !selection.rangeCount) return null;
+  const range = selection.getRangeAt(0);
+  if (!el.paragraphs.contains(range.commonAncestorContainer)) return null;
+  const startEl = range.startContainer.nodeType === 1
+    ? range.startContainer
+    : range.startContainer.parentElement;
+  const endEl = range.endContainer.nodeType === 1
+    ? range.endContainer
+    : range.endContainer.parentElement;
+  const selector = '.rb-para-dst, .rb-para-src, .rb-cell';
+  const host = startEl?.closest?.(selector);
+  if (!host || host !== endEl?.closest?.(selector)) return null;
+  const article = host.closest('[data-unit]');
+  if (!article) return null;
+  const index = Number(article.dataset.unit);
+  if (!Number.isInteger(index)) return null;
+  const pre = document.createRange();
+  let start = 0;
+  let end = 0;
+  try {
+    pre.selectNodeContents(host);
+    pre.setEnd(range.startContainer, range.startOffset);
+    start = pre.toString().length;
+    pre.selectNodeContents(host);
+    pre.setEnd(range.endContainer, range.endOffset);
+    end = pre.toString().length;
+  } catch {
+    return null;
+  }
+  if (end <= start) return null;
+  return { index, host, start, end };
+}
+
+/**
+ * 划选译文 → 在原页上框出对应的原文。
+ * 译文与原文没有词级对齐数据，这里先按句子配对、句内按字符比例反推原文区间，
+ * 再取与该区间重叠的单词框，做到“划哪个词、原页亮哪个词”的近似定位。
+ */
+function applySelectionHighlight() {
+  const entry = state.pages.get(state.pageNo);
+  const info = state.canvasInfo;
+  if (!entry || !info?.words) {
+    hideWordHighlight();
+    return;
+  }
+  const selection = currentSelectionInfo();
+  if (!selection) {
+    hideWordHighlight();
+    return;
+  }
+  const unit = entry.units[selection.index];
+  if (!unit || unit.kind === 'figure') {
+    hideWordHighlight();
+    return;
+  }
+  const selectedSource = selection.host.classList.contains('rb-para-src');
+  const translated = selectedSource ? '' : (hasTranslation(entry, selection.index) ? entry.translations[selection.index] : '');
+  const range = translated
+    ? mapSelectionToSource(unit.text, translated, selection.start, selection.end)
+    : { start: selection.start, end: selection.end };
+  if (!range) {
+    hideWordHighlight();
+    return;
+  }
+  const boxes = [];
+  for (const word of wordsInRange(unit.words, range.start, range.end)) {
+    const box = pdfRectToNormalized(word.rect, info);
+    if (box) boxes.push(box);
+  }
+  if (!boxes.length) {
+    // 没有词框时退回到整段定位，至少能指出是哪一段
+    const fallback = unitNormalizedRects(unit, info);
+    placeBoxes(info.words, fallback, 'rb-reader-words-box');
+    if (fallback.length) {
+      if (isNarrow()) setView('src');
+      centerOnBoxes(fallback);
+    }
+    return;
+  }
+  placeBoxes(info.words, boxes, 'rb-reader-words-box');
+  if (isNarrow()) setView('src');
+  centerOnBoxes(boxes);
 }
 
 function clearActiveUnit() {
@@ -1238,6 +1692,7 @@ function clearActiveUnit() {
   state.activeUnit = null;
   state.pendingHighlightScroll = false;
   hideCanvasHighlight();
+  hideWordHighlight();
 }
 
 function activateUnit(entry, index, { from = 'paragraph' } = {}) {
@@ -1296,7 +1751,10 @@ async function renderCanvas(pageNo) {
   const highlight = document.createElement('div');
   highlight.className = 'rb-reader-highlight';
   highlight.hidden = true;
-  wrap.append(canvas, highlight);
+  const words = document.createElement('div');
+  words.className = 'rb-reader-words';
+  words.hidden = true;
+  wrap.append(canvas, highlight, words);
   el.canvasHost.replaceChildren(wrap);
   state.canvasInfo = {
     pageNo,
@@ -1305,9 +1763,16 @@ async function renderCanvas(pageNo) {
     cssWidth: cssViewport.width,
     cssHeight: cssViewport.height,
     cssViewport,
+    renderViewport,
+    canvas,
     wrap,
-    highlight
+    highlight,
+    words
   };
+
+  // 原页画完就能裁图块：即使文字还在解析，插图也不会一直空着
+  const entry = state.pages.get(pageNo);
+  if (entry) fillFigureImages(entry, canvas, renderViewport);
 
   if (state.activeUnit && state.activeUnit.pageNo === pageNo) {
     updateCanvasHighlight();
@@ -1324,6 +1789,8 @@ function handleCanvasClick(event) {
   const info = state.canvasInfo;
   const entry = state.pages.get(state.pageNo);
   if (!info || !entry) return;
+  // 刚刚是拖拽平移，不是点击定位
+  if (Date.now() - state.lastPanAt < 250) return;
   if (event.target?.tagName !== 'CANVAS') return;
   const rect = info.wrap.getBoundingClientRect();
   if (!rect.width || !rect.height) return;
@@ -1406,10 +1873,35 @@ function wakeJob(job) {
   if (resolve) resolve();
 }
 
+/** 探测内置模型的可用状态：只影响默认引擎的选择，不阻塞打开文档 */
+async function detectLocalStatus() {
+  if (!hasLocalTranslator()) {
+    state.localStatus = 'unsupported';
+    return;
+  }
+  const availability = await withTimeout(
+    localAvailability({ source: 'en', target: 'zh' }),
+    1500,
+    'unknown'
+  );
+  if (availability === 'available' || availability === 'readily') {
+    state.localStatus = 'ready';
+    state.localReady = true;
+    return;
+  }
+  state.localStatus = availability === 'unknown' ? 'unknown' : 'downloadable';
+}
+
 async function ensureEngineReady() {
   const engine = activeEngine();
   if (engine === 'ai') {
-    if (aiReady()) return 'ready';
+    if (aiReady()) {
+      if (!state.aiNoticeShown) {
+        state.aiNoticeShown = true;
+        showToast('AI 精翻会把段落文字发到你配置的接口，PDF 文件本身不会上传');
+      }
+      return 'ready';
+    }
     showNotice('AI 精翻还没配好，去设置页填写接口地址与模型即可使用。', {
       label: '去设置',
       onClick: openOptions
@@ -1434,14 +1926,19 @@ async function ensureEngineReady() {
   }
 
   // 本次会话已经下载成功过，就不再依赖 availability（部分版本下载完仍报 downloadable）
-  if (state.localReady) return 'ready';
+  if (state.localReady) {
+    state.localStatus = 'ready';
+    return 'ready';
+  }
 
   const availability = await localAvailability(state.direction);
   if (availability === 'available' || availability === 'readily') {
     state.localReady = true;
+    state.localStatus = 'ready';
     return 'ready';
   }
   if (availability === 'downloadable' || availability === 'downloading' || availability === 'after-download') {
+    state.localStatus = 'downloadable';
     promptLocalDownload();
     return 'pending';
   }
@@ -1537,6 +2034,20 @@ function handleTranslationError(error) {
     : { label: '重新翻译', onClick: () => el.retry.click() });
 }
 
+/** 撞上本地“最小请求间隔”时等一会儿重试一次，翻页快时不会直接报错停翻 */
+async function withThrottleRetry(run, signal) {
+  try {
+    return await run();
+  } catch (error) {
+    if (String(error?.code) !== 'local-limit' || signal?.aborted) throw error;
+    const matched = String(error?.message || '').match(/(\d+)\s*秒/);
+    const waitMs = Math.min(10, Math.max(1, Number(matched?.[1]) || 2)) * 1000;
+    await sleep(waitMs);
+    if (signal?.aborted) throw error;
+    return run();
+  }
+}
+
 async function runLocal(entry, pending, task) {
   const signal = task.signal;
   const engine = 'local';
@@ -1555,7 +2066,10 @@ async function runLocal(entry, pending, task) {
     const prefix = docJob ? `整篇翻译：第 ${docJob.pageNo || entry.pageNo}/${docJob.total} 页 · ` : '';
     setStatus(`${prefix}正在翻译 ${cursor + 1}/${pending.length} 段`, 'loading');
     try {
-      const result = await translateLocal(entry.units[index].text, { signal });
+      const result = await withThrottleRetry(
+        () => translateLocal(entry.units[index].text, { signal }),
+        signal
+      );
       if (taskStopped(task)) return { failed, aborted: true };
       const text = String(result?.text || '').trim();
       if (!text) throw new Error('译文为空');
@@ -1618,13 +2132,13 @@ async function runAi(entry, pending, task) {
 
     let translated;
     try {
-      translated = await translateAIBatch({
+      translated = await withThrottleRetry(() => translateAIBatch({
         settings: state.settings,
         texts: batch.map((item) => texts[item]),
         direction: entry.direction,
         signal,
         ...(glossary ? { glossary } : {})
-      });
+      }), signal);
       if (taskStopped(task)) return { failed, aborted: true };
       if (!Array.isArray(translated) || translated.length !== batch.length) {
         const error = new Error('批量译文段数不匹配');
@@ -2288,16 +2802,26 @@ async function showPage(pageNo, { autoTranslate = true, fromDoc = false } = {}) 
   el.srcEmpty.hidden = true;
   setStatus('正在渲染原页…', 'loading');
 
+  // 原页与文字同时开工：原页先画好就先看到图，不必等文字解析完
+  const canvasTask = renderCanvas(target).catch((error) => {
+    if (error?.name === 'AbortError') return;
+    if (token !== state.pageToken) return;
+    const message = describeError(error);
+    setStatus(message, 'danger');
+    el.srcEmpty.textContent = message;
+    el.srcEmpty.hidden = false;
+  });
+
   try {
     const entry = await loadPage(target);
     if (token !== state.pageToken || !state.doc) return;
     state.direction = entry.direction;
-    await restoreCache(entry, activeEngine());
-    if (token !== state.pageToken || !state.doc) return;
-    await renderCanvas(target);
-    if (token !== state.pageToken || !state.doc) return;
     renderUnits(entry);
     updatePageNotice(entry);
+    // 原页已经画好时补裁插图（文字比原页晚到的情况）
+    if (state.canvasInfo?.pageNo === target) {
+      fillFigureImages(entry, state.canvasInfo.canvas, state.canvasInfo.renderViewport);
+    }
     if (!entry.units.length) {
       showHint('这一页没有可提取的文字，可能是扫描页或纯图片页。');
       el.srcEmpty.textContent = '这一页没有可提取的文字，可能是扫描页或纯图片页。';
@@ -2306,6 +2830,10 @@ async function showPage(pageNo, { autoTranslate = true, fromDoc = false } = {}) 
       return;
     }
     el.srcEmpty.hidden = true;
+    // 缓存可能命中，先尝试恢复；超时或没有缓存就交给翻译，绝不让本地库把翻页卡住
+    const restored = await withTimeout(restoreCache(entry, activeEngine()), 1200, false);
+    if (token !== state.pageToken || !state.doc) return;
+    if (restored) refreshAllUnits(entry);
     if (autoTranslate) beginPageTranslation(entry, { force: false });
     else if (!fromDoc && !hasActiveDocJob()) setStatus('');
   } catch (error) {
@@ -2313,9 +2841,15 @@ async function showPage(pageNo, { autoTranslate = true, fromDoc = false } = {}) 
     if (error?.name === 'AbortError') return;
     const message = describeError(error);
     setStatus(message, 'danger');
-    showHint('渲染这一页时出错，可以试试重新翻译或翻到其他页。');
+    showHint('渲染这一页时出错，可以试试重新渲染或换一页。');
     el.srcEmpty.textContent = message;
     el.srcEmpty.hidden = false;
+    showNotice(`这一页没能渲染出来：${message}`, {
+      label: '重新渲染',
+      onClick: () => void showPage(target, { autoTranslate, fromDoc })
+    });
+  } finally {
+    void canvasTask;
   }
 }
 
@@ -3151,7 +3685,7 @@ function openGlossaryDialog() {
     return;
   }
   const tip = document.createElement('p');
-  tip.textContent = '每行一条，格式为「英文术语 = 中文译名」，也支持 -> 或冒号分隔；# 开头为注释。仅 AI 精翻生效，最多 60 条，保存在本机。';
+  tip.textContent = '每行一条，格式为「英文术语 = 中文译名」，也支持 -> 或冒号分隔；# 开头为注释。仅 AI 精翻生效，最多 60 条，保存在本机并跨文档复用。';
   const textarea = document.createElement('textarea');
   textarea.className = 'rb-reader-textarea';
   textarea.placeholder = '例如：\nattention = 注意力机制';
@@ -3171,12 +3705,37 @@ function openGlossaryDialog() {
   save.addEventListener('click', () => {
     const list = parseGlossary(textarea.value, 60);
     state.glossary = list;
+    saveSharedGlossary(list);
     schedulePrefsSave();
     closeDialog();
-    showToast(list.length ? `术语表已保存 ${list.length} 条` : '术语表已清空');
+    showToast(list.length ? `术语表已保存 ${list.length} 条（跨文档复用）` : '术语表已清空');
   });
   actions.append(cancel, save);
   openDialog('术语表', [tip, textarea, actions]);
+}
+
+/** 使用说明：把不好发现的入口集中写在一处，避免用户不知道段落上还有按钮 */
+function openHelpDialog() {
+  const rows = [
+    ['定位', '点右侧任意段落，左侧原页会框出对应位置；点左侧原页，右侧会跳到对应段落。'],
+    ['划词定位', '在译文里划选一段文字，左侧原页会框出对应的原文单词。'],
+    ['段落操作', '鼠标移到段落上（手机上直接点段落），右上角出现「复制译文 / 存入笔记 / 重译」。'],
+    ['整篇翻译', '点顶部「整篇翻译」开始，进度条上可以暂停、停止；停下来后再点「继续」会接着翻。'],
+    ['整篇存笔记', '整篇翻译完成后，进度条右侧出现「存入笔记」；也可以在本页用「工具 → 存入笔记」。'],
+    ['导出', '「工具 → 导出译文…」可把本页或整篇导出为 TXT / Word / PDF。'],
+    ['快捷键', '← → 或 PageUp / PageDown 翻页，+ / - 缩放，0 回到适配宽度，Ctrl+F 搜索本页。'],
+    ['放大平移', '放大后原页超出面板，按住图片拖动即可平移；点击原页仍然会定位到对应段落。'],
+    ['术语表', '「工具 → 术语表」里维护译名，保存在本机并对之后打开的文档继续生效。']
+  ];
+  const list = document.createElement('div');
+  rows.forEach(([label, text]) => {
+    const row = document.createElement('p');
+    const strong = document.createElement('strong');
+    strong.textContent = `${label}：`;
+    row.append(strong, document.createTextNode(text));
+    list.appendChild(row);
+  });
+  openDialog('使用说明', [list]);
 }
 
 function saveBlobAsFile(filename, blob) {
@@ -3401,6 +3960,46 @@ function bindEvents() {
 
   el.canvasHost.addEventListener('click', handleCanvasClick);
 
+  // 放大后原页会超出面板：按住拖动平移（只对鼠标生效，触屏保留系统滚动）
+  let pan = null;
+  el.canvasHost.addEventListener('pointerdown', (event) => {
+    if (event.pointerType !== 'mouse' || event.button !== 0 || !state.canvasInfo) return;
+    const pane = el.paneSrc;
+    if (!pane) return;
+    if (pane.scrollWidth <= pane.clientWidth + 4 && pane.scrollHeight <= pane.clientHeight + 4) return;
+    pan = { id: event.pointerId, x: event.clientX, y: event.clientY, left: pane.scrollLeft, top: pane.scrollTop, moved: false };
+    el.canvasHost.classList.add('is-panning');
+  });
+  el.canvasHost.addEventListener('pointermove', (event) => {
+    if (!pan || event.pointerId !== pan.id) return;
+    const dx = event.clientX - pan.x;
+    const dy = event.clientY - pan.y;
+    if (Math.abs(dx) + Math.abs(dy) > 3) {
+      pan.moved = true;
+      event.preventDefault();
+    }
+    el.paneSrc.scrollLeft = pan.left - dx;
+    el.paneSrc.scrollTop = pan.top - dy;
+  });
+  const endPan = (event) => {
+    if (!pan || (Number.isFinite(event?.pointerId) && event.pointerId !== pan.id)) return;
+    if (pan.moved) state.lastPanAt = Date.now();
+    pan = null;
+    el.canvasHost.classList.remove('is-panning');
+  };
+  el.canvasHost.addEventListener('pointerup', endPan);
+  el.canvasHost.addEventListener('pointercancel', endPan);
+
+  // 划选译文时在原页上框出对应原文；防抖是为了拖选过程中不反复重排
+  let selectionTimer = 0;
+  document.addEventListener('selectionchange', () => {
+    if (selectionTimer) clearTimeout(selectionTimer);
+    selectionTimer = window.setTimeout(() => {
+      selectionTimer = 0;
+      applySelectionHighlight();
+    }, 150);
+  });
+
   if (typeof ResizeObserver !== 'undefined') {
     const observer = new ResizeObserver(() => {
       if (!state.doc) return;
@@ -3555,6 +4154,8 @@ async function init() {
     state.settings = null;
   }
   applyTheme(state.settings?.theme || 'auto');
+  await loadSharedGlossary();
+  await detectLocalStatus();
   state.engine = defaultEngine();
   el.engine.value = state.engine;
 

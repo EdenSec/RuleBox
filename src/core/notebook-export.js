@@ -83,14 +83,60 @@ function cleanNode(node, doc) {
   const out = doc.createElement(tag);
   if (tag === 'A') {
     const href = (node.getAttribute('href') || '').trim();
-    if (isAllowedNoteLink(href)) {
-      out.setAttribute('href', href);
-      out.setAttribute('target', '_blank');
-      out.setAttribute('rel', 'noopener noreferrer');
+    // 链接地址被过滤掉时必须拆掉外壳只留文字：
+    // 留下没有 href 的 <a> 会显示成“看起来像链接、点不动”的假链接
+    if (!isAllowedNoteLink(href)) {
+      const fragment = doc.createDocumentFragment();
+      children.forEach((child) => fragment.appendChild(child));
+      return fragment;
     }
+    out.setAttribute('href', href);
+    out.setAttribute('target', '_blank');
+    out.setAttribute('rel', 'noopener noreferrer');
   }
   children.forEach((child) => out.appendChild(child));
   return out;
+}
+
+const PLAIN_URL = /^(?:https?:\/\/|www\.)[^\s<>"']+$/i;
+
+function escapeHtmlText(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (char) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;'
+  }[char]));
+}
+
+/**
+ * 纯文本里粘进来的网址：转成可点的链接，显示文字保持用户粘贴的原样，
+ * 这样笔记里看到的是 www.example.com，而不是对方网页的标题。
+ */
+export function linkifyPlainUrl(text) {
+  const raw = String(text ?? '').trim();
+  if (!PLAIN_URL.test(raw)) return '';
+  const href = /^www\./i.test(raw) ? `https://${raw}` : raw;
+  if (!isAllowedNoteLink(href)) return '';
+  return `<a href="${escapeHtmlText(href)}" target="_blank" rel="noopener noreferrer">${escapeHtmlText(raw)}</a>`;
+}
+
+/**
+ * 从网页复制来的链接，可见文字常常只有标题（“某某网”），粘贴后看不出它指向哪里。
+ * 这里在文字后面补上真实地址；文字本身已经是网址时保持不变。
+ */
+export function revealLinkAddress(html) {
+  if (!html || !html.includes('<a ')) return html;
+  const doc = new DOMParser().parseFromString(String(html), 'text/html');
+  doc.querySelectorAll('a[href]').forEach((anchor) => {
+    const href = String(anchor.getAttribute('href') || '').trim();
+    const text = (anchor.textContent || '').trim();
+    if (!/^https?:\/\//i.test(href)) return;
+    if (!text || text.includes(href)) return;
+    anchor.append(doc.createTextNode(`（${href}）`));
+  });
+  return doc.body.innerHTML;
 }
 
 /** 清洗富文本 HTML，返回可安全写入编辑器 / 导出文件的字符串 */

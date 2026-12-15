@@ -88,8 +88,12 @@ async function withStore(name, mode, action) {
   });
 }
 
-/** 清理过期译文缓存；失败不影响阅读 */
+/** 清理过期译文缓存；失败不影响阅读。整个会话只扫一次，避免每次写页都遍历全库 */
+let prunedThisSession = false;
+
 async function pruneExpiredPages() {
+  if (prunedThisSession) return;
+  prunedThisSession = true;
   try {
     const db = await openDb();
     const cutoff = Date.now() - CACHE_MAX_AGE_MS;

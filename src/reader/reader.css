@@ -307,6 +307,12 @@ body {
   display: block;
 }
 
+/* 放大后按住拖动平移原页 */
+.rb-reader-canvas-host.is-panning,
+.rb-reader-canvas-host.is-panning canvas {
+  cursor: grabbing;
+}
+
 .rb-reader-canvas-wrap {
   position: relative;
   display: table;
@@ -323,13 +329,28 @@ body {
   box-shadow: var(--rb-shadow-sm);
 }
 
-/* 段落 ↔ 原文页定位高亮：覆盖在渲染后的 canvas 上，不改变文档流 */
-.rb-reader-highlight {
+/* 段落 ↔ 原文页定位高亮：覆盖层铺满整页，具体位置由脚本按归一化坐标摆子块 */
+.rb-reader-highlight,
+.rb-reader-words {
   position: absolute;
+  inset: 0;
   pointer-events: none;
+}
+
+.rb-reader-highlight-box {
+  position: absolute;
   border: 2px solid var(--rb-accent);
   border-radius: 2px;
   background: var(--rb-accent-weak);
+}
+
+/* 划选译文时框出的原词：实色半透明，白底上也看得清 */
+.rb-reader-words-box {
+  position: absolute;
+  border-radius: 2px;
+  background: var(--rb-accent);
+  opacity: 0.42;
+  box-shadow: 0 0 0 1px var(--rb-accent);
 }
 
 .rb-reader-highlight.is-flashing {
@@ -347,9 +368,56 @@ body {
 
 /* ---------------- 段落 ---------------- */
 
+/* 用块级布局而不是 flex：插图靠 float 贴在右侧，正文自然绕排 */
 .rb-reader-paragraphs {
+  display: block;
+}
+
+/* 原页插图：按它在原页上的左右位置贴到对应一侧，译文围绕排下去 */
+.rb-figure {
+  margin: 10px 0;
+  border: 1px solid var(--rb-border);
+  border-radius: var(--rb-radius-sm);
+  background: #ffffff;
+  overflow: hidden;
+}
+
+.rb-figure img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.rb-figure--right {
+  float: right;
+  width: min(46%, 300px);
+  margin: 4px 0 10px 12px;
+}
+
+.rb-figure--left {
+  float: left;
+  width: min(46%, 300px);
+  margin: 4px 12px 10px 0;
+}
+
+.rb-figure-pending {
   display: flex;
-  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 72px;
+  color: var(--rb-fg-subtle);
+  font-size: 11px;
+}
+
+body.is-text-only .rb-figure {
+  display: none;
+}
+
+/* 插图靠浮动排版，容器末尾清一次，避免最后一张图撑破面板 */
+.rb-reader-paragraphs::after {
+  content: "";
+  display: block;
+  clear: both;
 }
 
 .rb-para {
@@ -1002,7 +1070,8 @@ body:not(.is-bilingual) .rb-para-src {
   .rb-reader-dialog,
   .rb-reader-drop,
   .rb-para-actions,
-  .rb-reader-highlight {
+  .rb-reader-highlight,
+  .rb-reader-words {
     display: none !important;
   }
 
@@ -1060,6 +1129,14 @@ body:not(.is-bilingual) .rb-para-src {
 
   .rb-table,
   .rb-table-wrap {
+    break-inside: avoid;
+  }
+
+  /* 打印时插图不浮动，按正文顺序整幅输出 */
+  .rb-figure {
+    float: none;
+    width: 100%;
+    margin: 10px 0;
     break-inside: avoid;
   }
 }

@@ -18,9 +18,13 @@ import {
   findMatchRanges,
   parseGlossary,
   formatGlossaryText,
-  unitsToNoteItems
+  unitsToNoteItems,
+  splitSentences,
+  mapSelectionToSource,
+  wordsInRange,
+  mergeFigureBoxes
 } from '../src/core/reader-model.js';
-import { isAllowedNoteLink } from '../src/core/notebook-export.js';
+import { isAllowedNoteLink, linkifyPlainUrl } from '../src/core/notebook-export.js';
 import { groupPageBlocks, extractHeadings } from '../src/core/pdf-text.js';
 import {
   buildTranslateSystemPrompt,
@@ -256,6 +260,77 @@ test('PDF 目录兜底：按字号从正文中挑出标题候选', () => {
   ]);
   assert.ok(headings.every((heading) => heading.y > 0 && heading.size > 10));
   assert.deepEqual(extractHeadings([]), []);
+});
+
+test('阅读模型：句子切分保留偏移', () => {
+  const text = 'First one. Second one! Third?';
+  const sentences = splitSentences(text);
+  assert.equal(sentences.length, 3);
+  assert.equal(text.slice(sentences[0].start, sentences[0].end), 'First one.');
+  assert.equal(text.slice(sentences[1].start, sentences[1].end).trim(), 'Second one!');
+  assert.deepEqual(splitSentences(''), []);
+});
+
+test('阅读模型：划选译文映射回原文，单句按比例、多句按句子对齐', () => {
+  const single = mapSelectionToSource('A book on the table', '桌上有一本书', 3, 5);
+  assert.ok(single.start < single.end, '应给出有效区间');
+  assert.ok(single.end <= 'A book on the table'.length);
+
+  const source = 'The first sentence is here. The second one mentions book clearly.';
+  const translated = '第一句在这里。第二句明确提到了书。';
+  const range = mapSelectionToSource(source, translated, 9, 11);
+  const snippet = source.slice(range.start, range.end);
+  assert.ok(snippet.length > 0);
+  assert.ok(range.start >= source.indexOf('The second'), `应落在第二句，实际 ${snippet}`);
+
+  assert.equal(mapSelectionToSource('', 'x', 0, 1), null);
+  const clamped = mapSelectionToSource('abc', 'abcdef', -5, 99);
+  assert.equal(clamped.start, 0);
+  assert.equal(clamped.end, 3);
+});
+
+test('阅读模型：按区间取重叠的单词框', () => {
+  const words = [
+    { start: 0, end: 1, rect: { x0: 0, x1: 1 } },
+    { start: 2, end: 6, rect: { x0: 1, x1: 3 } },
+    { start: 7, end: 11, rect: { x0: 3, x1: 5 } }
+  ];
+  assert.deepEqual(wordsInRange(words, 3, 4).map((word) => word.start), [2]);
+  assert.deepEqual(wordsInRange(words, 0, 8).map((word) => word.start), [0, 2, 7]);
+  assert.deepEqual(wordsInRange(null, 0, 3), []);
+});
+
+test('阅读模型：图表区域过滤细小路径并合并重叠块', () => {
+  const page = { pageWidth: 600, pageHeight: 800 };
+  const boxes = [
+    // 一条分隔线：宽度够但高度不足，应被丢掉
+    { x0: 40, y0: 400, x1: 560, y1: 402 },
+    // 一小块公式碎片
+    { x0: 100, y0: 600, x1: 130, y1: 615 },
+    // 同一张图被切成两块，应合并
+    { x0: 300, y0: 300, x1: 560, y1: 500 },
+    { x0: 310, y0: 310, x1: 550, y1: 480 }
+  ];
+  const merged = mergeFigureBoxes(boxes, page);
+  assert.equal(merged.length, 1);
+  assert.deepEqual(
+    { x0: merged[0].x0, y0: merged[0].y0, x1: merged[0].x1, y1: merged[0].y1 },
+    { x0: 300, y0: 300, x1: 560, y1: 500 }
+  );
+  assert.deepEqual(mergeFigureBoxes([], page), []);
+  assert.equal(mergeFigureBoxes(boxes, { ...page, maxFigures: 0 }).length, 0);
+});
+
+test('笔记本：纯文本网址转成可点链接并保留原样文字', () => {
+  assert.equal(
+    linkifyPlainUrl('www.example.com'),
+    '<a href="https://www.example.com" target="_blank" rel="noopener noreferrer">www.example.com</a>'
+  );
+  assert.ok(linkifyPlainUrl('https://example.com/a?b=1').includes('href="https://example.com/a?b=1"'));
+  assert.equal(linkifyPlainUrl('example.com'), '');
+  assert.equal(linkifyPlainUrl('看这个 https://example.com'), '');
+  assert.equal(linkifyPlainUrl('javascript:alert(1)'), '');
+  assert.equal(linkifyPlainUrl(''), '');
 });
 
 test('翻译提示词：术语表只拼接清洗后的条目，且出现在单段与批量提示中', () => {

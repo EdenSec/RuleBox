@@ -226,6 +226,139 @@ export function formatGlossaryText(list) {
   return (list || []).map((item) => `${item.term} = ${item.target}`).join('\n');
 }
 
+/**
+ * 按句子边界切分文本，返回每句的起止偏移。
+ * 译文与原文的句子顺序基本一致，句子级别的对齐比整段按比例缩放准得多。
+ */
+export function splitSentences(text) {
+  const value = String(text ?? '');
+  const out = [];
+  if (!value) return out;
+  const pattern = /[^.!?。！？；;\n]*[.!?。！？；;\n]+/g;
+  let last = 0;
+  let match;
+  while ((match = pattern.exec(value)) !== null) {
+    out.push({ start: last, end: match.index + match[0].length });
+    last = match.index + match[0].length;
+  }
+  if (last < value.length) out.push({ start: last, end: value.length });
+  return out.length ? out : [{ start: 0, end: value.length }];
+}
+
+/**
+ * 把译文里的划选区间映射回原文区间。
+ * 先按句子配比找到对应的原文句子，再在句子内部按字符比例换算，
+ * 机翻逐句输出时这样定位比整段等比缩放更贴近真实位置。
+ */
+export function mapSelectionToSource(sourceText, translatedText, selStart, selEnd) {
+  const source = String(sourceText ?? '');
+  const translated = String(translatedText ?? '');
+  if (!source || !translated) return null;
+  const from = Math.max(0, Math.min(Number(selStart) || 0, translated.length));
+  const to = Math.max(from, Math.min(Number(selEnd) || 0, translated.length));
+
+  const sourceSentences = splitSentences(source);
+  const translatedSentences = splitSentences(translated);
+  if (sourceSentences.length === 1 && translatedSentences.length === 1) {
+    const ratio = source.length / translated.length;
+    return {
+      start: Math.min(source.length, Math.floor(from * ratio)),
+      end: Math.min(source.length, Math.max(Math.floor(from * ratio) + 1, Math.ceil(to * ratio)))
+    };
+  }
+
+  // 句子数量不等时按句子顺序对齐，句子内部再按字符比例换算
+  const locate = (offset) => {
+    let index = 0;
+    for (let i = 0; i < translatedSentences.length; i += 1) {
+      if (offset <= translatedSentences[i].end) {
+        index = i;
+        break;
+      }
+      index = i;
+    }
+    const sentence = translatedSentences[index];
+    const ratioInSentence = sentence.end > sentence.start
+      ? (offset - sentence.start) / (sentence.end - sentence.start)
+      : 0;
+    const sourceIndex = Math.min(sourceSentences.length - 1, index);
+    const sourceSentence = sourceSentences[sourceIndex];
+    const target = sourceSentence.start +
+      Math.round(ratioInSentence * (sourceSentence.end - sourceSentence.start));
+    return Math.max(0, Math.min(source.length, target));
+  };
+
+  const start = locate(from);
+  const end = Math.max(start + 1, locate(to));
+  return { start, end: Math.min(source.length, end) };
+}
+
+/** 取出与字符区间重叠的单词，用于在原页上框出具体位置 */
+export function wordsInRange(words, start, end) {
+  const list = Array.isArray(words) ? words : [];
+  const from = Number(start) || 0;
+  const to = Math.max(from, Number(end) || 0);
+  return list.filter((word) => word && word.end > from && word.start < to);
+}
+
+/**
+ * 合并原页上的图表区域：大块图形往往由很多细碎路径组成，
+ * 先按面积阈值筛掉线条与底色，再把互相重叠的框并起来，避免同一个图被切成十几块。
+ */
+export function mergeFigureBoxes(boxes, {
+  pageWidth = 1,
+  pageHeight = 1,
+  minWidthRatio = 0.18,
+  minHeightRatio = 0.07,
+  minAreaRatio = 0.015,
+  maxAreaRatio = 0.6,
+  maxFigures = 6
+} = {}) {
+  const width = Math.max(1, Number(pageWidth) || 1);
+  const height = Math.max(1, Number(pageHeight) || 1);
+  const pageArea = width * height;
+  const candidates = [];
+  for (const box of boxes || []) {
+    if (!box) continue;
+    const x0 = Math.max(0, Number(box.x0));
+    const x1 = Math.min(width, Number(box.x1));
+    const y0 = Math.max(0, Number(box.y0));
+    const y1 = Math.min(height, Number(box.y1));
+    if (![x0, x1, y0, y1].every(Number.isFinite)) continue;
+    const w = x1 - x0;
+    const h = y1 - y0;
+    if (w < width * minWidthRatio || h < height * minHeightRatio) continue;
+    if (w * h < pageArea * minAreaRatio) continue;
+    // 铺满整页的底色或版心框不是插图，整页裁出来只会把正文重复一遍
+    if (w * h > pageArea * maxAreaRatio) continue;
+    candidates.push({ x0, y0, x1, y1 });
+  }
+
+  const merged = [];
+  for (const box of candidates.sort((a, b) => (b.x1 - b.x0) * (b.y1 - b.y0) - (a.x1 - a.x0) * (a.y1 - a.y0))) {
+    const hit = merged.find((item) => {
+      const overlapW = Math.min(item.x1, box.x1) - Math.max(item.x0, box.x0);
+      const overlapH = Math.min(item.y1, box.y1) - Math.max(item.y0, box.y0);
+      if (overlapW <= 0 || overlapH <= 0) return false;
+      const overlap = overlapW * overlapH;
+      const smaller = Math.min((item.x1 - item.x0) * (item.y1 - item.y0), (box.x1 - box.x0) * (box.y1 - box.y0));
+      return smaller > 0 && overlap / smaller > 0.35;
+    });
+    if (hit) {
+      hit.x0 = Math.min(hit.x0, box.x0);
+      hit.y0 = Math.min(hit.y0, box.y0);
+      hit.x1 = Math.max(hit.x1, box.x1);
+      hit.y1 = Math.max(hit.y1, box.y1);
+    } else {
+      merged.push({ ...box });
+    }
+  }
+
+  return merged
+    .sort((a, b) => (Math.abs(a.y0 - b.y0) <= height * 0.02 ? a.x0 - b.x0 : b.y1 - a.y1))
+    .slice(0, maxFigures);
+}
+
 /** 把译文单元转成笔记/导出用的条目列表 */
 export function unitsToNoteItems(units, translations) {
   return (units || []).map((unit, index) => ({

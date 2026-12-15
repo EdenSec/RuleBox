@@ -3065,6 +3065,14 @@ body.is-fluid {
 
 .rb-note-editor a {
   color: var(--rb-accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  text-decoration-color: var(--rb-accent-border);
+  cursor: pointer;
+}
+
+.rb-note-editor a:hover {
+  text-decoration-color: var(--rb-accent);
 }
 
 .rb-note-editor hr {

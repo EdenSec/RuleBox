@@ -2,7 +2,7 @@
 
 <div align="center">
 
-![Version](https://img.shields.io/badge/version-2.11.0-blue) ![Chrome](https://img.shields.io/badge/Chrome-116%2B-green) ![Edge](https://img.shields.io/badge/Edge-116%2B-green) ![Manifest](https://img.shields.io/badge/Manifest-V3-3fb950) ![License](https://img.shields.io/badge/license-MIT-3fb950) ![Build](https://img.shields.io/badge/build-none-3fb950) ![Backend](https://img.shields.io/badge/backend-none-3fb950) ![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)
+![Version](https://img.shields.io/badge/version-2.11.1-blue) ![Chrome](https://img.shields.io/badge/Chrome-116%2B-green) ![Edge](https://img.shields.io/badge/Edge-116%2B-green) ![Manifest](https://img.shields.io/badge/Manifest-V3-3fb950) ![License](https://img.shields.io/badge/license-MIT-3fb950) ![Build](https://img.shields.io/badge/build-none-3fb950) ![Backend](https://img.shields.io/badge/backend-none-3fb950) ![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)
 
 **面向网络安全工程师的浏览器速取面板** — 测绘语法、安全测试 Payload、聚合查询、AI 助手、中英翻译、加解密工具箱、笔记本与 GitHub 图片预览，收进一个面板，一键复制。
 
@@ -32,6 +32,18 @@
 - 🖼️ **GitHub 图片预览**：在 GitHub 的 README、Issue、PR、Wiki 与 Gist 里点图片就地放大，不再跳到图片地址或 blob 页；支持滚轮 / 双指缩放、拖拽、旋转、同页多图切换与缩略图条、下载、复制地址和键盘快捷键，界面跟 GitHub 暗色阅读节奏一致；点文字按钮识别图中文字后可划选复制或翻译，右侧面板还能直接改、全选、复制识别出的全文；同样可以在图上标注、抠图改字与打码后导出
 
 目前内置 **963 条语法、540 条 Payload、20 条 AI 提示词**，全部可搜索、可筛选、可收藏。
+
+### v2.11.1 改进：PDF 阅读提速、划词定位、译文保留插图
+
+- **默认引擎更快**：内置模型已就绪时优先走本机翻译，不再一打开就等网络；旧版本自动写入的引擎偏好会被识别并忽略一次，避免被历史设置卡在较慢的链路上
+- **首屏同时渲染**：原页与文字解析并行开始，先画好原页就直接显示，不再等整页文字；本地缓存读取加了超时，缓存卡住也不会让翻页停住
+- **翻页失败可恢复**：页面渲染失败时给出「重新渲染」按钮；遇到接口最小请求间隔会自动等待后重试一次，连续翻页不再中断
+- **划选译文定位原文**：在译文里划选一段文字，左侧原页会框出对应的原文单词；按句子配对加句内比例换算，再吸附到单词框
+- **译文里保留原页插图**：解析原页的图片与矢量图区域，按位置裁成图块插到译文对应段落之间，靠右的图贴右侧、靠左的贴左侧，正文自然绕排；「只看正文」可以一键收起
+- **术语表跨文档复用**：术语表保存在本机并作用于之后打开的文档，不用每篇重新录
+- **放大后可拖动平移**：放大后原页超出面板时，按住拖动即可平移（不影响点击定位）
+- **功能更容易找到**：工具菜单新增「使用说明 / 快捷键」，把段落按钮、整篇存笔记、导出、术语表等入口写在一处
+- **笔记本链接更像链接**：粘贴的网址显示原始地址且可直接点击打开；从网页复制的链接会在标题后补上真实地址；地址被安全策略过滤掉的链接会退化成普通文字，不再显示成“看着像链接却点不动”的假链接
 
 ### v2.11.0 新增：PDF 对照阅读从「能翻」到「好用」
 

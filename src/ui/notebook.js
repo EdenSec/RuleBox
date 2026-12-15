@@ -33,7 +33,9 @@ import {
   exportNoteAsDocx,
   exportNoteAsPdf,
   exportNotebookBackup,
-  parseNotebookBackup
+  parseNotebookBackup,
+  linkifyPlainUrl,
+  revealLinkAddress
 } from '../core/notebook-export.js';
 
 const ALLOWED_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
@@ -946,6 +948,19 @@ export function createNotebook() {
       openNoteImage(image);
     });
 
+    // 点击链接：编辑时按住 Ctrl / Cmd 再点才跳转，阅读模式直接打开
+    editor.addEventListener('click', (event) => {
+      const anchor = event.target instanceof Element ? event.target.closest('a[href]') : null;
+      if (!anchor || !editor.contains(anchor)) return;
+      if (editing && !(event.ctrlKey || event.metaKey)) return;
+      const href = String(anchor.getAttribute('href') || '').trim();
+      if (!/^https?:\/\//i.test(href)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (chrome?.tabs?.create) void chrome.tabs.create({ url: href });
+      else window.open(href, '_blank', 'noopener');
+    });
+
     // 点击兜底：光标落在代码块里、而点击位置在代码块下边缘以外时，主动退出去。
     // 粘贴来的代码块常被包成 <div><pre>…</pre></div>，浏览器会把落点吸附回 pre 末尾，
     // 只靠“末尾补普通段落”覆盖不到这种情况，必须在点击后按实际光标位置再判一次。
@@ -993,7 +1008,8 @@ export function createNotebook() {
       const html = data.getData('text/html');
       if (html) {
         event.preventDefault();
-        const clean = sanitizeNoteHtml(html);
+        // 从网页复制的链接只有标题，补上真实地址，避免粘贴后只看到“某某网”
+        const clean = revealLinkAddress(sanitizeNoteHtml(html));
         const plain = data.getData('text/plain');
         // 清洗后可能为空（例如只含远程图片或被过滤的样式），此时回退到纯文本，避免整次粘贴被吞掉
         if (clean) {
@@ -1012,6 +1028,18 @@ export function createNotebook() {
           ensureCodeBlockNeighbors();
           markDirty();
         }
+        return;
+      }
+
+      // 没有 HTML 的纯文本：只粘一个网址时转成可点的链接，其余仍交给浏览器默认行为
+      const plainOnly = data.getData('text/plain');
+      const link = linkifyPlainUrl(plainOnly);
+      if (link) {
+        event.preventDefault();
+        restoreSelection();
+        document.execCommand('insertHTML', false, link);
+        ensureCodeBlockNeighbors();
+        markDirty();
       }
     });
 
