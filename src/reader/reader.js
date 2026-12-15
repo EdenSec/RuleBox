@@ -31,6 +31,12 @@ import {
   hasLocalTranslator,
   prewarmLocalTranslator
 } from '../core/translate.js';
+import {
+  ONLINE_PROVIDER_IDS,
+  getOnlineProvider,
+  checkProviderReady,
+  translateOnline
+} from '../core/translate-providers.js';
 import { getActiveProfile, requestAI } from '../core/ai-client.js';
 import {
   documentFingerprint,
@@ -54,7 +60,8 @@ import {
   unitsToNoteItems,
   mapSelectionToSource,
   pickWordsForRange,
-  mergeFigureBoxes
+  mergeFigureBoxes,
+  estimateOverlayFontSize
 } from '../core/reader-model.js';
 import {
   getReaderPrefs,
@@ -132,6 +139,8 @@ const state = {
   zoom: 1,
   bilingual: false,
   textOnly: false,
+  /** 原页覆盖译文：在原页对应段落矩形上盖一层译文，保留原版式 */
+  overlay: false,
   /** 内置模型正在下载，避免重复点击创建多个下载任务 */
   downloading: false,
   /** 本次会话里已经成功拿到内置翻译器：availability 查询可能滞后，用它避免重复提示下载 */
@@ -139,6 +148,8 @@ const state = {
   /** 内置模型在本机的可用状态，用来决定默认引擎（没下载过就别让用户先等下载） */
   localStatus: 'unknown',
   aiNoticeShown: false,
+  /** 在线引擎的“文字会发送给第三方”提示每次切换引擎后只弹一次 */
+  onlineNoticeShown: false,
   fingerprint: '',
   docTitle: 'PDF 对照阅读',
   docBytes: 0,
@@ -198,6 +209,7 @@ const el = {
   searchBtn: document.getElementById('btn-search'),
   bilingual: document.getElementById('btn-bilingual'),
   textOnly: document.getElementById('btn-text-only'),
+  overlay: document.getElementById('btn-overlay'),
   retry: document.getElementById('btn-retry'),
   stop: document.getElementById('btn-stop'),
   translateAll: document.getElementById('btn-translate-all'),
@@ -323,9 +335,14 @@ function isNarrow() {
   return window.matchMedia('(max-width: 900px)').matches;
 }
 
-function openOptions() {
+function openOptions(section) {
   try {
     if (chrome?.runtime?.openOptionsPage) {
+      // section 为字符串时直接定位到设置页对应分区；点击事件等非字符串参数忽略
+      if (typeof section === 'string' && section && chrome.runtime.getURL && chrome.tabs?.create) {
+        void chrome.tabs.create({ url: chrome.runtime.getURL(`src/options/options.html#${section}`) });
+        return;
+      }
       void chrome.runtime.openOptionsPage();
       return;
     }
@@ -539,7 +556,9 @@ function sleep(ms) {
 }
 
 function activeEngine() {
-  return state.engine === 'ai' ? 'ai' : 'local';
+  if (state.engine === 'ai') return 'ai';
+  if (ONLINE_PROVIDER_IDS.includes(state.engine)) return state.engine;
+  return 'local';
 }
 
 function collectPrefs() {
@@ -550,6 +569,7 @@ function collectPrefs() {
     zoom: state.zoom,
     bilingual: state.bilingual,
     textOnly: state.textOnly,
+    overlay: state.overlay,
     engine: activeEngine(),
     glossary: state.glossary.map((item) => ({ term: item.term, target: item.target }))
   };
@@ -696,6 +716,7 @@ function applyPrefs(prefs) {
     }
     applyBilingualUi(Boolean(prefs.bilingual));
     applyTextOnlyUi(Boolean(prefs.textOnly));
+    applyOverlayUi(Boolean(prefs.overlay));
     state.savedPage = clampPage(prefs.page || 1, state.numPages || 1);
     state.glossary = normalizeGlossaryList(
       Array.isArray(prefs.glossary) && prefs.glossary.length ? prefs.glossary : state.sharedGlossary
@@ -703,10 +724,12 @@ function applyPrefs(prefs) {
   } else {
     applyBilingualUi(false);
     applyTextOnlyUi(false);
+    applyOverlayUi(false);
     state.glossary = normalizeGlossaryList(state.sharedGlossary);
     state.savedPage = 1;
   }
-  const savedEngine = Number(prefs?.version) >= 1 && (prefs.engine === 'ai' || prefs.engine === 'local')
+  const savedEngine = Number(prefs?.version) >= 1 &&
+    (prefs.engine === 'ai' || prefs.engine === 'local' || ONLINE_PROVIDER_IDS.includes(prefs.engine))
     ? prefs.engine
     : '';
   const preferred = savedEngine || defaultEngine();
@@ -786,6 +809,7 @@ function resetDocumentState() {
   setStatus('');
   applyBilingualUi(false);
   applyTextOnlyUi(false);
+  applyOverlayUi(false, { rebuild: false });
   applyZoomButtons();
   renderOutline();
   renderDocProgressUi('');
@@ -1319,6 +1343,7 @@ function paintUnit(entry, index) {
   const unit = entry.units[index];
   const node = entry.nodes[index];
   if (!node || !unit) return;
+  syncOverlayUnit(entry, index);
   const translated = hasTranslation(entry, index) ? entry.translations[index] : '';
   const failed = entry.failed.has(index);
 
@@ -1596,6 +1621,113 @@ function applyTextOnlyUi(on) {
   el.textOnly.setAttribute('aria-pressed', String(state.textOnly));
   el.textOnly.classList.toggle('is-active', state.textOnly);
   el.textOnly.textContent = state.textOnly ? '显示公式' : '只看正文';
+}
+
+function applyOverlayUi(on, { rebuild = true } = {}) {
+  state.overlay = Boolean(on);
+  document.body.classList.toggle('is-overlay', state.overlay);
+  if (el.overlay) {
+    el.overlay.setAttribute('aria-pressed', String(state.overlay));
+    el.overlay.classList.toggle('is-active', state.overlay);
+  }
+  if (rebuild) rebuildOverlay(state.pages.get(state.pageNo));
+}
+
+/** 覆盖模式只处理有译文的正文段落与表格单元格，公式、插图保持原样 */
+function overlayUnitTranslation(entry, index) {
+  const unit = entry?.units?.[index];
+  if (!unit || !unit.translatable) return '';
+  if (unit.kind !== 'paragraph' && unit.kind !== 'cell') return '';
+  return hasTranslation(entry, index) ? entry.translations[index] : '';
+}
+
+function fitOverlayBox(box, text, widthPx, heightPx) {
+  let size = estimateOverlayFontSize(text, widthPx, heightPx);
+  box.style.fontSize = `${size}px`;
+  let guard = 0;
+  // 估算只是起点，拿真实滚动尺寸再收缩几次，保证文字不会溢出原段落框
+  while (size > 5 && guard < 40 && (box.scrollHeight > box.clientHeight + 0.5 || box.scrollWidth > box.clientWidth + 0.5)) {
+    size = Math.max(5, size - 0.5);
+    box.style.fontSize = `${size}px`;
+    guard += 1;
+  }
+}
+
+function clearOverlay(info = state.canvasInfo) {
+  if (!info?.overlay) return;
+  info.overlay.replaceChildren();
+  info.overlay.hidden = true;
+  info.overlayBoxes = new Map();
+}
+
+/** 译文更新时只同步对应那一个段落框，避免整页重排 */
+function syncOverlayUnit(entry, index) {
+  const info = state.canvasInfo;
+  if (!info?.overlay || !state.overlay) return;
+  if (info.pageNo !== entry.pageNo || state.pages.get(entry.pageNo) !== entry) return;
+  if (!info.overlayBoxes) info.overlayBoxes = new Map();
+  const existing = info.overlayBoxes.get(index);
+  const text = overlayUnitTranslation(entry, index);
+  if (!text) {
+    if (existing) {
+      existing.remove();
+      info.overlayBoxes.delete(index);
+      if (!info.overlayBoxes.size) info.overlay.hidden = true;
+    }
+    return;
+  }
+  const boxes = unitNormalizedRects(entry.units[index], info);
+  if (!boxes.length) return;
+  const left = Math.min(...boxes.map((box) => box.x0));
+  const right = Math.max(...boxes.map((box) => box.x1));
+  const top = Math.min(...boxes.map((box) => box.y0));
+  const bottom = Math.max(...boxes.map((box) => box.y1));
+  if (right <= left || bottom <= top) return;
+  const widthPx = Math.max(1, (right - left) * info.cssWidth);
+  const heightPx = Math.max(1, (bottom - top) * info.cssHeight);
+  if (existing) {
+    if (existing.textContent !== text) {
+      existing.textContent = text;
+      existing.title = text;
+      fitOverlayBox(existing, text, widthPx, heightPx);
+    }
+    return;
+  }
+  const box = document.createElement('div');
+  box.className = 'rb-reader-overlay-box';
+  box.dataset.unit = String(index);
+  box.style.left = `${left * 100}%`;
+  box.style.top = `${top * 100}%`;
+  box.style.width = `${(right - left) * 100}%`;
+  box.style.height = `${(bottom - top) * 100}%`;
+  box.textContent = text;
+  box.title = text;
+  info.overlay.appendChild(box);
+  info.overlayBoxes.set(index, box);
+  info.overlay.hidden = false;
+  fitOverlayBox(box, text, widthPx, heightPx);
+}
+
+function rebuildOverlay(entry) {
+  const info = state.canvasInfo;
+  if (!info?.overlay) return;
+  clearOverlay(info);
+  if (!state.overlay || !entry || info.pageNo !== entry.pageNo) return;
+  entry.units.forEach((_, index) => {
+    if (overlayUnitTranslation(entry, index)) syncOverlayUnit(entry, index);
+  });
+  info.overlay.hidden = info.overlayBoxes.size === 0;
+}
+
+function toggleOverlay() {
+  applyOverlayUi(!state.overlay);
+  if (state.overlay && isNarrow() && document.body.dataset.view !== 'src') setView('src');
+  schedulePrefsSave();
+  if (state.overlay) {
+    const entry = state.pages.get(state.pageNo);
+    const ready = entry ? entry.units.some((_, index) => Boolean(overlayUnitTranslation(entry, index))) : false;
+    if (entry && !ready && !entry.translating) showToast('翻译完成后，译文会覆盖到原页对应位置');
+  }
 }
 
 function setView(view) {
@@ -2149,6 +2281,10 @@ async function renderCanvas(pageNo) {
   const words = document.createElement('div');
   words.className = 'rb-reader-words';
   words.hidden = true;
+  // 原页覆盖译文层：按段落矩形盖在画布上，放在高亮层之前，定位框仍画在它上面
+  const overlay = document.createElement('div');
+  overlay.className = 'rb-reader-overlay';
+  overlay.hidden = true;
   // 批注覆盖层与主画布同分辨率同尺寸，缩放/重绘后仍按归一化坐标落在原处
   const annot = document.createElement('canvas');
   annot.className = 'rb-reader-annot-canvas';
@@ -2156,7 +2292,7 @@ async function renderCanvas(pageNo) {
   annot.height = canvas.height;
   annot.style.width = `${Math.floor(cssViewport.width)}px`;
   annot.style.height = `${Math.floor(cssViewport.height)}px`;
-  wrap.append(canvas, highlight, words, annot);
+  wrap.append(canvas, overlay, highlight, words, annot);
   el.canvasHost.replaceChildren(wrap);
   state.canvasInfo = {
     pageNo,
@@ -2170,6 +2306,8 @@ async function renderCanvas(pageNo) {
     wrap,
     highlight,
     words,
+    overlay,
+    overlayBoxes: new Map(),
     annot
   };
   if (state.annot.active) el.canvasHost.dataset.annotTool = state.annot.tool;
@@ -2180,7 +2318,10 @@ async function renderCanvas(pageNo) {
 
   // 原页画完就能裁图块：即使文字还在解析，插图也不会一直空着
   const entry = state.pages.get(pageNo);
-  if (entry) fillFigureImages(entry, canvas, renderViewport);
+  if (entry) {
+    rebuildOverlay(entry);
+    fillFigureImages(entry, canvas, renderViewport);
+  }
 
   // 翻页、缩放、改窗口都会重画原页，覆盖层是新建的：
   // 把仍然有效的划选高亮补回来，否则用户选中的词框会在重绘后凭空消失。
@@ -2312,6 +2453,22 @@ async function detectLocalStatus() {
 
 async function ensureEngineReady() {
   const engine = activeEngine();
+  const online = getOnlineProvider(engine);
+  if (online) {
+    const ready = checkProviderReady(engine, state.settings);
+    if (ready.ready) {
+      if (!state.onlineNoticeShown) {
+        state.onlineNoticeShown = true;
+        showToast(`${online.name} 会把段落文字发送到第三方翻译服务，文档本身不会上传`);
+      }
+      return 'ready';
+    }
+    showNotice(`${online.name} 尚未配置：${ready.message}`, {
+      label: '去设置',
+      onClick: () => openOptions('translate')
+    });
+    return 'blocked';
+  }
   if (engine === 'ai') {
     if (aiReady()) {
       if (!state.aiNoticeShown) {
@@ -2322,7 +2479,7 @@ async function ensureEngineReady() {
     }
     showNotice('AI 精翻还没配好，去设置页填写接口地址与模型即可使用。', {
       label: '去设置',
-      onClick: openOptions
+      onClick: () => openOptions('ai')
     });
     return 'blocked';
   }
@@ -2338,7 +2495,7 @@ async function ensureEngineReady() {
     }
     showNotice('当前浏览器没有内置翻译模型（需要 Chrome 138+），可以升级浏览器或配置 AI 精翻。', {
       label: '去设置',
-      onClick: openOptions
+      onClick: () => openOptions('ai')
     });
     return 'blocked';
   }
@@ -2440,9 +2597,18 @@ function handleTranslationError(error) {
     });
     return;
   }
+  const online = getOnlineProvider(activeEngine());
   if (code === 'config' || code === 'permission') {
     setStatus(message, 'danger');
-    showNotice(message, { label: '去设置', onClick: openOptions });
+    showNotice(message, { label: '去设置', onClick: () => openOptions(online ? 'translate' : 'ai') });
+    return;
+  }
+  if (online && ['auth', 'quota'].includes(code)) {
+    setStatus(message, 'danger');
+    // 在线引擎的凭据/额度问题没法原地重试，有内置翻译就直接切过去，否则引导去检查配置
+    showNotice(`翻译中断：${message}`, hasLocalTranslator()
+      ? { label: '改用内置翻译', onClick: switchToLocalEngine }
+      : { label: '检查翻译设置', onClick: () => openOptions('translate') });
     return;
   }
   const canFallback = hasLocalTranslator() && ['quota', 'rate', 'auth', 'network', 'timeout'].includes(code);
@@ -2617,11 +2783,59 @@ async function runAi(entry, pending, task) {
   return { failed, aborted: false };
 }
 
+async function runOnline(entry, pending, task) {
+  const signal = task.signal;
+  const engine = getOnlineProvider(task.engine) ? task.engine : activeEngine();
+  const provider = getOnlineProvider(engine);
+  const docJob = task.type === 'doc' ? task.job : null;
+  let failed = 0;
+
+  for (let cursor = 0; cursor < pending.length; cursor += 1) {
+    if (taskStopped(task)) return { failed, aborted: true };
+    if (docJob) {
+      await waitJobPause(docJob);
+      if (taskStopped(task)) return { failed, aborted: true };
+    }
+    const index = pending[cursor];
+    const prefix = docJob ? `整篇翻译：第 ${docJob.pageNo || entry.pageNo}/${docJob.total} 页 · ` : '';
+    setStatus(`${prefix}${provider?.shortName || '在线引擎'}正在翻译 ${cursor + 1}/${pending.length} 段`, 'loading');
+    try {
+      const result = await translateOnline(engine, entry.units[index].text, {
+        settings: state.settings,
+        direction: entry.direction,
+        signal
+      });
+      if (taskStopped(task)) return { failed, aborted: true };
+      const text = String(result?.text || '').trim();
+      if (!text) throw new Error('译文为空');
+      entry.translations[index] = text;
+      entry.sources[index] = engine;
+      entry.failed.delete(index);
+      paintUnit(entry, index);
+      schedulePersist(entry, engine);
+      scheduleSearchRefresh();
+    } catch (error) {
+      if (error?.name === 'AbortError' || taskStopped(task)) return { failed, aborted: true };
+      // 凭据、额度、网络类错误直接中断，避免整页反复请求失败
+      if (['config', 'auth', 'quota', 'network', 'timeout'].includes(error?.code)) throw error;
+      failed += 1;
+      if (!hasTranslation(entry, index)) {
+        entry.failed.add(index);
+        paintUnit(entry, index);
+      }
+    }
+  }
+
+  return { failed, aborted: false };
+}
+
 async function runTranslation(entry, pending, task) {
   try {
     const result = task.engine === 'ai'
       ? await runAi(entry, pending, task)
-      : await runLocal(entry, pending, task);
+      : getOnlineProvider(task.engine)
+        ? await runOnline(entry, pending, task)
+        : await runLocal(entry, pending, task);
     return { ...result, pendingCount: pending.length };
   } finally {
     await flushPersist(entry);
@@ -2766,6 +2980,12 @@ async function retrySingleUnit(entry, index) {
         direction: entry.direction,
         ...(state.glossary.length ? { glossary: state.glossary.slice() } : {})
       });
+    } else if (getOnlineProvider(useEngine)) {
+      const result = await translateOnline(useEngine, unit.text, {
+        settings: state.settings,
+        direction: entry.direction
+      });
+      translated = String(result?.text || '');
     } else {
       const result = await translateLocal(unit.text);
       translated = String(result?.text || '');
@@ -3023,10 +3243,16 @@ function handleDocErrorNotice(error) {
     return;
   }
   if (code === 'config' || code === 'permission') {
-    showNotice(message, { label: '去设置', onClick: openOptions });
+    const online = getOnlineProvider(activeEngine());
+    showNotice(message, { label: '去设置', onClick: () => openOptions(online ? 'translate' : 'ai') });
     return;
   }
+  const online = getOnlineProvider(activeEngine());
   const canFallback = hasLocalTranslator() && ['quota', 'rate', 'auth', 'network', 'timeout'].includes(code);
+  if (online && ['auth', 'quota'].includes(code) && !canFallback) {
+    showNotice(`翻译中断：${message}`, { label: '检查翻译设置', onClick: () => openOptions('translate') });
+    return;
+  }
   if (canFallback) {
     showNotice(`翻译中断：${message}`, {
       label: '改用内置翻译',
@@ -5040,11 +5266,13 @@ function endAnnotationPointer(event) {
 /* ------------------------------------------------------------------ */
 
 function handleEngineChange() {
-  const next = el.engine.value === 'ai' ? 'ai' : 'local';
+  const value = el.engine.value;
+  const next = value === 'ai' || ONLINE_PROVIDER_IDS.includes(value) ? value : 'local';
   const entry = state.pages.get(state.pageNo);
   if (entry) void flushPersist(entry);
   if (state.docJob && !state.docJob.finished) stopDocJobAndClear();
   state.engine = next;
+  state.onlineNoticeShown = false;
   schedulePrefsSave();
   hideNotice();
   if (!entry) return;
@@ -5101,6 +5329,7 @@ function bindEvents() {
 
   el.bilingual.addEventListener('click', toggleBilingual);
   el.textOnly.addEventListener('click', toggleTextOnly);
+  if (el.overlay) el.overlay.addEventListener('click', toggleOverlay);
   el.outlineBtn.addEventListener('click', () => setOutlineOpen(el.outlinePanel.hidden));
   el.outlineClose.addEventListener('click', closeOutline);
 

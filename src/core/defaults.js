@@ -126,6 +126,13 @@ export const DEFAULT_SETTINGS = {
         hashes: { apiKey: '' }
       }
     }
+  },
+  translate: {
+    // 在线翻译引擎凭据：只保存在本机，不参与导出
+    deeplApiKey: '',
+    // LibreTranslate 实例地址（公共实例或自建实例）与可选 API Key
+    libreUrl: '',
+    libreApiKey: ''
   }
 };
 
@@ -196,6 +203,15 @@ export function mergeSettings(input) {
       apiKey: saved && typeof saved === 'object' ? String(saved.apiKey || '').trim().slice(0, 512) : ''
     };
   }
+
+  // 在线翻译凭据：只接受字符串并限制长度；LibreTranslate 地址必须是 http(s) 链接
+  const translate = input.translate && typeof input.translate === 'object' ? input.translate : {};
+  merged.translate = {
+    deeplApiKey: typeof translate.deeplApiKey === 'string' ? translate.deeplApiKey.trim().slice(0, 512) : '',
+    libreUrl: typeof translate.libreUrl === 'string' ? translate.libreUrl.trim().slice(0, 300) : '',
+    libreApiKey: typeof translate.libreApiKey === 'string' ? translate.libreApiKey.trim().slice(0, 512) : ''
+  };
+  if (!/^https?:\/\//i.test(merged.translate.libreUrl)) merged.translate.libreUrl = '';
 
   // 更新提醒开关：只有明确写入 false 才关闭，旧配置缺字段时保持默认开启
   merged.features.updateCheck = merged.features.updateCheck !== false;

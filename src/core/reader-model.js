@@ -920,6 +920,30 @@ export function mergeFigureBoxes(boxes, {
     .slice(0, maxFigures);
 }
 
+/**
+ * 原页覆盖模式：按文本框实际尺寸估算一个不溢出的初始字号。
+ * 中文按全角 1、西文按约 0.55 个全角宽计，再用行高反推能放下的最大字号；
+ * 真实渲染后阅读页还会按滚动尺寸做一次精确收缩，这里只需要一个接近的起点。
+ */
+export function estimateOverlayFontSize(text, width, height, { min = 5, max = 18, lineHeight = 1.25, padding = 4 } = {}) {
+  const usableW = Math.max(0, Number(width) - padding * 2);
+  const usableH = Math.max(0, Number(height) - padding * 2);
+  const raw = String(text || '');
+  if (!usableW || !usableH || !raw.trim()) return min;
+  let units = 0;
+  for (const ch of raw) {
+    if (ch === ' ' || ch === '\t') units += 0.3;
+    else if (ch === '\n') units += 0;
+    else if ((ch.codePointAt(0) || 0) > 0x2e80) units += 1;
+    else units += 0.55;
+  }
+  if (units <= 0) return min;
+  const fit = Math.sqrt((usableW * usableH) / (units * lineHeight));
+  if (!Number.isFinite(fit) || fit <= 0) return min;
+  const clamped = Math.max(min, Math.min(max, fit));
+  return Math.round(clamped * 10) / 10;
+}
+
 /** 把译文单元转成笔记/导出用的条目列表 */
 export function unitsToNoteItems(units, translations) {
   return (units || []).map((unit, index) => ({

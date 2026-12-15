@@ -26,7 +26,8 @@ import {
   mapSelectionToSource,
   wordsInRange,
   pickWordsForRange,
-  mergeFigureBoxes
+  mergeFigureBoxes,
+  estimateOverlayFontSize
 } from '../src/core/reader-model.js';
 import { isAllowedNoteLink, linkifyPlainUrl } from '../src/core/notebook-export.js';
 import { groupPageBlocks, extractHeadings, mergeParagraphs } from '../src/core/pdf-text.js';
@@ -626,4 +627,15 @@ test('原页批注：绘制参数按页面尺寸缩放，覆盖层与导出共�
   assert.equal(dotCalls.length, 1);
   assert.equal(dotCalls[0][0], 400);
   assert.equal(dotCalls[0][1], 500);
+});
+
+test('原页覆盖模式：字号估算在框内随文字增多而缩小并守住上下限', () => {
+  const short = estimateOverlayFontSize('结论', 80, 30);
+  const long = estimateOverlayFontSize('这是一段明显更长的译文，用来验证字号会随文字量增加而自动缩小避免溢出。', 80, 30);
+  assert.ok(short > long);
+  assert.ok(long >= 5);
+  assert.equal(estimateOverlayFontSize('结论', 300, 120, { max: 8 }), 8);
+  assert.equal(estimateOverlayFontSize('结论', 10, 10, { min: 6 }), 6);
+  assert.equal(estimateOverlayFontSize('', 300, 120), 5);
+  assert.equal(estimateOverlayFontSize('文字', 0, 120), 5);
 });

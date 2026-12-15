@@ -66,7 +66,8 @@ src\
 
 安全实现约定（改动时不得破坏）：
 
-- **密钥只存本地**（`rb.settings` 内 `ai.profiles[].apiKey`），导出配置自动剔除 apiKey。
+- **密钥只存本地**（`rb.settings` 内 `ai.profiles[].apiKey`，以及在线翻译的 `translate.deeplApiKey` / `translate.libreApiKey`），导出配置自动剔除 apiKey；`translate.libreUrl` 不是密钥，导出时保留。
+- **在线翻译外发边界**：只有用户明确把引擎切到 Google / DeepL / LibreTranslate 时，才把待翻译文本发往对应服务（阅读页在首次切换时提示一次，文档本身不上传）；默认仍是本机内置模型。新增在线引擎必须经 `src/core/translate-providers.js` 注册并复用同一错误码体系。
 - 所有外部 / 用户数据一律 `textContent` 渲染（`el()` 构造 DOM），禁止拼 HTML 字符串；仅静态 SVG 用 innerHTML。
 - 自定义 AI 端点仅允许 `https://`（`isAllowedEndpoint` 校验；本机 http 仅放行 localhost）。
 - 日志与错误提示必须用 `mask`（`src/core/logger.js`）脱敏，勿在日志或错误文案中输出完整 Key。
@@ -263,6 +264,7 @@ src\
 - `search`：`enabled`（聚合查询总开关）、`promptAfterCopy`（复制语法后是否提示一站式查询）、`dedupeExport`（导出结果是否按资产地址去重，默认开启）、`pageSize`（10/20/50）、`lastProviders[]`（上次使用的平台，空数组表示还没有记录，面板会回退到已配置 Key 的平台）、`providers{ <平台ID>: { apiKey } }`（密钥只存本地，导出 / 导入时由 `storage.js` 清空）
 - `ai`：`enabled`、`activeProfileId`、`profiles[]`（id/name/providerId/baseUrl/model/apiKey/temperature/maxTokens/timeoutMs/thinking/extraBody）、`systemPrompt`（空字符串 = 使用内置默认）、`systemPromptAppend`、`includePlatformContext`、`includeLibraryExamples`、`historyLimit`、`stream`、`minIntervalMs`、`dailyRequestLimit`
 - 系统提示词由 [`ai-client.js`](../src/core/ai-client.js) 的 `DEFAULT_SYSTEM_PROMPT` 提供基准：设置页展示并允许编辑，与内置文本完全一致或留空时存空字符串，保证扩展升级默认提示词后能自动生效；平台字段上下文与 `systemPromptAppend` 始终由 `buildSystemPrompt()` 拼接，不受用户编辑影响。
+- `translate`：`deeplApiKey`、`libreUrl`、`libreApiKey`（在线翻译凭据，只存本机；`mergeSettings` 会裁剪长度，并把不以 `http(s)://` 开头的 `libreUrl` 归零；导出 / 导入时清空两个 Key、保留 `libreUrl`）。面板与阅读页的引擎选择（`auto / local / ai / google / deepl / libretranslate`）不属于 `rb.settings`，不要混进这里
 - `limits`：`maxImportBytes`、`maxCustomItems`
 
 注意双开关语义：`features.ai` 控制界面入口展示，`ai.enabled` 控制是否真正发起请求，设置页两者联动同步。
@@ -353,6 +355,14 @@ app.js bindAi → sendAi → requestAI（ai-client.js）
 - 平台语法不做跨平台翻译：切到多选后，同一段语法会原样发往各平台，语法差异由用户自行选择匹配的平台。
 - 复制后提示条：仅 `kind === 'snippet'`、平台在 `SEARCH_PROVIDERS` 中、`search.enabled` 与 `search.promptAfterCopy` 均未关闭时出现；点击“不再提示”会写回设置，点击“去查询”会带入语法并在有 Key、无未填 `{{变量}}` 时自动检索。
 
+### 6.6 翻译引擎与 PDF 对照阅读
+
+- **引擎注册表**：`src/core/translate-providers.js` 统一管理在线引擎（`ONLINE_PROVIDER_IDS` / `ONLINE_PROVIDERS` / `getOnlineProvider` / `checkProviderReady` / `translateOnline`），错误统一为 `TranslateProviderError(message, code, status)`，`code` 取值 `config / auth / quota / network / timeout / server / request / empty / response`。面板 `app.js` 与阅读页 `reader.js` 共用同一入口，渲染侧只按 `code` 决定「去设置 / 改用内置翻译 / 重试」，不要在两边各写一套请求或错误判断。
+- **新增在线引擎**：在 `ONLINE_PROVIDERS` 加元数据（不需要 Key 的写 `needsKey: false`，需要实例地址的写 `needsUrl: true`），在 `translateOnline()` 里补请求分支；请求由扩展页面直接发起，依赖 `host_permissions` 的 `https://*/*`、`http://*/*`，不要为单个引擎另开权限。
+- **分块规则**：`splitOnlineChunks()` 返回 `[{ text, sep }]`，`sep` 是**本块之前**的分隔符（原换行或空串）。翻译后按 `index` 用 `chunks[index].sep` 拼接，再 `restoreMath()` 还原公式占位符；硬切超长行时只在占位符边界之外下刀，避免切断 `⟦M1⟧`。
+- **阅读页原页覆盖**：按钮 `#btn-overlay` 对应 `state.overlay` / 偏好 `prefs.overlay`；覆盖层 `.rb-reader-overlay` 挂在 `renderCanvas()` 创建的 `canvasInfo.overlay` 上，`canvasInfo.overlayBoxes` 保存段落 index → 节点，随每次重绘（翻页、缩放、改窗宽）整体重建，**不要跨渲染复用节点**。字号由 `estimateOverlayFontSize()`（`reader-model.js`，有单测）估算，`fitOverlayBox()` 再按实际 `scrollHeight` 收缩兜底。标注 / 框选模式与打印样式下覆盖层隐藏；窄屏开启时自动切到原页视图。
+- **设置刷新**：阅读页打开后如果用户到设置页改了翻译 Key，回到阅读页靠 `window` 的 `focus` 监听重新 `getSettings()` 刷新 `state.settings`，无需重开文档。
+
 ## 7. 已知实现陷阱（改动前必读）
 
 1. **`patchSettings` updater 应显式 `return draft`**（同上；漏写有兜底，但不要依赖兜底）。
@@ -389,6 +399,8 @@ app.js bindAi → sendAi → requestAI（ai-client.js）
 32. **数据规范化是白名单式的**：`normalizeSnippet()` / `normalizePayload()`（`src/core/data.js`）只复制显式列出的字段，任何新字段（如 `file`、`filePrefix`）不同时加进这两个函数就会被静默丢弃，表现为「数据里明明有、UI 上就是不出现」。自定义条目也走同一套规范化，所以设置页表单新字段也要在这条链路上打通。新增字段时同步补 3.x schema 与本表。
 33. **二进制文件头不能用纯文本凑**：有些格式的文件头恰好是纯 ASCII，可以直接写成文本；而带签名与 CRC 校验的二进制格式（如 PNG）用纯文本拼接只会得到损坏文件。这类样本必须用 `filePrefix`（Base64 真实字节）承载，且 `code` 只放可读的代码片段——不要把整段 Base64 塞进 `code`，否则复制出去是一串乱码，卡片预览也不可读。
 34. **笔记本代码块的“行”是 `<br>` 不是 `\n`**：Chrome 在 `<pre contenteditable>` 里按回车生成的是 `<br>`，`textContent` / `Range.toString()` 都不含换行，所以判断“光标是否在空行”必须按行展开（`blockTextLines()` 把 `<br>` 与块级子元素都算换行），导出 Word 时也不能直接读 `textContent`（用 `notebook-export.js` 的 `prePlainText()`）。另外代码块结构必须始终满足“后面跟着一行普通段落”：插入代码块、粘贴、恢复草稿、打开笔记后都要跑 `ensureCodeBlockNeighbors()`，否则编辑器下方留白点下去会把光标塞回 `pre` 里，用户会觉得“出不去、只能继续当代码写”。**粘贴来的代码块常被包成 `<div><pre>…</pre></div>`**，包装层是 div 但光标点进去仍会落到 `pre` 里，所以判断要用 `topLevelBlockEndingWithPre()` 而不是简单的“下一个兄弟是不是 div”；点击下方时浏览器还会把落点重新吸附回 `pre` 末尾，因此编辑器 click 里必须按“点击位置是否在 `pre` 下边缘以外 + 光标是否在 `pre` 内”再兜底退一次。退出代码块的入口共有五条，改动键盘逻辑时不要漏：空行再回车、Esc、Ctrl/Cmd+Enter、末尾方向键、点击下方留白。
+35. **在线翻译分块的 `sep` 是“前分隔符”**：`splitOnlineChunks()` 把块间换行记在后一块的 `sep` 上（首块为 `''`），拼接时用 `chunks[index].sep` 补在第 `index` 块之前，不要用 `chunks[index - 1].sep`，否则换行会整体错位一位；硬切超长行时先判 `MATH_TOKEN` 占位符边界再下刀，避免把 `⟦M1⟧` 切成两半导致还原失败。
+36. **原页覆盖层的节点不能跨重绘复用**：`renderCanvas()` 每次都会重建 canvas 与 `.rb-reader-overlay`，旧的 `canvasInfo.overlayBoxes` 随之失效；覆盖框只在 `rebuildOverlay()` / `syncOverlayUnit()` 里按当前 `canvasInfo` 创建和定位，其他流程（翻页、缩放、改窗宽、切换视图）都走重绘或 `syncOverlayUnit`，不要缓存 DOM 节点。覆盖框里的译文与 `title` 一律用 `textContent` / 文本属性写入，避免把译文当 HTML 解析。
 
 ## 8. 扩展指南
 
@@ -445,6 +457,7 @@ app.js bindAi → sendAi → requestAI（ai-client.js）
 
 | 版本 | 主要能力 |
 | --- | --- |
+| 2.11.9 | 翻译新增 Google / DeepL / LibreTranslate 在线引擎（`src/core/translate-providers.js` 统一注册与错误码），设置页新增「翻译」分区管理 DeepL Key、LibreTranslate 地址与 Key（导出剔除 Key、非法地址归零），面板与阅读页统一处理凭据 / 额度错误并可回退内置翻译；修复在线分块拼接换行错位与切断公式占位符、空白输入仍发请求的问题；PDF 对照阅读新增「原页译文」覆盖模式（`#btn-overlay`、`prefs.overlay`、`estimateOverlayFontSize`），保留原版式、自动收缩防溢出、标注 / 打印自动隐藏 |
 | 2.1.0 | 新增 Wireshark 显示过滤语法库（第 17 个语法库，`kind: command`，161 条）：覆盖比较 / 逻辑运算符、地址与端口、TCP 与传输层、UDP / ICMP、HTTP、DNS / DHCP / ARP、TLS 与证书、邮件与文件传输、排错与性能、综合场景；`platforms.json` 补充运算符、字段与使用提示（显示过滤与捕获过滤的区别、多值字段取反、`contains` / `matches` 大小写、TLS 解密条件等）；示例统一使用 `example.com` 与文档保留网段；README 同步平台数、语法总数与版本号 |
 | 2.0.0 | 聚合查询标签页：接入 FOFA / Hunter 鹰图 / Quake / ZoomEye / Shodan / 0.zone / DayDayMap，支持多平台并行检索、10/20/50 分页、结果跳转与复制；复制语法后“一站式查询”提示（可在设置关闭）；设置页新增测绘查询分区与本地 API Key 管理（导出时自动剔除）；`search-providers.js` 统一平台请求构造与响应归一化；语法库补充奇安信天眼、安恒 AiLPHA、华为云安全云脑、深信服 SIP、长亭全悉 T-Answer、新华三 SecCenter CSAP 六个态势感知平台，并将早期误命名的条目并入安恒 AiLPHA；平台选择改为默认单选下拉 + 可切换多选面板，打开时恢复上次使用或已配置 Key 的平台；设置页新增逐平台「测试连接」（`rb:cyber-test`，3 秒冷却，仅后台读取 Key）；API Key 改为输入即保存，避免未失焦就关闭页面导致丢配置；修复 `patchSettings` updater 漏写 return 时把 `undefined` 写入设置、导致平台 API Key 与默认标签页被整体重置的问题；结果导出支持 JSON / CSV / Markdown / TXT；默认标签页可跟随上次使用或固定 |
 | 1.0.0 | 11 个测绘平台语法库与 19 类 Payload 库全量入库（按官方字段表覆盖）；变量填充与一键复制、收藏与最近使用、右键菜单搜索、侧边栏模式；深色 / 浅色 / 跟随系统三档主题；AI 助手多供应商流式生成（含本地召回示例与端点、额度、间隔三重校验）；文本与二进制样本「存为文件」；内置条目软隐藏与自定义条目就地编辑 |

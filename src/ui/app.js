@@ -43,6 +43,12 @@ import {
   translateLocal,
   translateAI
 } from '../core/translate.js';
+import {
+  ONLINE_PROVIDER_IDS,
+  getOnlineProvider,
+  checkProviderReady,
+  translateOnline
+} from '../core/translate-providers.js';
 import { retrieveExamples } from '../core/retrieve.js';
 import { getProvider } from '../core/providers.js';
 import { applyVars } from '../core/template.js';
@@ -969,7 +975,7 @@ function restoreUiState(saved) {
   state.payloadGroup = text(saved.payloadGroup, state.payloadGroup);
   state.payloadCategory = text(saved.payloadCategory, state.payloadCategory);
   state.favoritesOnly = Boolean(saved.favoritesOnly);
-  if (saved.translateEngine === 'local' || saved.translateEngine === 'ai' || saved.translateEngine === 'auto') {
+  if (TRANSLATE_ENGINES.includes(saved.translateEngine)) {
     state.translate.engine = saved.translateEngine;
   }
   if (saved.tools && typeof saved.tools === 'object') {
@@ -3709,7 +3715,7 @@ function scrollAiBottom() {
 /* 翻译                                                                */
 /* ------------------------------------------------------------------ */
 
-const TRANSLATE_ENGINES = ['auto', 'local', 'ai'];
+const TRANSLATE_ENGINES = ['auto', 'local', 'ai', ...ONLINE_PROVIDER_IDS];
 const TRANSLATE_TYPING_DELAY = 700;
 const TRANSLATE_PASTE_DELAY = 120;
 
@@ -3813,6 +3819,14 @@ function refreshTranslateStatus() {
     else if (local === 'downloading') setTranslateStatus('内置引擎 · 模型下载中', 'warn');
     else if (local === 'unsupported') setTranslateStatus('当前浏览器不支持内置引擎', 'warn');
     else setTranslateStatus('内置语言模型不可用', 'warn');
+    return;
+  }
+
+  const online = getOnlineProvider(engine);
+  if (online) {
+    const ready = checkProviderReady(engine, state.settings);
+    if (ready.ready) setTranslateStatus(`${online.name} · 就绪`, 'ok');
+    else setTranslateStatus(`${online.shortName} 未配置`, 'warn');
     return;
   }
 
@@ -3992,7 +4006,7 @@ async function initTranslateStatus() {
  */
 function prewarmTranslate() {
   if (state.translate.prewarmed || state.translate.prewarmFailed || translatePrewarm) return;
-  if (state.translate.engine === 'ai') return;
+  if (state.translate.engine === 'ai' || ONLINE_PROVIDER_IDS.includes(state.translate.engine)) return;
   const local = state.translate.localState;
   if (local === 'unsupported' || local === 'unavailable') return;
 
@@ -4053,28 +4067,36 @@ async function runTranslate({ engine: forcedEngine = '' } = {}) {
     ? `文本较长，本次只翻译前 ${MAX_INPUT_CHARS} 个字符；可分段粘贴获取完整译文。`
     : '';
 
-  // 语言方向会影响语言包可用性，每次翻译前都按当前文本探测一次
-  const availability = await localAvailability(direction);
-  if (runId !== state.translate.runId) return;
-  if (direction.target === 'zh') {
-    state.translate.localState = availability;
+  const pref = forcedEngine || state.translate.engine;
+  const onlinePref = getOnlineProvider(pref);
+
+  // 在线引擎与 AI 精翻都不依赖内置模型，跳过可用性查询省掉一次等待
+  let availability = state.translate.localState;
+  if (!onlinePref && pref !== 'ai') {
+    availability = await localAvailability(direction);
+    if (runId !== state.translate.runId) return;
+    if (direction.target === 'zh') {
+      state.translate.localState = availability;
+    }
   }
 
-  const pref = forcedEngine || state.translate.engine;
   const ai = aiReadiness();
   const localUsable = availability === 'available' || availability === 'downloadable' || availability === 'downloading';
   let engine = '';
-  if (pref === 'ai') engine = ai.ready ? 'ai' : '';
+  if (onlinePref) engine = checkProviderReady(pref, state.settings).ready ? pref : '';
+  else if (pref === 'ai') engine = ai.ready ? 'ai' : '';
   else if (pref === 'local') engine = localUsable ? 'local' : '';
   else engine = localUsable ? 'local' : ai.ready ? 'ai' : '';
 
   if (!engine) {
-    const message = pref === 'ai'
-      ? ai.notice || 'AI 精翻尚未就绪，请先在设置中配置模型。'
-      : '内置翻译当前不可用（需要 Chrome 138+ 且可下载语言模型）。可升级浏览器，或在设置中配置 AI 模型后使用“AI 精翻”。';
+    const message = onlinePref
+      ? checkProviderReady(pref, state.settings).message || '在线翻译引擎尚未配置。'
+      : pref === 'ai'
+        ? ai.notice || 'AI 精翻尚未就绪，请先在设置中配置模型。'
+        : '内置翻译当前不可用（需要 Chrome 138+ 且可下载语言模型）。可升级浏览器，或在设置中配置 AI 模型后使用“AI 精翻”。';
     setTranslateOutput('');
-    renderTranslateNotice(message, '去设置 AI', () => openOptions('ai'));
-    setTranslateStatus(pref === 'ai' ? 'AI 未配置' : '引擎不可用', 'danger');
+    renderTranslateNotice(message, onlinePref ? '去设置' : '去设置 AI', () => openOptions(onlinePref ? 'translate' : 'ai'));
+    setTranslateStatus(onlinePref ? `${onlinePref.shortName} 未配置` : pref === 'ai' ? 'AI 未配置' : '引擎不可用', 'danger');
     return;
   }
 
@@ -4083,7 +4105,10 @@ async function runTranslate({ engine: forcedEngine = '' } = {}) {
   state.translate.controller = new AbortController();
   const { signal } = state.translate.controller;
   setTranslateOutput('', { pending: true });
-  setTranslateStatus(engine === 'ai' ? 'AI 翻译中…' : '翻译中…', 'loading');
+  setTranslateStatus(
+    engine === 'ai' ? 'AI 翻译中…' : getOnlineProvider(engine) ? `${getOnlineProvider(engine).shortName} 翻译中…` : '翻译中…',
+    'loading'
+  );
   renderFooter();
 
   try {
@@ -4103,6 +4128,15 @@ async function runTranslate({ engine: forcedEngine = '' } = {}) {
       setTranslateOutput(result.text);
       state.translate.localState = 'available';
       setTranslateStatus(`内置翻译 · ${result.direction.label}`, 'ok');
+    } else if (getOnlineProvider(engine)) {
+      const result = await translateOnline(engine, clipped, {
+        settings: state.settings,
+        direction,
+        signal
+      });
+      if (runId !== state.translate.runId) return;
+      setTranslateOutput(result.text);
+      setTranslateStatus(`${result.provider.name} · ${result.direction.label}`, 'ok');
     } else {
       let buffer = '';
       const result = await translateAI({
@@ -4135,15 +4169,20 @@ async function runTranslate({ engine: forcedEngine = '' } = {}) {
 
     setTranslateOutput('');
     const aiReady = aiReadiness().ready;
-    const canUseAi = engine === 'local' && aiReady;
-    renderTranslateNotice(
-      `翻译失败：${error?.message || '请稍后重试。'}`,
-      canUseAi ? '改用 AI 精翻' : '去设置',
-      () => {
-        if (canUseAi) void runTranslate({ engine: 'ai' });
-        else openOptions('ai');
-      }
-    );
+    const onlineEngine = Boolean(getOnlineProvider(engine));
+    const needsConfig = onlineEngine && ['config', 'auth', 'quota'].includes(error?.code || '');
+    let actionLabel = '去设置';
+    let action = () => openOptions(onlineEngine ? 'translate' : 'ai');
+    if (needsConfig) {
+      action = () => openOptions('translate');
+    } else if ((engine === 'local' || onlineEngine) && aiReady) {
+      actionLabel = '改用 AI 精翻';
+      action = () => void runTranslate({ engine: 'ai' });
+    } else if (onlineEngine) {
+      actionLabel = '重试';
+      action = () => void runTranslate();
+    }
+    renderTranslateNotice(`翻译失败：${error?.message || '请稍后重试。'}`, actionLabel, action);
     setTranslateStatus('翻译失败', 'danger');
   } finally {
     if (runId === state.translate.runId) {

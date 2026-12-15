@@ -404,6 +404,12 @@ export async function exportConfig() {
       { ...config, apiKey: '' }
     ])
   );
+  // 在线翻译引擎凭据同样只留在本机，实例地址保留
+  safeSettings.translate = {
+    ...(safeSettings.translate || {}),
+    deeplApiKey: '',
+    libreApiKey: ''
+  };
 
   return {
     app: 'RuleBox',
@@ -448,6 +454,7 @@ export async function applyConfig(payload) {
       { ...config, apiKey: '' }
     ])
   );
+  settings.translate = { ...(settings.translate || {}), deeplApiKey: '', libreApiKey: '' };
 
   // 自定义平台 / 条目来自外部文件，先剔除非对象元素并按上限截断，
   // 避免一份构造过的配置把平台下拉与检索库撑爆

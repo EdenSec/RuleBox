@@ -40,6 +40,7 @@
         <button class="rb-opt-nav-item is-active" type="button" data-section="general">通用</button>
         <button class="rb-opt-nav-item" type="button" data-section="cyber">测绘查询</button>
         <button class="rb-opt-nav-item" type="button" data-section="tools">工具</button>
+        <button class="rb-opt-nav-item" type="button" data-section="translate">翻译引擎</button>
         <button class="rb-opt-nav-item" type="button" data-section="ai">AI 助手</button>
         <button class="rb-opt-nav-item" type="button" data-section="data">自定义数据</button>
         <button class="rb-opt-nav-item" type="button" data-section="builtin">内置条目显示</button>
@@ -336,6 +337,58 @@
                 </div>
                 <span id="tools-key-status-hashes" class="rb-cyber-test-result" role="status"
                   aria-live="polite"></span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 翻译引擎 -->
+        <section class="rb-opt-section" data-section="translate" hidden>
+          <header class="rb-section-head">
+            <h2>翻译引擎</h2>
+            <p>在线引擎与内置翻译、AI 精翻并列可选；译文面板与对照阅读页的“引擎”下拉里直接切换。所有密钥只保存在本机，不参与导出。</p>
+          </header>
+
+          <div class="rb-card">
+            <h3 class="rb-card-title">在线引擎</h3>
+            <div class="rb-opt-row">
+              <div class="rb-opt-row-main">
+                <span class="rb-opt-row-title">Google 翻译</span>
+                <span class="rb-opt-row-desc">无需配置，直接使用翻译网页接口；网络受限时可能失败，可切换其他引擎。</span>
+              </div>
+              <div class="rb-opt-control">
+                <span class="rb-field-hint">免密钥</span>
+              </div>
+            </div>
+            <div class="rb-opt-row">
+              <div class="rb-opt-row-main">
+                <span class="rb-opt-row-title">DeepL</span>
+                <span class="rb-opt-row-desc">填写 API Key 后在引擎下拉里选择 DeepL；以 :fx 结尾的免费 Key 自动走免费端点。
+                  <a class="rb-field-link" href="https://www.deepl.com/pro-api" target="_blank"
+                    rel="noopener noreferrer">获取 Key</a>
+                </span>
+              </div>
+              <div class="rb-opt-control rb-cyber-key-control">
+                <div class="rb-cyber-key-inline">
+                  <input id="opt-translate-deepl-key" class="rb-input rb-cyber-key" type="password"
+                    placeholder="粘贴 DeepL API Key" autocomplete="off" spellcheck="false">
+                </div>
+              </div>
+            </div>
+            <div class="rb-opt-row">
+              <div class="rb-opt-row-main">
+                <span class="rb-opt-row-title">LibreTranslate</span>
+                <span class="rb-opt-row-desc">填写实例根地址（不要带 /translate），公共实例或自建服务均可；实例需要鉴权时再填 API Key。</span>
+              </div>
+              <div class="rb-opt-control rb-cyber-key-control">
+                <div class="rb-cyber-key-inline">
+                  <input id="opt-translate-libre-url" class="rb-input rb-mono" type="url"
+                    placeholder="https://translate.example.com" autocomplete="off" spellcheck="false">
+                </div>
+                <div class="rb-cyber-key-inline">
+                  <input id="opt-translate-libre-key" class="rb-input rb-cyber-key" type="password"
+                    placeholder="API Key（可选）" autocomplete="off" spellcheck="false">
+                </div>
               </div>
             </div>
           </div>

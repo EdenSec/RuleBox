@@ -173,7 +173,7 @@ export function mathDensity(text) {
 }
 
 /** 把公式片段换成 ⟦M1⟧ 这样的占位符，返回替换后的文本与还原表 */
-function protectMath(text) {
+export function protectMath(text) {
   const tokens = [];
   const guarded = String(text || '').replace(MATH_RUN, (match) => {
     tokens.push(match);
@@ -183,7 +183,7 @@ function protectMath(text) {
 }
 
 /** 还原占位符；模型偶尔会把括号写坏，这里同时兼容几种常见形态 */
-function restoreMath(text, tokens) {
+export function restoreMath(text, tokens) {
   if (!tokens.length) return String(text || '');
   return String(text || '').replace(/[⟦【[]\s*M\s*(\d+)\s*[⟧】\]]/gi, (whole, index) => {
     const value = tokens[Number(index) - 1];

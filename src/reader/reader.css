@@ -500,6 +500,35 @@ body {
   box-shadow: var(--rb-shadow-sm);
 }
 
+/* 原页覆盖译文：按段落矩形盖住原文，文字按框尺寸自适应，不拦原页点击 */
+.rb-reader-overlay {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.rb-reader-overlay-box {
+  position: absolute;
+  box-sizing: border-box;
+  padding: 2px 4px;
+  overflow: hidden;
+  border-radius: 1px;
+  background: #ffffff;
+  color: #1f2328;
+  line-height: 1.25;
+  text-align: left;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  box-shadow: 0 0 0 1px rgba(13, 17, 23, 0.08);
+}
+
+/* 标注与框选时要看清原页内容，先收起覆盖译文 */
+.rb-reader-canvas-host.is-annot-mode .rb-reader-overlay,
+.rb-reader-canvas-host.is-region-mode .rb-reader-overlay {
+  display: none;
+}
+
 /* 段落 ↔ 原文页定位高亮：覆盖层铺满整页，具体位置由脚本按归一化坐标摆子块 */
 .rb-reader-highlight,
 .rb-reader-words {
@@ -1382,7 +1411,8 @@ body:not(.is-bilingual) .rb-para-src {
   .rb-reader-selbar,
   .rb-figure-tools,
   .rb-reader-highlight,
-  .rb-reader-words {
+  .rb-reader-words,
+  .rb-reader-overlay {
     display: none !important;
   }
 

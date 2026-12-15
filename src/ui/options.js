@@ -41,7 +41,7 @@ import { openFormDialog, openInfoDialog } from './form-dialog.js';
 import { openItemDialog } from './item-dialog.js';
 
 const hasChrome = typeof chrome !== 'undefined';
-const SECTIONS = ['general', 'cyber', 'tools', 'ai', 'data', 'builtin', 'import', 'about'];
+const SECTIONS = ['general', 'cyber', 'tools', 'translate', 'ai', 'data', 'builtin', 'import', 'about'];
 
 const PLATFORM_ID_PATTERN = /^[a-zA-Z0-9_-]{2,32}$/;
 const COLOR_PATTERN = /^#[0-9a-fA-F]{3,8}$/;
@@ -1388,6 +1388,10 @@ function fillAll() {
     const input = $(`#opt-tools-key-${provider.id}`);
     if (input) input.value = settings.tools?.lookup?.providers?.[provider.id]?.apiKey || '';
   }
+  const translate = settings.translate || {};
+  $('#opt-translate-deepl-key').value = translate.deeplApiKey || '';
+  $('#opt-translate-libre-url').value = translate.libreUrl || '';
+  $('#opt-translate-libre-key').value = translate.libreApiKey || '';
 
   syncAiSwitches();
   renderProviderOptions();
@@ -1776,6 +1780,68 @@ function bindTools() {
   });
 }
 
+/* ------------------------------------------------------------------ */
+/* 翻译引擎                                                            */
+/* ------------------------------------------------------------------ */
+
+/** 翻译引擎配置字段：输入防抖保存，失焦立即保存 */
+const TRANSLATE_FIELDS = [
+  { selector: '#opt-translate-deepl-key', key: 'deeplApiKey' },
+  { selector: '#opt-translate-libre-url', key: 'libreUrl' },
+  { selector: '#opt-translate-libre-key', key: 'libreApiKey' }
+];
+const translateFieldTimers = new Map();
+
+function saveTranslateField(key, value, { silent = true } = {}) {
+  const trimmed = String(value || '').trim();
+  return updateSettings((draft) => { draft.translate[key] = trimmed; }, { silent });
+}
+
+function queueTranslateFieldSave(key, value) {
+  const timer = translateFieldTimers.get(key);
+  if (timer) clearTimeout(timer);
+  translateFieldTimers.set(key, setTimeout(() => {
+    translateFieldTimers.delete(key);
+    void saveTranslateField(key, value);
+  }, 500));
+}
+
+function flushTranslateFieldSaves() {
+  if (!translateFieldTimers.size) return;
+  for (const [key, timer] of translateFieldTimers) {
+    clearTimeout(timer);
+    const field = TRANSLATE_FIELDS.find((item) => item.key === key);
+    const input = field ? $(field.selector) : null;
+    void saveTranslateField(key, input?.value || '');
+  }
+  translateFieldTimers.clear();
+}
+
+function bindTranslate() {
+  for (const field of TRANSLATE_FIELDS) {
+    const input = $(field.selector);
+    if (!input) continue;
+    input.addEventListener('input', () => queueTranslateFieldSave(field.key, input.value));
+    input.addEventListener('change', async () => {
+      const typed = input.value.trim();
+      const saved = await saveTranslateField(field.key, input.value);
+      if (!saved) return;
+      const normalized = saved.translate?.[field.key] || '';
+      // 保存时做了去空格/地址校验，失焦后把输入框回填成真正落库的值，避免看到假状态
+      if (typed !== normalized) {
+        input.value = normalized;
+        if (field.key === 'libreUrl' && typed) {
+          setStatus('LibreTranslate 地址需以 http:// 或 https:// 开头，已忽略', 'error');
+        }
+      }
+    });
+  }
+  window.addEventListener('pagehide', flushTranslateFieldSaves);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flushTranslateFieldSaves();
+  });
+}
+
 /** 提示词与追加要求的防抖写入；导出与离页前需要先取消并立即落盘 */
 const saveSystemPrompt = debounce(() => {
   const value = $('#opt-ai-system-prompt').value;
@@ -2053,6 +2119,7 @@ async function init() {
   bindUpdate();
   bindCyber();
   bindTools();
+  bindTranslate();
   bindAi();
   bindData();
   bindImport();

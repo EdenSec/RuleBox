@@ -29,6 +29,9 @@
         <select id="reader-engine" class="rb-select rb-reader-select" aria-label="翻译引擎">
           <option value="local">内置翻译</option>
           <option value="ai">AI 精翻</option>
+          <option value="google">Google 翻译</option>
+          <option value="deepl">DeepL</option>
+          <option value="libretranslate">LibreTranslate</option>
         </select>
       </label>
       <button id="btn-outline" class="rb-btn rb-btn--sm" type="button" aria-pressed="false">目录</button>
@@ -38,6 +41,8 @@
       <button id="btn-bilingual" class="rb-btn rb-btn--sm" type="button" aria-pressed="false">显示原文</button>
       <button id="btn-text-only" class="rb-btn rb-btn--sm" type="button" aria-pressed="false"
         title="隐藏公式与表格碎片，只读正文">只看正文</button>
+      <button id="btn-overlay" class="rb-btn rb-btn--sm" type="button" aria-pressed="false"
+        title="在原页对应位置覆盖显示译文，保留原版式">原页译文</button>
       <button id="btn-retry" class="rb-btn rb-btn--sm" type="button">重新翻译</button>
       <button id="btn-stop" class="rb-btn rb-btn--sm rb-btn--danger" type="button" hidden>停止</button>
       <button id="btn-translate-all" class="rb-btn rb-btn--sm" type="button">整篇翻译</button>
