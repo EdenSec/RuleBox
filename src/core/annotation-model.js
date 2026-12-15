@@ -139,15 +139,42 @@ function estimateLineWidth(line, fontSize) {
   return units * fontSize;
 }
 
-/** 文本批注的外接框（按页面宽度归一化），供橡皮命中使用 */
+/** 按绘制时的可用宽度估算折行，保证命中框与画面上的文字位置一致 */
+function estimateWrappedLines(text, fontSize, maxWidth) {
+  const lines = [];
+  for (const rawLine of String(text || '').split('\n')) {
+    if (!rawLine) {
+      lines.push('');
+      continue;
+    }
+    let current = '';
+    let width = 0;
+    for (const char of rawLine) {
+      const charWidth = charWidthRatio(char) * fontSize;
+      if (current && width + charWidth > maxWidth) {
+        lines.push(current);
+        current = char;
+        width = charWidth;
+      } else {
+        current += char;
+        width += charWidth;
+      }
+    }
+    lines.push(current);
+  }
+  return lines;
+}
+
+/** 文本批注的外接框（按页面宽度归一化），供橡皮命中与再次编辑使用 */
 export function measureTextAnnotation(annotation, { aspect = 1 } = {}) {
   const fontSize = clamp(annotation?.fontSize, 0.008, 0.08);
-  const lines = String(annotation?.text || '').split('\n');
+  const x = clamp(annotation?.x, 0, 1);
+  const y = clamp(annotation?.y, 0, 1);
+  const maxWidth = Math.max(fontSize * 2, 1 - x - 0.02);
+  const lines = estimateWrappedLines(annotation?.text || '', fontSize, maxWidth);
   let width = 0;
   for (const line of lines) width = Math.max(width, estimateLineWidth(line, fontSize));
   const height = lines.length * fontSize * 1.32;
-  const x = clamp(annotation?.x, 0, 1);
-  const y = clamp(annotation?.y, 0, 1);
   return {
     x0: x,
     y0: y,

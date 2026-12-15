@@ -533,6 +533,10 @@ test('原页批注：命中测试、橡皮与深拷贝', () => {
   assert.ok(box.x1 - box.x0 > 0.02);
   assert.equal(hitTestAnnotation(text, { x: 0.25, y: 0.71 }, { aspect }), true);
   assert.equal(hitTestAnnotation(text, { x: 0.9, y: 0.9 }, { aspect }), false);
+  const longText = createTextAnnotation({ x: 0.2, y: 0.7, fontSize: 0.02, text: '重点结论'.repeat(20) });
+  const longBox = measureTextAnnotation(longText, { aspect });
+  assert.ok(longBox.y1 > box.y1 + 0.01);
+  assert.equal(hitTestAnnotation(longText, { x: 0.3, y: 0.73 }, { aspect }), true);
   const erased = eraseAt(annotations, { x: 0.3, y: 0.1 }, { radius: 0.01, aspect });
   assert.equal(erased.length, 2);
   assert.ok(erased.includes(highlighter));

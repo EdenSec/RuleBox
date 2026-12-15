@@ -69,6 +69,7 @@ import {
   createTextAnnotation,
   drawAnnotations,
   eraseAt,
+  hitTestAnnotation,
   sanitizeAnnotations,
   cloneAnnotations,
   sanitizeColor
@@ -163,14 +164,15 @@ const state = {
     pageNo: 0,
     loadedKey: '',
     loading: false,
+    loadSeq: 0,
     annotations: [],
     undo: [],
     redo: [],
-    saveTimer: 0,
     drawing: null,
     drawPointerId: null,
     beforeErase: null,
-    editor: null
+    editor: null,
+    cache: null
   },
   /** 划词问 AI 的请求控制器，关闭弹窗时中止流式读取 */
   aiController: null
@@ -4085,12 +4087,12 @@ function openHelpDialog() {
     ['划词操作', '选中译文或原文后，选区旁出现「问 AI / 存入笔记 / 复制」：问 AI 会把选中内容和所在段落发给设置里配置的 AI，回答可复制或存笔记。'],
     ['段落操作', '鼠标移到段落上（手机上直接点段落），译文栏底部出现当前段落的「复制译文 / 存入笔记 / 重译」，不会挡住正文。'],
     ['原页图片', '左侧原页上方可以「复制原图」「原页存笔记」，或点「框选区域」在原页上拖出一块区域，存笔记、复制或送进查看器标注；译文里的插图下方也有「存笔记 / 查看 / 标注」。'],
-    ['原页标注', '点「标注」打开工具条，可选画笔、荧光笔、文字（点一下输入，回车确认）与橡皮，支持换色、撤销、重做、清空；批注按页自动保存，翻页或重新打开文档后仍在，复制原图、原页存笔记与框选都会带上标注。'],
+    ['原页标注', '点「标注」打开工具条，可选画笔、荧光笔、文字（点一下输入，回车确认；再点已有文字可继续修改，清空内容确认即删除）与橡皮，支持换色、撤销、重做、清空；批注每次落笔即按页保存，翻页或重新打开文档后仍在，复制原图、原页存笔记与框选都会带上标注。'],
     ['图片标注', '「查看 / 标注」打开图片查看器，可以缩放、圈画、加文字、识别并翻译文字，标注结果点「插入到笔记」即可存进笔记本。'],
     ['整篇翻译', '点顶部「整篇翻译」开始，进度条上可以暂停、停止；停下来后再点「继续」会接着翻。'],
     ['整篇存笔记', '整篇翻译完成后，进度条右侧出现「存入笔记」；也可以在本页用「工具 → 存入笔记」。'],
     ['导出', '「工具 → 导出译文…」可把本页或整篇导出为 TXT / Word / PDF。'],
-    ['快捷键', '← → 或 PageUp / PageDown 翻页，+ / - 缩放，0 回到适配宽度，Ctrl+F 搜索本页。'],
+    ['快捷键', '← → 或 PageUp / PageDown 翻页，+ / - 缩放，0 回到适配宽度，Ctrl+F 搜索本页；标注模式下 Ctrl+Z 撤销、Ctrl+Shift+Z 或 Ctrl+Y 重做、Esc 退出标注。'],
     ['放大平移', '放大后原页超出面板，按住图片拖动即可平移；点击原页仍然会定位到对应段落。'],
     ['术语表', '「工具 → 术语表」里维护译名，保存在本机并对之后打开的文档继续生效。']
   ];
@@ -4448,14 +4450,15 @@ function createAnnotState() {
     pageNo: 0,
     loadedKey: '',
     loading: false,
+    loadSeq: 0,
     annotations: [],
     undo: [],
     redo: [],
-    saveTimer: 0,
     drawing: null,
     drawPointerId: null,
     beforeErase: null,
-    editor: null
+    editor: null,
+    cache: null
   };
 }
 
@@ -4470,21 +4473,12 @@ function persistAnnotationsNow() {
   void putPageAnnotations(state.fingerprint, a.pageNo, cloneAnnotations(a.annotations));
 }
 
-function scheduleAnnotationsSave() {
-  const a = state.annot;
-  if (a.saveTimer) clearTimeout(a.saveTimer);
-  a.saveTimer = window.setTimeout(() => {
-    a.saveTimer = 0;
-    persistAnnotationsNow();
-  }, 300);
+function invalidateAnnotCache() {
+  state.annot.cache = null;
 }
 
 function flushAnnotationsSave() {
-  const a = state.annot;
-  if (a.saveTimer) {
-    clearTimeout(a.saveTimer);
-    a.saveTimer = 0;
-  }
+  invalidateAnnotCache();
   persistAnnotationsNow();
 }
 
@@ -4495,7 +4489,25 @@ function drawAnnotationsOverlay() {
   const ctx = canvas.getContext('2d');
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   const a = state.annot;
-  const list = a.drawing ? [...a.annotations, a.drawing] : a.annotations;
+  const editingId = a.editor?.editingId || '';
+  const list = editingId ? a.annotations.filter((item) => item.id !== editingId) : a.annotations;
+  const drawing = a.drawing && (a.drawing.type === 'pen' || a.drawing.type === 'highlighter') ? a.drawing : null;
+  if (drawing) {
+    // 绘制过程中把已提交的批注缓存成位图，每次移动只重绘当前笔画
+    const key = `${canvas.width}x${canvas.height}`;
+    let cache = a.cache;
+    if (!cache || cache.key !== key) {
+      const off = document.createElement('canvas');
+      off.width = canvas.width;
+      off.height = canvas.height;
+      if (list.length) drawAnnotations(off.getContext('2d'), list, off.width, off.height);
+      cache = { key, canvas: off };
+      a.cache = cache;
+    }
+    if (list.length) ctx.drawImage(cache.canvas, 0, 0);
+    drawAnnotations(ctx, [drawing], canvas.width, canvas.height);
+    return;
+  }
   if (list.length) drawAnnotations(ctx, list, canvas.width, canvas.height);
 }
 
@@ -4503,6 +4515,8 @@ async function loadPageAnnotations(pageNo) {
   const a = state.annot;
   const fingerprint = state.fingerprint;
   const key = annotKey(fingerprint, pageNo);
+  const seq = a.loadSeq + 1;
+  a.loadSeq = seq;
   a.loadedKey = key;
   a.pageNo = pageNo;
   a.annotations = [];
@@ -4512,6 +4526,7 @@ async function loadPageAnnotations(pageNo) {
   a.drawing = null;
   a.drawPointerId = null;
   a.beforeErase = null;
+  invalidateAnnotCache();
   updateAnnotUi();
   drawAnnotationsOverlay();
   if (!fingerprint) {
@@ -4519,9 +4534,10 @@ async function loadPageAnnotations(pageNo) {
     return;
   }
   const stored = await getPageAnnotations(fingerprint, pageNo);
-  if (a.loadedKey !== key || state.fingerprint !== fingerprint || state.pageNo !== pageNo) return;
+  if (state.annot !== a || seq !== a.loadSeq || a.loadedKey !== key || state.fingerprint !== fingerprint || state.pageNo !== pageNo) return;
   a.loading = false;
   a.annotations = sanitizeAnnotations(stored);
+  invalidateAnnotCache();
   drawAnnotationsOverlay();
   updateAnnotUi();
 }
@@ -4568,6 +4584,7 @@ function setAnnotationMode(on) {
       a.drawing = null;
       a.drawPointerId = null;
       a.beforeErase = null;
+      invalidateAnnotCache();
       drawAnnotationsOverlay();
     }
   }
@@ -4594,31 +4611,37 @@ function pushAnnotUndo(snapshot) {
 function undoAnnot() {
   const a = state.annot;
   if (!a.undo.length) return;
+  removeAnnotEditor({ commit: true });
   a.redo.push(cloneAnnotations(a.annotations));
   a.annotations = a.undo.pop();
+  invalidateAnnotCache();
   drawAnnotationsOverlay();
-  scheduleAnnotationsSave();
+  flushAnnotationsSave();
   updateAnnotUi();
 }
 
 function redoAnnot() {
   const a = state.annot;
   if (!a.redo.length) return;
+  removeAnnotEditor({ commit: true });
   a.undo.push(cloneAnnotations(a.annotations));
   if (a.undo.length > ANNOT_MAX_HISTORY) a.undo.shift();
   a.annotations = a.redo.pop();
+  invalidateAnnotCache();
   drawAnnotationsOverlay();
-  scheduleAnnotationsSave();
+  flushAnnotationsSave();
   updateAnnotUi();
 }
 
 function clearAnnotations() {
   const a = state.annot;
   if (!a.annotations.length) return;
+  removeAnnotEditor({ commit: true });
   pushAnnotUndo();
   a.annotations = [];
+  invalidateAnnotCache();
   drawAnnotationsOverlay();
-  scheduleAnnotationsSave();
+  flushAnnotationsSave();
   updateAnnotUi();
 }
 
@@ -4634,48 +4657,98 @@ function removeAnnotEditor({ commit = false } = {}) {
   const input = editor.input;
   const text = input.value;
   input.remove();
-  if (!commit) return;
+  invalidateAnnotCache();
+  if (!commit) {
+    drawAnnotationsOverlay();
+    return;
+  }
+  if (state.pageNo !== editor.pageNo) {
+    drawAnnotationsOverlay();
+    updateAnnotUi();
+    return;
+  }
   const trimmed = text.trim();
-  if (!trimmed) return;
-  if (state.pageNo !== editor.pageNo) return;
-  const item = createTextAnnotation({
-    color: editor.color,
-    x: editor.x,
-    y: editor.y,
-    fontSize: editor.fontSize,
-    text: trimmed
-  });
-  if (!item) return;
-  pushAnnotUndo();
-  state.annot.annotations = sanitizeAnnotations([...state.annot.annotations, item]);
+  if (editor.editingId) {
+    const exists = state.annot.annotations.some((item) => item.id === editor.editingId);
+    if (exists) {
+      pushAnnotUndo();
+      if (!trimmed) {
+        state.annot.annotations = state.annot.annotations.filter((item) => item.id !== editor.editingId);
+      } else {
+        const next = state.annot.annotations.map((item) => {
+          if (item.id !== editor.editingId) return item;
+          return createTextAnnotation({
+            color: item.color,
+            x: item.x,
+            y: item.y,
+            fontSize: item.fontSize,
+            text: trimmed
+          }) || item;
+        });
+        state.annot.annotations = sanitizeAnnotations(next);
+      }
+      flushAnnotationsSave();
+    }
+    drawAnnotationsOverlay();
+    updateAnnotUi();
+    return;
+  }
+  if (trimmed) {
+    const item = createTextAnnotation({
+      color: editor.color,
+      x: editor.x,
+      y: editor.y,
+      fontSize: editor.fontSize,
+      text: trimmed
+    });
+    if (item) {
+      pushAnnotUndo();
+      state.annot.annotations = sanitizeAnnotations([...state.annot.annotations, item]);
+      flushAnnotationsSave();
+    }
+  }
   drawAnnotationsOverlay();
-  scheduleAnnotationsSave();
   updateAnnotUi();
 }
 
-function openAnnotEditor(point) {
+function openAnnotEditor(point, { editing = null } = {}) {
   removeAnnotEditor({ commit: true });
   const info = state.canvasInfo;
   if (!info) return;
   const a = state.annot;
-  // 预留右侧和底部空间，避免输入框与文字批注超出原页边界
-  const x = Math.min(point.x, 0.8);
-  const y = Math.min(point.y, 0.94);
-  const fontSize = 0.018;
+  const isEditing = Boolean(editing && editing.type === 'text');
+  // 输入框至少保留可读宽度，同时不超出原页右边界
+  const minWidthCss = Math.min(isEditing ? 160 : 140, info.cssWidth * 0.45);
+  const maxX = Math.max(0, 1 - minWidthCss / info.cssWidth);
+  const x = isEditing ? Math.min(editing.x, maxX) : Math.max(0, Math.min(point.x, maxX));
+  const y = Math.max(0, Math.min(isEditing ? editing.y : point.y, 0.94));
+  const fontSize = isEditing ? editing.fontSize : 0.018;
+  const color = isEditing ? editing.color : a.color;
   const sizePx = Math.max(12, Math.round(fontSize * info.cssWidth));
   const input = document.createElement('textarea');
   input.className = 'rb-annot-text-input';
   input.rows = 1;
-  input.placeholder = '输入笔记，回车确认';
+  input.placeholder = isEditing ? '修改笔记，清空后确认删除' : '输入笔记，回车确认';
   input.style.fontSize = `${sizePx}px`;
   input.style.lineHeight = '1.32';
   input.style.left = `${x * 100}%`;
   input.style.top = `${y * 100}%`;
-  input.style.color = a.color;
-  input.style.width = `${Math.max(120, Math.min(info.cssWidth * 0.4, info.cssWidth * (1 - x) - 10))}px`;
+  input.style.color = color;
+  input.style.width = `${Math.max(80, Math.min(info.cssWidth * 0.45, info.cssWidth * (1 - x) - 10))}px`;
+  if (isEditing) input.value = editing.text;
   info.wrap.appendChild(input);
-  const editor = { input, pageNo: state.pageNo, x, y, color: a.color, fontSize };
+  const editor = {
+    input,
+    pageNo: state.pageNo,
+    x,
+    y,
+    color,
+    fontSize,
+    editingId: isEditing ? editing.id : ''
+  };
   a.editor = editor;
+  invalidateAnnotCache();
+  drawAnnotationsOverlay();
   input.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') {
       event.preventDefault();
@@ -4692,6 +4765,7 @@ function openAnnotEditor(point) {
   });
   requestAnimationFrame(() => {
     input.focus();
+    if (isEditing) input.setSelectionRange(input.value.length, input.value.length);
     autoGrowAnnotEditor(input);
   });
 }
@@ -4714,6 +4788,7 @@ function eraseAnnotationsAt(point, info) {
   const next = eraseAt(a.annotations, point, { radius: ANNOT_ERASER_RADIUS, aspect: annotAspect(info) });
   if (next.length === a.annotations.length) return false;
   a.annotations = next;
+  invalidateAnnotCache();
   drawAnnotationsOverlay();
   updateAnnotUi();
   return true;
@@ -4734,7 +4809,13 @@ function startAnnotationPointer(event) {
   const point = annotationPoint(event, info);
   if (!point) return;
   if (a.tool === 'text') {
-    openAnnotEditor(point);
+    // 点击已有文字批注时继续编辑，避免同一位置叠出多条文字
+    const aspect = annotAspect(info);
+    const existing = [...a.annotations].reverse().find((item) => (
+      item.type === 'text' && hitTestAnnotation(item, point, { radius: 0.004, aspect })
+    ));
+    if (existing) openAnnotEditor({ x: existing.x, y: existing.y }, { editing: existing });
+    else openAnnotEditor(point);
     return;
   }
   try {
@@ -4802,9 +4883,10 @@ function endAnnotationPointer(event) {
   if (drawing.type === 'eraser') {
     if (a.beforeErase && a.beforeErase.length !== a.annotations.length) {
       pushAnnotUndo(a.beforeErase);
-      scheduleAnnotationsSave();
+      flushAnnotationsSave();
     }
     a.beforeErase = null;
+    drawAnnotationsOverlay();
     updateAnnotUi();
     return;
   }
@@ -4815,13 +4897,15 @@ function endAnnotationPointer(event) {
     points: drawing.points
   });
   if (!stroke) {
+    invalidateAnnotCache();
     drawAnnotationsOverlay();
     return;
   }
   pushAnnotUndo();
   a.annotations = sanitizeAnnotations([...a.annotations, stroke]);
+  invalidateAnnotCache();
   drawAnnotationsOverlay();
-  scheduleAnnotationsSave();
+  flushAnnotationsSave();
   updateAnnotUi();
 }
 
@@ -5215,6 +5299,11 @@ function bindEvents() {
         closeOutline();
         return;
       }
+      if (state.annot.active) {
+        event.preventDefault();
+        setAnnotationMode(false);
+        return;
+      }
       if (!el.dropOverlay.hidden) {
         event.preventDefault();
         dragDepth = 0;
@@ -5226,6 +5315,20 @@ function bindEvents() {
     const target = event.target;
     const tag = target?.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) return;
+    if (mod && state.annot.active) {
+      const key = event.key.toLowerCase();
+      if (key === 'z') {
+        event.preventDefault();
+        if (event.shiftKey) redoAnnot();
+        else undoAnnot();
+        return;
+      }
+      if (key === 'y') {
+        event.preventDefault();
+        redoAnnot();
+        return;
+      }
+    }
     if (mod || event.altKey) return;
 
     if (event.key === 'ArrowLeft' || event.key === 'PageUp') {
@@ -5256,9 +5359,18 @@ function bindEvents() {
     }
   });
 
-  window.addEventListener('beforeunload', () => {
+  const persistBeforeLeave = () => {
+    removeAnnotEditor({ commit: true });
     flushPrefs();
     flushPersistCurrent();
+    flushAnnotationsSave();
+  };
+  window.addEventListener('beforeunload', persistBeforeLeave);
+  window.addEventListener('pagehide', persistBeforeLeave);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'hidden') return;
+    removeAnnotEditor({ commit: true });
+    flushPrefs();
     flushAnnotationsSave();
   });
 
