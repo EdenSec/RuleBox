@@ -237,7 +237,15 @@ async function fetchOnce(url, options, signal) {
     controller.abort();
   }, REQUEST_TIMEOUT_MS);
   try {
-    const response = await fetch(url, { ...options, signal: controller.signal });
+    const response = await fetch(url, {
+      ...options,
+      signal: controller.signal,
+      credentials: 'omit',
+      referrerPolicy: 'no-referrer',
+      cache: 'no-store',
+      // 避免把翻译正文或表单里的密钥随重定向转发给另一站点。
+      redirect: 'error'
+    });
     return response;
   } catch (error) {
     if (timedOut) throw new TranslateProviderError('请求超时，请检查网络或更换引擎', 'timeout');

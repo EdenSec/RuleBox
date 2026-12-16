@@ -177,6 +177,10 @@ test('LibreTranslate 引擎：地址规范化与可选 API Key', async () => {
   });
 
   assert.equal(calls[0].url, 'https://tr.example.com/translate');
+  assert.equal(calls[0].options.credentials, 'omit');
+  assert.equal(calls[0].options.cache, 'no-store');
+  assert.equal(calls[0].options.referrerPolicy, 'no-referrer');
+  assert.equal(calls[0].options.redirect, 'error');
   const payload = JSON.parse(calls[0].options.body);
   assert.equal(payload.target, 'zh');
   assert.equal(payload.source, 'en');

@@ -377,48 +377,67 @@ export function onStorageChanged(callback) {
   return () => chrome.storage.onChanged.removeListener(handler);
 }
 
-/** 导出配置（不含任何密钥） */
+// 配置仍可迁移普通变量、档案和自定义内容，明确标为凭据的字段不跨设备传递。
+function isCredentialName(name) {
+  const normalized = name.replace(/[-_.\s]/g, '').toLowerCase();
+  return /^(?:(?:x|deepl|libre)?apikey|(?:access|refresh|auth|id|csrf|session|bearer)?token|clientsecret|secret|secretkey|password|passwd|authorization|cookie|setcookie|sessionid|sessionkey|jwt|privatekey)$/.test(normalized);
+}
+
+function transferEndpoint(value) {
+  if (!value || typeof value !== 'string') return '';
+  try {
+    const url = new URL(value);
+    if (!['http:', 'https:'].includes(url.protocol)) return '';
+    let changed = Boolean(url.username || url.password || url.hash);
+    url.username = '';
+    url.password = '';
+    url.hash = '';
+    for (const name of [...url.searchParams.keys()]) {
+      if (isCredentialName(name) || /^(key|sig|signature|x-amz-signature|x-amz-credential|x-amz-security-token)$/i.test(name)) {
+        url.searchParams.delete(name);
+        changed = true;
+      }
+    }
+    return changed ? url.href : value;
+  } catch {
+    return '';
+  }
+}
+
+function transferSettings(settings) {
+  // JSON 中的额外请求参数是二次序列化的数据，必须单独处理嵌套字段。
+  const clearCredential = (name, value) => isCredentialName(name) ? '' : value;
+  const safe = JSON.parse(JSON.stringify(settings, clearCredential));
+  safe.translate.libreUrl = transferEndpoint(safe.translate.libreUrl);
+  for (const profile of safe.ai.profiles) {
+    profile.baseUrl = transferEndpoint(profile.baseUrl);
+    if (profile.extraBody) {
+      const extra = JSON.parse(profile.extraBody, (name, value) =>
+        isCredentialName(name) || name.toLowerCase() === 'key' ? undefined : value);
+      profile.extraBody = JSON.stringify(extra);
+    }
+  }
+  return safe;
+}
+
+function transferVariables(variables) {
+  if (!variables || typeof variables !== 'object' || Array.isArray(variables)) return {};
+  return Object.fromEntries(Object.entries(variables).filter(([name]) => !isCredentialName(name)));
+}
+
+/** 导出配置。自定义文本和未标识为凭据的变量仍需用户检查后再分享。 */
 export async function exportConfig() {
-  const settings = await getSettings();
-  const [favorites, variables, custom] = await Promise.all([getFavorites(), getVariables(), getCustom()]);
-
-  const safeSettings = structuredClone(settings);
-  safeSettings.ai = { ...safeSettings.ai };
-  safeSettings.ai.profiles = safeSettings.ai.profiles.map((profile) => ({
-    ...profile,
-    apiKey: ''
-  }));
-  // 测绘平台 API Key 与 AI 密钥同等对待：只留在本机，导出配置时一律清空
-  safeSettings.search = { ...safeSettings.search };
-  safeSettings.search.providers = Object.fromEntries(
-    Object.entries(safeSettings.search.providers || {}).map(([id, config]) => [
-      id,
-      { ...config, apiKey: '' }
-    ])
-  );
-  // 哈希反查平台 Key 同样只留在本机
-  safeSettings.tools = { ...safeSettings.tools, lookup: { ...safeSettings.tools?.lookup } };
-  safeSettings.tools.lookup.providers = Object.fromEntries(
-    Object.entries(safeSettings.tools.lookup.providers || {}).map(([id, config]) => [
-      id,
-      { ...config, apiKey: '' }
-    ])
-  );
-  // 在线翻译引擎凭据同样只留在本机，实例地址保留
-  safeSettings.translate = {
-    ...(safeSettings.translate || {}),
-    deeplApiKey: '',
-    libreApiKey: ''
-  };
-
+  const [settings, favorites, variables, custom] = await Promise.all([
+    getSettings(), getFavorites(), getVariables(), getCustom()
+  ]);
   return {
     app: 'RuleBox',
     type: 'config',
     version: 1,
     exportedAt: new Date().toISOString(),
-    settings: safeSettings,
+    settings: transferSettings(settings),
     favorites,
-    variables,
+    variables: transferVariables(variables),
     custom
   };
 }
@@ -431,7 +450,7 @@ export function validateConfig(payload) {
   if (payload.app !== 'RuleBox' || payload.type !== 'config') {
     return { ok: false, message: '不是 RuleBox 配置文件' };
   }
-  if (!payload.settings || typeof payload.settings !== 'object') {
+  if (!payload.settings || typeof payload.settings !== 'object' || Array.isArray(payload.settings)) {
     return { ok: false, message: '缺少 settings 字段' };
   }
   return { ok: true };
@@ -439,22 +458,11 @@ export function validateConfig(payload) {
 
 /** 应用导入配置 */
 export async function applyConfig(payload) {
-  const settings = mergeSettings(payload.settings);
-  // 导入时清空密钥，避免把旧机器的密钥带进来
-  settings.ai.profiles = settings.ai.profiles.map((profile) => ({ ...profile, apiKey: '' }));
-  settings.search.providers = Object.fromEntries(
-    Object.entries(settings.search.providers || {}).map(([id, config]) => [
-      id,
-      { ...config, apiKey: '' }
-    ])
-  );
-  settings.tools.lookup.providers = Object.fromEntries(
-    Object.entries(settings.tools.lookup.providers || {}).map(([id, config]) => [
-      id,
-      { ...config, apiKey: '' }
-    ])
-  );
-  settings.translate = { ...(settings.translate || {}), deeplApiKey: '', libreApiKey: '' };
+  const check = validateConfig(payload);
+  if (!check.ok) throw new Error(check.message);
+  const settings = transferSettings(mergeSettings(payload.settings));
+  // 配置文件不能自行调大导入限额或绕过下一次校验。
+  settings.limits = structuredClone(DEFAULT_SETTINGS.limits);
 
   // 自定义平台 / 条目来自外部文件，先剔除非对象元素并按上限截断，
   // 避免一份构造过的配置把平台下拉与检索库撑爆
@@ -470,7 +478,7 @@ export async function applyConfig(payload) {
   await withSettingsLock(() => setItems({
     [STORAGE_KEYS.settings]: settings,
     [STORAGE_KEYS.favorites]: Array.isArray(payload.favorites) ? payload.favorites : [],
-    [STORAGE_KEYS.variables]: payload.variables && typeof payload.variables === 'object' ? payload.variables : {},
+    [STORAGE_KEYS.variables]: transferVariables(payload.variables),
     [STORAGE_KEYS.custom]: {
       platforms: customPlatforms,
       items: customItems

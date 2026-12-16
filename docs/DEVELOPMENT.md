@@ -59,18 +59,18 @@ src\
 
 `manifest.json`：
 
-- permissions：`storage`、`clipboardWrite`、`contextMenus`、`sidePanel`、`cookies`、`activeTab`。
+- permissions 以清单为准，包括 `storage`、`clipboardWrite`、`contextMenus`、`sidePanel`、`cookies`、`webRequest`、`activeTab`、`scripting`、`alarms`、`offscreen`。
 - host_permissions：`https://*/*`、`http://*/*`（Cookie 提取需要读取任意站点，自定义 AI 端点与哈希反查也复用该权限），以及 FOFA / Hunter 鹰图 / Quake / ZoomEye / Shodan / 0.zone / DayDayMap 的 API 域名（聚合查询直接由 SW 发起，端点固定，不接受页面传入 URL）。
-- 全站 host 权限只用于 `chrome.cookies.getAll` 读取当前标签页 Cookie，以及访问用户配置的 AI / 反查端点；扩展不注入内容脚本、不读取页面 DOM。
-- CSP：`script-src 'self'; object-src 'self'; base-uri 'self'`（禁止内联脚本 / eval / 远程代码）。
+- 全站 host 权限还用于站点工具、翻译、网络资源读取和各服务请求。GitHub / Gist 图片预览使用清单中的内容脚本，整页翻译按需注入。涉及这些能力的改动须同步核对 `PRIVACY.md`。
+- CSP 允许扩展自带的脚本和本地 WebAssembly，禁止远程脚本。
 
 安全实现约定（改动时不得破坏）：
 
-- **密钥只存本地**（`rb.settings` 内 `ai.profiles[].apiKey`，以及在线翻译的 `translate.deeplApiKey` / `translate.libreApiKey`），导出配置自动剔除 apiKey；`translate.libreUrl` 不是密钥，导出时保留。
+- **密钥只存本地**。配置导入和导出统一走 `storage.js` 的 `transferSettings` 和 `transferVariables`。清除 AI、测绘、哈希反查、在线翻译凭据，过滤额外请求参数和变量中已知的凭据字段。保留普通接口地址，移除 URL 用户信息、片段和已知鉴权参数。自由文本、普通变量以及自定义条目仍需人工检查。
 - **在线翻译外发边界**：只有用户明确把引擎切到 Google / DeepL / LibreTranslate 时，才把待翻译文本发往对应服务（阅读页在首次切换时提示一次，文档本身不上传）；默认仍是本机内置模型。新增在线引擎必须经 `src/core/translate-providers.js` 注册并复用同一错误码体系。
 - 所有外部 / 用户数据一律 `textContent` 渲染（`el()` 构造 DOM），禁止拼 HTML 字符串；仅静态 SVG 用 innerHTML。
 - 自定义 AI 端点仅允许 `https://`（`isAllowedEndpoint` 校验；本机 http 仅放行 localhost）。
-- 日志与错误提示必须用 `mask`（`src/core/logger.js`）脱敏，勿在日志或错误文案中输出完整 Key。
+- 日志统一使用 `src/core/logger.js` 的 `mask`。AI 错误按 HTTP 状态码分类，避免把接口地址、模型、原始响应或异常详情写入日志和历史提示。在线翻译使用无站点凭据、无来源页、不缓存且拒绝重定向的请求，实例需填写最终地址。
 - **已知限制（CWE-598，厂商接口约束）**：FOFA、Hunter 鹰图的公开 API 只接受查询串中的 `key` / `api-key`，Shodan 同样只支持 `key` 查询参数，无法改为请求头；Quake / ZoomEye / DayDayMap / 0.zone 使用请求头或 POST 请求体。因此这三家的 Key 会出现在后台发起的请求 URL 中，属于平台接口设计限制，不是本项目可控项。缓解措施：Key 只存本地、请求只由 Service Worker 发起、日志与错误信息统一脱敏、导出配置剔除 Key；新增平台时优先选择请求头 / 请求体鉴权，禁止在页面侧拼接带 Key 的 URL。排障截图或录屏需自行对 URL 打码。
 - 设置页导入配置有大小上限（`limits.maxImportBytes`，默认 512KB）与条目上限（`maxCustomItems`，默认 500），导入前 `validateConfig` 校验 + 二次确认。
 - Service Worker 不 import 任何 DOM 依赖模块。
@@ -264,7 +264,7 @@ src\
 - `search`：`enabled`（聚合查询总开关）、`promptAfterCopy`（复制语法后是否提示一站式查询）、`dedupeExport`（导出结果是否按资产地址去重，默认开启）、`pageSize`（10/20/50）、`lastProviders[]`（上次使用的平台，空数组表示还没有记录，面板会回退到已配置 Key 的平台）、`providers{ <平台ID>: { apiKey } }`（密钥只存本地，导出 / 导入时由 `storage.js` 清空）
 - `ai`：`enabled`、`activeProfileId`、`profiles[]`（id/name/providerId/baseUrl/model/apiKey/temperature/maxTokens/timeoutMs/thinking/extraBody）、`systemPrompt`（空字符串 = 使用内置默认）、`systemPromptAppend`、`includePlatformContext`、`includeLibraryExamples`、`historyLimit`、`stream`、`minIntervalMs`、`dailyRequestLimit`
 - 系统提示词由 [`ai-client.js`](../src/core/ai-client.js) 的 `DEFAULT_SYSTEM_PROMPT` 提供基准：设置页展示并允许编辑，与内置文本完全一致或留空时存空字符串，保证扩展升级默认提示词后能自动生效；平台字段上下文与 `systemPromptAppend` 始终由 `buildSystemPrompt()` 拼接，不受用户编辑影响。
-- `translate`：`deeplApiKey`、`libreUrl`、`libreApiKey`（在线翻译凭据，只存本机；`mergeSettings` 会裁剪长度，并把不以 `http(s)://` 开头的 `libreUrl` 归零；导出 / 导入时清空两个 Key、保留 `libreUrl`）。面板与阅读页的引擎选择（`auto / local / ai / google / deepl / libretranslate`）不属于 `rb.settings`，不要混进这里
+- `translate`：`deeplApiKey`、`libreUrl`、`libreApiKey`（在线翻译凭据，只存本机；`mergeSettings` 会裁剪长度，并把不以 `http(s)://` 开头的 `libreUrl` 归零；导出 / 导入时清空两个 Key、保留去除鉴权信息的 `libreUrl`）。面板与阅读页的引擎选择（`auto / local / ai / google / deepl / libretranslate`）不属于 `rb.settings`，不要混进这里
 - `limits`：`maxImportBytes`、`maxCustomItems`
 
 注意双开关语义：`features.ai` 控制界面入口展示，`ai.enabled` 控制是否真正发起请求，设置页两者联动同步。
@@ -444,6 +444,12 @@ app.js bindAi → sendAi → requestAI（ai-client.js）
 
 - 更多国际测绘平台（Censys、Netlas、BinaryEdge、Criminal IP、FullHunt 等）与可配置的自定义 API 适配器。
 - 查询历史（需先确认存储体积与隐私边界）。聚合结果导出已实现，支持 JSON / CSV / Markdown / TXT 四种格式。
+
+### 8.7 本地检查与打包
+
+1. 在 Git 工作区运行 `npm test` 和 `npm run audit:privacy`。后者扫描已跟踪和未忽略的新文件，命中时只显示位置与类型。要检查特定的私有标识，可在本机设置环境变量 `RULEBOX_PRIVATE_MARKERS`，多个字面量用 `|` 分隔，不要把真实值写入仓库。
+2. `scripts/privacy-scan.mjs` 对已核实的少数演示文本按文件名及整行摘要匹配。修改后需重新核对，禁止按目录跳过扫描。文本检查不能识别图片中的文字，发布前应另行复查图片、动图和 Git 历史。
+3. 在 Windows 使用 Node.js 和 PowerShell 执行 `powershell -NoProfile -File scripts/pack-extension.ps1`。打包器读取 Git 已跟踪路径对应的工作区内容，检查文件类型、模块引用及必要依赖，核对每个文件的 SHA-256 后写入 `dist`。新增运行模块须先加入 Git。禁止直接压缩整个工作区或上传本地分享目录。
 
 ## 9. 变更纪律
 

@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 
 import { AIError, requestAI } from '../src/core/ai-client.js';
 import { mergeSettings } from '../src/core/defaults.js';
+import { logger } from '../src/core/logger.js';
 
 function installEnvironment() {
   const store = new Map();
@@ -30,6 +31,26 @@ function cleanupEnvironment() {
   delete globalThis.window;
   delete globalThis.chrome;
 }
+
+test('AI 客户端：错误响应与私有接口地址不进入历史提示或日志', async () => {
+  installEnvironment();
+  logger.clear();
+  try {
+    const marker = 'private-example';
+    const settings = testSettings();
+    settings.ai.profiles[0].baseUrl = 'https://api.example.test/' + marker;
+    await withFetch(async () => jsonTextResponse(marker, 400), async () => {
+      await assert.rejects(
+        () => requestAI({ settings, question: marker }),
+        (error) => error instanceof AIError && error.status === 400 && !error.message.includes(marker)
+      );
+    });
+    assert.ok(!JSON.stringify(logger.list()).includes(marker));
+  } finally {
+    logger.clear();
+    cleanupEnvironment();
+  }
+});
 
 function testSettings(overrides = {}) {
   return mergeSettings({

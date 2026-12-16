@@ -1,90 +1,44 @@
-# RuleBox 隐私政策
+# RuleBox 隐私说明
 
-最后更新：2026-12-11
+最后更新于 2026-12-16。
 
-RuleBox（以下简称“本扩展”）是一款在浏览器本地运行的安全语法与 Payload 速取面板。本政策说明本扩展如何处理你的数据。
+## 1. 数据存放在哪里
 
-## 1. 我们不收集任何数据
+扩展没有开发者账号系统、统计埋点或广告 SDK。在线功能直接请求对应服务。服务方能够获得网络请求的来源 IP、请求时间及发送给它的内容。
 
-本扩展没有账号体系，不含统计、埋点、遥测或广告 SDK，也不会把你的任何数据回传到开发者或第三方服务器。开发者无法看到你的查询内容、API Key、收藏或对话记录。
+- 浏览器扩展的 `storage.local` 保存设置、收藏、最近使用、变量记忆、自定义内容、查询快照、AI 历史、术语表和更新检查结果等。用户填写的服务密钥也以明文保存在本机，使用服务时会将相应密钥发送给它。请勿在共享设备上保存长期密钥。
+- 笔记、草稿、PDF 阅读进度、译文缓存和批注使用 IndexedDB。图片标注可能写入当前页面所属来源的 localStorage。在 GitHub 网页上编辑敏感图片时，请注意同一来源的页面脚本有机会访问这些存档。
+- Cookie 工具打开时读取当前站点 Cookie。后台会在工具未打开时监听 HTTP 和 HTTPS 请求，将每个标签页最近一条符合条件的 Authorization 及请求地址暂存在浏览器会话内存。页面导航、关闭标签页时会清理。展示前检查站点并拒绝超过 10 分钟的记录，过期记录在检查时删除。扩展不把这些记录发送给开发者。
+- 复制操作会写入系统剪贴板。导出文件、剪贴板历史和用户主动分享的副本受所在系统或应用管理。
 
-## 2. 仅保存在本机的数据
+## 2. 哪些操作会联网
 
-以下数据通过浏览器提供的 `chrome.storage.local` 保存在你本机的浏览器配置目录中：
-
-- 面板设置（主题、每页条数、导出选项等）
-- 收藏与最近使用记录
-- 自定义语法与自定义 Payload
-- 变量填写历史
-- 上一次聚合查询的结果快照
-- AI 对话记录
-- 你在设置页填写的各平台 API Key 与 AI 接口档案
-
-这些数据不会离开你的设备。卸载本扩展或在设置页清除数据后即被删除。
-
-其中 API Key 以明文形式保存在浏览器的本地存储中（浏览器扩展没有更安全的密钥保管机制，加密所需材料同样只能存在本机）。请勿在公用或共享设备上保存长期有效的密钥。
-
-以下数据只存在于本次浏览会话（`chrome.storage.session`），关闭浏览器即清除：
-
-- Cookie 工具读取到的当前站点 Cookie 副本
-- 最近一次接口请求的 `Authorization` 请求头（仅同源、最长保留 10 分钟，切换或关闭标签页即清除）
-
-## 3. 会向外发起的网络请求
-
-只有在**你主动操作**时，本扩展才会发起请求，且请求直接发往你选择的服务：
-
-| 场景 | 去向 | 发送内容 |
-| --- | --- | --- |
-| 聚合查询 / 测试连接 | 你选中的网络空间测绘平台官方 API | 查询语法、该平台的 API Key |
-| AI 助手对话 | 你在设置中配置的 AI 供应商 | 你的提问、面板注入的语法库上下文 |
-| 自定义 AI 端点 | 你填写的接口地址 | 同上，仅在授权该域名后可用 |
-| 公网 IP 查询 | 公共 IP 查询服务（ipify、ip.sb、ipwho.is 等，依次尝试） | 仅你的公网出口 IP 查询请求，不携带任何本地数据 |
-| 哈希反查 | 你选中的反查平台（gromweb、md5decrypt.net、hashes.com） | 你提交的哈希值与反查平台的 API Key |
-| 检查更新 | GitHub、jsDelivr、Gitee、GitCode 的公开文件地址 | 仅拉取版本清单，不上传任何数据 |
-
-更新检查只比较版本号，不会下载或执行远端代码。
-
-本扩展不注入任何页面脚本，不读取网页内容、浏览历史、书签、密码或本地文件。
-
-## 4. 数据共享与出售
-
-不共享、不出售、不转让任何数据。除上述你主动触发的请求外，本扩展不与任何服务器通信。
-
-## 5. 权限用途
-
-| 权限 | 用途 |
+| 功能 | 目标与内容 |
 | --- | --- |
-| `storage` | 保存上述本地设置与记录；`storage.session` 用于本次会话的临时数据 |
-| `clipboardWrite` | 把语法或 Payload 复制到剪贴板 |
-| `contextMenus` | 提供右键菜单快捷入口 |
-| `sidePanel` | 提供侧边栏常驻模式 |
-| `activeTab` | 在你打开工具面板时识别当前标签页，用于 Cookie 工具与 IP 查询 |
-| `alarms` | 定时检查扩展版本更新 |
-| `cookies` | Cookie 工具：读取**当前标签页所属站点**的 Cookie，仅在你打开该工具时读取，仅存本次会话 |
-| `webRequest` | Cookie 工具：只读取发往当前站点同域接口请求中的 `Authorization` 请求头，仅存本次会话、最长 10 分钟 |
-| `https://*/*`、`http://*/*` | 在扩展后台发起你触发的查询与反查请求（测绘平台、AI、哈希反查、IP 查询），并支持你自定义的 AI 端点；扩展不向页面注入脚本，也不读取网页内容 |
-| 测绘平台、AI 供应商、反查平台域名 | 仅在对应功能被使用时发出请求 |
+| 版本检查 | 默认开启。安装、启动、定时或打开面板时可能请求 GitHub、jsDelivr、Gitee 和 GitCode 的公开版本清单。可在设置的「关于」中关闭自动检查。不会执行远程代码。 |
+| 查询与连接测试 | 选定平台接收对应密钥和查询参数。部分服务要求将密钥放在请求网址中，请勿公开网络调试记录。 |
+| AI 助手和 AI 翻译 | 所选供应商或自定义接口接收相应输入、上下文及凭据。上下文可能含历史消息、提示词、库内示例和选中的文档段落。 |
+| 文本、网页、图片和 PDF 翻译 | 浏览器内置翻译可能需要先下载语言模型。自动模式在本地翻译不可用时可能使用已配置的 AI。选择在线引擎后，相关文字会发给 Google、DeepL、LibreTranslate 或 AI 服务。 |
+| 图片预览、OCR、PDF 阅读 | 读取网络图片、探测文档类型或加载网络 PDF 会访问资源地址。加载 PDF 可能使用原站点登录状态。PDF 解析与 OCR 在本机完成。 |
+| 公网 IP 查询 | IP 回显服务可见出口地址，归属地服务会收到待查询的 IP。 |
+| 哈希反查 | 选中的服务接收提交的哈希值以及所需凭据。 |
 
-关于全站域名权限：这些权限在安装时即授予，扩展因此可以在后台访问任意站点。实现上只有三类用途——你主动触发的平台查询、你自定义的 AI 端点、当前站点 Cookie 与 `Authorization` 的读取；扩展不会遍历或上传其他站点的数据。
+## 3. 浏览器权限
 
-## 6. 数据删除
+扩展申请 HTTP 和 HTTPS 站点访问权限，以支持站点工具、自定义服务和跨站资源加载。`cookies` 与 `webRequest` 用于站点工具。`activeTab` 与 `scripting` 用于当前标签页和按需整页翻译。GitHub 和 Gist 的图片预览使用清单声明的内容脚本，可在设置里关闭预览。
 
-卸载扩展即清除全部本地数据；也可在设置页使用“清除数据”功能单独清除。本扩展不保留任何云端副本。
+`storage` 用于本机存储，`clipboardWrite` 用于复制，`contextMenus` 与 `sidePanel` 用于菜单和侧边栏，`alarms` 用于定时任务，`offscreen` 用于离线识别。
 
-## 7. 政策变更
+## 4. 导出和清理
 
-本政策更新时会同步修改本页顶部的日期；涉及数据处理方式的重大变更会在版本更新说明中提示。
+导出配置会清除各服务的 API Key 以及能识别的凭据字段。普通变量、接口地址、提示词和自定义文本仍可能包含个人信息，分享前请自行检查。请不要将含有敏感信息的网页、文档或图片交给在线服务翻译。
 
-## 8. 联系方式
+设置页可清除部分使用记录或重置配置。重置配置不涵盖独立的笔记、阅读数据库和网站存储。卸载扩展不会删除已导出的文件、网页来源的存档或服务商收到的数据。
 
-如有疑问，请在本项目仓库提交 Issue：<https://github.com/EdenSec/RuleBox/issues>
+## 5. 联系
 
----
+如有疑问，请在[项目问题页](https://github.com/EdenSec/RuleBox/issues)反馈。提交前请遮盖所有凭据和私人内容。
 
-# Privacy Policy (English summary)
+## Privacy summary
 
-RuleBox runs entirely in your browser. It does **not** collect, transmit, share, or sell any personal data, and contains no analytics, telemetry, or advertising SDKs.
-
-All settings, favorites, custom items, API keys, query snapshots, and AI chat history are stored locally via `chrome.storage.local` and never leave your device. API keys are stored in plaintext, since browser extensions have no secure keystore. Cookies of the current site and the latest same-origin `Authorization` header are kept only in `chrome.storage.session` for the current browser session (at most 10 minutes for the header) and are cleared when the browser closes. Network requests occur only when you explicitly trigger a feature, and go directly to the service you selected: cyberspace-mapping platform APIs (your query and that platform's key), the AI provider you configured (your prompt and built-in syntax context), a public IP lookup service (only the lookup request), a hash-lookup service (your hashes and that service's key), or a version manifest on GitHub / jsDelivr / Gitee / GitCode (update check, version number only). The extension requests broad host permissions so it can call these user-initiated endpoints from the background; it does not inject page scripts, and cannot read your browsing history, page content, bookmarks, or local files.
-
-Uninstalling the extension deletes all locally stored data. Contact: <https://github.com/EdenSec/RuleBox/issues>
+RuleBox stores settings, API keys in plain text, and history in the browser. Notes and reading data use IndexedDB. Image annotations may use the website's local storage. The site tool can read cookies and temporarily record authorization headers in browser session storage. Automatic version checks are enabled by default. Online services receive submitted content, applicable credentials and network metadata. Automatic translation may use a configured AI provider. PDF parsing and OCR run locally, while loading remote resources requires network access. Review exported files before sharing.

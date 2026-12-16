@@ -7,11 +7,16 @@
 const MAX_ENTRIES = 100;
 const entries = [];
 
-const SECRET_PATTERN = /(sk-[A-Za-z0-9_-]{8,}|Bearer\s+[A-Za-z0-9._-]{8,}|api[_-]?key["'\s:=]+[A-Za-z0-9._-]{8,})/gi;
+const AUTH_HEADER = /\b(?:authorization|proxy-authorization|set-cookie|cookie)["']?\s*[:=][^\r\n]*/gi;
+const SECRET_FIELD = /\b(?:api[_-]?key|key|(?:access[_-]?|refresh[_-]?)?token|secret|password|session[_-]?id)["']?\s*[:=]\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s&;,}]+)/gi;
+const SECRET_PATTERN = /(?:sk-[\w-]{8,}|(?:Bearer|Basic)\s+[\w+./=-]+|eyJ[\w-]{8,}\.[\w-]+\.[\w-]+)/gi;
 
 /** 脱敏 */
 export function mask(text) {
-  return String(text ?? '').replace(SECRET_PATTERN, '[已隐藏]');
+  return String(text ?? '')
+    .replace(AUTH_HEADER, '[已隐藏]')
+    .replace(SECRET_FIELD, '[已隐藏]')
+    .replace(SECRET_PATTERN, '[已隐藏]');
 }
 
 function push(level, message, extra) {

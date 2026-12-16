@@ -695,7 +695,7 @@ async function handleExport() {
       toast('配置内容为空，未生成文件', 'warn');
       return;
     }
-    toast(`配置已导出（${formatBytes(size)}），文件不含 API Key`, 'success', 3200);
+    toast(`配置已导出（${formatBytes(size)}），分享前请检查自定义内容`, 'success', 3200);
   } catch (err) {
     console.error('[RuleBox] 导出失败', err);
     toast(`导出失败：${err?.message || '未知错误'}`, 'danger');

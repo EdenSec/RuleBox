@@ -7,7 +7,7 @@
  * - 失败时按错误类型给出可操作提示，不记录、不上报。
  */
 
-import { logger, mask } from './logger.js';
+import { logger } from './logger.js';
 import { bumpUsage, getUsage } from './storage.js';
 import { getProvider } from './providers.js';
 import { trimTrailingSlash, isAllowedEndpoint, localDateKey } from './utils.js';
@@ -336,9 +336,8 @@ function parseSSEChunk(chunk, onDelta, meta = {}) {
   }
 }
 
-/** 根据 HTTP 状态与信息分类错误 */
-function classifyHttpError(status, bodyText, profile) {
-  const snippet = mask(String(bodyText || '').slice(0, 300));
+/** 代理有时会回显请求头、正文或带密钥的地址。错误提示只使用状态码。 */
+function classifyHttpError(status, profile) {
   if (status === 401 || status === 403) {
     return new AIError('auth', `鉴权失败（HTTP ${status}），请检查 API Key 是否正确、是否有该模型权限。`, status);
   }
@@ -354,7 +353,7 @@ function classifyHttpError(status, bodyText, profile) {
   if (status >= 500) {
     return new AIError('server', `服务端错误（HTTP ${status}），请稍后重试。`, status);
   }
-  return new AIError('http', `请求失败（HTTP ${status}）：${snippet}`, status);
+  return new AIError('http', `请求失败（HTTP ${status}），请检查接口配置与请求参数。`, status);
 }
 
 /**
@@ -421,7 +420,7 @@ export async function requestAI({
   }
 
   lastRequestAt = Date.now();
-  logger.info('发起 AI 请求', { endpoint, model: profile.model, stream: body.stream });
+  logger.info('发起 AI 请求', { stream: body.stream === true });
 
   let response;
   try {
@@ -441,19 +440,14 @@ export async function requestAI({
     if (error?.name === 'AbortError') {
       throw new AIError('timeout', `请求超时（${Math.round(timeoutMs / 1000)} 秒），可在设置页调整超时时间。`);
     }
-    logger.error('AI 请求网络异常', error?.message || '');
+    logger.error('AI 请求网络异常');
     throw new AIError('network', '网络请求失败：可能是网络不可达、跨域被拦截或接口地址错误。');
   }
 
   if (!response.ok) {
     clearTimeout(timer);
-    let text = '';
-    try {
-      text = await response.text();
-    } catch {
-      text = '';
-    }
-    throw classifyHttpError(response.status, text, profile);
+    try { await response.body?.cancel?.(); } catch { /* 响应体已关闭 */ }
+    throw classifyHttpError(response.status, profile);
   }
 
   // 非流式
@@ -632,13 +626,8 @@ export async function testConnection(settings) {
     });
 
     if (!response.ok) {
-      let text = '';
-      try {
-        text = await response.text();
-      } catch {
-        text = '';
-      }
-      const err = classifyHttpError(response.status, text, profile);
+      try { await response.body?.cancel?.(); } catch { /* 响应体已关闭 */ }
+      const err = classifyHttpError(response.status, profile);
       return { ok: false, message: err.message };
     }
 
