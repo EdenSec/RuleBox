@@ -327,7 +327,9 @@ app.js bindAi → sendAi → requestAI（ai-client.js）
 
 每个控件 change 即调 `updateSettings(mutator)` → `patchSettings(draft => { mutator(draft); return draft; })`。updater 建议显式 `return draft`；即使忘记返回，`patchSettings` 也会回退到被修改过的 draft，并且 `saveSettings` 拒绝非对象写入——这两层兜底是为修复“updater 返回 undefined → `mergeSettings` 当成新配置 → 本地 API Key 与默认标签页被整体重置”的事故，不要回退。
 
-`patchSettings` 内部维护模块级串行队列 `settingsWriteQueue`：每次“读 → 改 → 写”按序执行，单次失败不会中断队列（失败结果只 reject 给调用方）。**不要绕过它直接 `saveSettings` 做局部更新**——连续快速切换多个开关时会因并发读改写互相覆盖而丢配置（已修复，回归时重点验证）。自定义数据写入后用 `invalidateCache()` 刷新共享缓存并向 SW 发 `rb:sync`。
+`saveSettings`、`patchSettings`、`applyConfig` 与 `resetAll` 共用页面内的 `settingsWriteQueue` 和跨页面的 Web Locks。局部更新统一走 `patchSettings`，单次失败不阻断后续操作。自定义数据写入后用 `invalidateCache()` 刷新共享缓存并向 SW 发 `rb:sync`。
+
+设置页在用户确认导入或重置后取消待执行的表单保存，替换期间暂停失焦和关页保存。导入前由 `validateConfig` 统一检查配置版本、设置分组、收藏、变量和自定义列表，超过内置上限时拒绝整份文件。重置只移除 `STORAGE_KEYS` 中的面板数据，保留笔记和阅读页的 IndexedDB 数据库。
 
 ### 6.5 聚合查询（`rb:cyber-search`）
 
@@ -362,6 +364,16 @@ app.js bindAi → sendAi → requestAI（ai-client.js）
 - **分块规则**：`splitOnlineChunks()` 返回 `[{ text, sep }]`，`sep` 是**本块之前**的分隔符（原换行或空串）。翻译后按 `index` 用 `chunks[index].sep` 拼接，再 `restoreMath()` 还原公式占位符；硬切超长行时只在占位符边界之外下刀，避免切断 `⟦M1⟧`。
 - **阅读页原页覆盖**：按钮 `#btn-overlay` 对应 `state.overlay` / 偏好 `prefs.overlay`；覆盖层 `.rb-reader-overlay` 挂在 `renderCanvas()` 创建的 `canvasInfo.overlay` 上，`canvasInfo.overlayBoxes` 保存段落 index → 节点，随每次重绘（翻页、缩放、改窗宽）整体重建，**不要跨渲染复用节点**。字号由 `estimateOverlayFontSize()`（`reader-model.js`，有单测）估算，`fitOverlayBox()` 再按实际 `scrollHeight` 收缩兜底。标注 / 框选模式与打印样式下覆盖层隐藏；窄屏开启时自动切到原页视图。
 - **设置刷新**：阅读页打开后如果用户到设置页改了翻译 Key，回到阅读页靠 `window` 的 `focus` 监听重新 `getSettings()` 刷新 `state.settings`，无需重开文档。
+- 阅读页链接未指定页码时续读，显式 `page=1` 定位首页。读取本地或远程文件前用 `beginOpen()` 标记最新选择，解析和渲染期间继续用 `docsSeq` 防止过期回调覆盖界面。
+- 文件大小必须在提交给 PDF.js 前读取。旧版本可能以 0 字节生成指纹，`resolveReaderDocument()` 在首次匹配时用 `prefs.docBytes` 绑定实际大小，保留原有偏好、批注和缓存键。旧指纹只有批注时也要识别，禁止直接清库迁移。
+- 批注只在用户修改后写入。读取失败时暂停本页标注并提示，翻页、隐藏或关页时不能用未编辑的快照覆盖其他窗口的批注。
+
+### 6.7 笔记本
+
+- 面板在加载条目库之前绑定笔记入口。搜索通过 `searchNotes()` 拆分空白分隔的关键词，标题与正文共同匹配全部词，回车打开首条结果，输入法组词时忽略回车。
+- `putNote` 新增和导入时检查主键，重复 ID 分配新 ID。编辑传入 `expectedUpdatedAt`，在同一读写事务中校验原版本，已变更或已删除的笔记另存副本。调用方使用返回记录的实际 ID。删除同样校验版本。
+- 草稿可含 `baseUpdatedAt`，指向开始编辑时的版本。旧草稿兼容按写入时间比较。冲突草稿作为新笔记恢复，保存过程中继续输入的内容保留未保存状态。
+- 外部粘贴、富文本拖入和备份恢复必须先经 `sanitizeNoteHtml()`。在惰性模板内过滤内容后才插入编辑器，保留安全链接与内嵌图片。
 
 ## 7. 已知实现陷阱（改动前必读）
 
@@ -398,7 +410,7 @@ app.js bindAi → sendAi → requestAI（ai-client.js）
 31. **条目的 `vars` 必须与 `code` 里的 `{{占位符}}` 一一对应**：替换只认 `{{name}}`（`template.js` 的 `VAR_PATTERN`），`applyVars()` / `missingVars()` / `extractVars()` 都不识别 `<xxx>`、`{xxx}`、`$xxx` 等其它写法。声明了 `vars` 却把 `code` 写成 `<域名>` 字面量，用户填的值会被**静默丢弃**，复制出去仍是占位文本；反过来 `code` 里有 `{{}}` 而 `vars` 没声明，`normalizeVars()` 会自动补一个无名变量（无标签、无示例），体验同样差。另：`desc` 不参与变量替换，**禁止在 `desc` 里写 `{{}}`**。
 32. **数据规范化是白名单式的**：`normalizeSnippet()` / `normalizePayload()`（`src/core/data.js`）只复制显式列出的字段，任何新字段（如 `file`、`filePrefix`）不同时加进这两个函数就会被静默丢弃，表现为「数据里明明有、UI 上就是不出现」。自定义条目也走同一套规范化，所以设置页表单新字段也要在这条链路上打通。新增字段时同步补 3.x schema 与本表。
 33. **二进制文件头不能用纯文本凑**：有些格式的文件头恰好是纯 ASCII，可以直接写成文本；而带签名与 CRC 校验的二进制格式（如 PNG）用纯文本拼接只会得到损坏文件。这类样本必须用 `filePrefix`（Base64 真实字节）承载，且 `code` 只放可读的代码片段——不要把整段 Base64 塞进 `code`，否则复制出去是一串乱码，卡片预览也不可读。
-34. **笔记本代码块的“行”是 `<br>` 不是 `\n`**：Chrome 在 `<pre contenteditable>` 里按回车生成的是 `<br>`，`textContent` / `Range.toString()` 都不含换行，所以判断“光标是否在空行”必须按行展开（`blockTextLines()` 把 `<br>` 与块级子元素都算换行），导出 Word 时也不能直接读 `textContent`（用 `notebook-export.js` 的 `prePlainText()`）。另外代码块结构必须始终满足“后面跟着一行普通段落”：插入代码块、粘贴、恢复草稿、打开笔记后都要跑 `ensureCodeBlockNeighbors()`，否则编辑器下方留白点下去会把光标塞回 `pre` 里，用户会觉得“出不去、只能继续当代码写”。**粘贴来的代码块常被包成 `<div><pre>…</pre></div>`**，包装层是 div 但光标点进去仍会落到 `pre` 里，所以判断要用 `topLevelBlockEndingWithPre()` 而不是简单的“下一个兄弟是不是 div”；点击下方时浏览器还会把落点重新吸附回 `pre` 末尾，因此编辑器 click 里必须按“点击位置是否在 `pre` 下边缘以外 + 光标是否在 `pre` 内”再兜底退一次。退出代码块的入口共有五条，改动键盘逻辑时不要漏：空行再回车、Esc、Ctrl/Cmd+Enter、末尾方向键、点击下方留白。
+34. **笔记本代码块的“行”是 `<br>` 不是 `\n`**：Chrome 在 `<pre contenteditable>` 里按回车生成的是 `<br>`，`textContent` / `Range.toString()` 都不含换行，所以判断“光标是否在空行”必须按行展开（`blockTextLines()` 把 `<br>` 与块级子元素都算换行），导出 Word 和 TXT 时也不能直接读 `textContent`（用 `notebook-export.js` 的 `prePlainText()`）。另外代码块结构必须始终满足“后面跟着一行普通段落”：插入代码块、粘贴、恢复草稿、打开笔记后都要跑 `ensureCodeBlockNeighbors()`，否则编辑器下方留白点下去会把光标塞回 `pre` 里，用户会觉得“出不去、只能继续当代码写”。**粘贴来的代码块常被包成 `<div><pre>…</pre></div>`**，包装层是 div 但光标点进去仍会落到 `pre` 里，所以判断要用 `topLevelBlockEndingWithPre()` 而不是简单的“下一个兄弟是不是 div”；点击下方时浏览器还会把落点重新吸附回 `pre` 末尾，因此编辑器 click 里必须按“点击位置是否在 `pre` 下边缘以外 + 光标是否在 `pre` 内”再兜底退一次。退出代码块的入口共有五条，改动键盘逻辑时不要漏：空行再回车、Esc、Ctrl/Cmd+Enter、末尾方向键、点击下方留白。
 35. **在线翻译分块的 `sep` 是“前分隔符”**：`splitOnlineChunks()` 把块间换行记在后一块的 `sep` 上（首块为 `''`），拼接时用 `chunks[index].sep` 补在第 `index` 块之前，不要用 `chunks[index - 1].sep`，否则换行会整体错位一位；硬切超长行时先判 `MATH_TOKEN` 占位符边界再下刀，避免把 `⟦M1⟧` 切成两半导致还原失败。
 36. **原页覆盖层的节点不能跨重绘复用**：`renderCanvas()` 每次都会重建 canvas 与 `.rb-reader-overlay`，旧的 `canvasInfo.overlayBoxes` 随之失效；覆盖框只在 `rebuildOverlay()` / `syncOverlayUnit()` 里按当前 `canvasInfo` 创建和定位，其他流程（翻页、缩放、改窗宽、切换视图）都走重绘或 `syncOverlayUnit`，不要缓存 DOM 节点。覆盖框里的译文与 `title` 一律用 `textContent` / 文本属性写入，避免把译文当 HTML 解析。
 
