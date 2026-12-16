@@ -44,6 +44,7 @@ import {
   buildCachePayload,
   matchCachedTranslations,
   clampPage,
+  resolveInitialPage,
   truncate,
   buildReaderPath,
   buildReaderLink,
@@ -71,7 +72,7 @@ import {
   OVERLAY_LINE_HEIGHTS
 } from '../core/reader-model.js';
 import {
-  getReaderPrefs,
+  resolveReaderDocument,
   saveReaderPrefs,
   getPageCache,
   putPageCache,
@@ -102,7 +103,9 @@ import {
 import { uid, copyText, sanitizeFilename } from '../core/utils.js';
 import { openImageViewer } from '../ui/image-viewer.js';
 
-pdfjsLib.GlobalWorkerOptions.workerSrc = chrome.runtime.getURL('vendor/pdfjs/pdf.worker.min.mjs');
+pdfjsLib.GlobalWorkerOptions.workerSrc = globalThis.chrome?.runtime?.getURL
+  ? chrome.runtime.getURL('vendor/pdfjs/pdf.worker.min.mjs')
+  : new URL('../../vendor/pdfjs/pdf.worker.min.mjs', import.meta.url).href;
 
 /** 缩放范围：原文页默认按栏宽适配，公式密集时可以放大到 3 倍 */
 const ZOOM_MIN = 0.6;
@@ -161,7 +164,7 @@ const state = {
   fingerprint: '',
   docTitle: 'PDF 对照阅读',
   docBytes: 0,
-  initialPage: 1,
+  initialPage: 0,
   savedPage: 1,
   prefsTimer: 0,
   search: { open: false, query: '', matches: [], index: 0, timer: 0, refreshTimer: 0 },
@@ -187,20 +190,7 @@ const state = {
   /** 原页框选模式：active 为开关，drag 保存当前拖动起点与选框节点 */
   region: { active: false, drag: null, marquee: null },
   /** 原页自由批注：复用图片标注控制器，归一化批注按页加载并自动存 IndexedDB */
-  annot: {
-    active: false,
-    pageNo: 0,
-    loadedKey: '',
-    appliedKey: '',
-    loading: false,
-    loadSeq: 0,
-    annotations: [],
-    refWidth: 0,
-    refHeight: 0,
-    annotator: null,
-    suppressChange: false,
-    saveTimer: 0
-  },
+  annot: createAnnotState(),
   /** 划词问 AI 的请求控制器，关闭弹窗时中止流式读取 */
   aiController: null
 };
@@ -486,7 +476,7 @@ function readQuery() {
   }
   const title = truncate(params.get('title') || '', 200);
   const pageRaw = Number(params.get('page'));
-  const page = Number.isFinite(pageRaw) && pageRaw > 0 ? Math.floor(pageRaw) : 1;
+  const page = Number.isFinite(pageRaw) && pageRaw >= 1 ? Math.floor(pageRaw) : 0;
   return { src, title, page };
 }
 
@@ -515,8 +505,7 @@ function looksLikePdf(buffer) {
  * 读取远程 PDF：边下载边回报进度，并加空闲/总时长超时兜底。
  * 之前直接 await response.arrayBuffer()，大文件或网络半断时页面会长期停在“正在读取 PDF…”。
  */
-async function fetchPdfBuffer(src, { onProgress } = {}) {
-  const controller = new AbortController();
+async function fetchPdfBuffer(src, { controller, onProgress }) {
   let stopReason = '';
   let idleTimer = 0;
   let totalTimer = 0;
@@ -673,6 +662,7 @@ function collectPrefs() {
   return {
     // version 用来区分“用户手动选的引擎”和旧版本自动写入的默认值
     version: 1,
+    docBytes: state.docBytes,
     page: state.pageNo,
     zoom: state.zoom,
     bilingual: state.bilingual,
@@ -888,7 +878,7 @@ function resetDocumentState() {
   state.canvasWidth = 0;
   state.canvasInfo = null;
   state.savedPage = 1;
-  state.initialPage = 1;
+  state.initialPage = 0;
   state.activeUnit = null;
   state.pendingHighlightScroll = false;
   state.unitBusy = false;
@@ -924,13 +914,25 @@ function resetDocumentState() {
   return seq;
 }
 
-async function openRemote(src, { title = '', page = 1 } = {}) {
+// docsSeq 只覆盖 PDF 解析和渲染。下载或读取文件之前也要记录最后一次选择。
+let latestOpen = null;
+
+function beginOpen() {
+  latestOpen?.abort();
+  latestOpen = new AbortController();
+  return latestOpen;
+}
+
+async function openRemote(src, { title = '', page = 0 } = {}) {
+  const request = beginOpen();
   setStatus('正在读取 PDF…', 'loading');
   el.meta.textContent = '正在载入文档…';
   let lastProgressAt = 0;
   try {
     const buffer = await fetchPdfBuffer(src, {
+      controller: request,
       onProgress: ({ loaded, total }) => {
+        if (request !== latestOpen) return;
         const now = Date.now();
         if (now - lastProgressAt < 120) return;
         lastProgressAt = now;
@@ -945,6 +947,7 @@ async function openRemote(src, { title = '', page = 1 } = {}) {
         }
       }
     });
+    if (request !== latestOpen) return;
     if (!looksLikePdf(buffer)) {
       const error = new Error('无效 PDF');
       error.name = 'InvalidPDFException';
@@ -960,6 +963,7 @@ async function openRemote(src, { title = '', page = 1 } = {}) {
       retry: () => void openRemote(src, { title, page })
     });
   } catch (error) {
+    if (request !== latestOpen) return;
     const message = describeError(error);
     setStatus(message, 'danger');
     el.meta.textContent = '载入失败';
@@ -971,7 +975,7 @@ async function openRemote(src, { title = '', page = 1 } = {}) {
   }
 }
 
-async function openBuffer({ buffer, src = '', localFile = null, fileName = '', title = '', page = 1, retry = null }) {
+async function openBuffer({ buffer, src = '', localFile = null, fileName = '', title = '', page = 0, retry = null }) {
   const seq = resetDocumentState();
   state.src = src;
   state.localFile = localFile;
@@ -983,6 +987,8 @@ async function openBuffer({ buffer, src = '', localFile = null, fileName = '', t
   el.meta.textContent = '正在解析文档…';
 
   try {
+    // PDF.js 可能将 ArrayBuffer 转移给 worker，转移后 byteLength 会变成 0。
+    const bytes = buffer.byteLength;
     const doc = await pdfjsLib.getDocument({
       data: new Uint8Array(buffer),
       isEvalSupported: false
@@ -997,7 +1003,7 @@ async function openBuffer({ buffer, src = '', localFile = null, fileName = '', t
     }
     state.doc = doc;
     state.numPages = doc.numPages;
-    state.docBytes = buffer.byteLength;
+    state.docBytes = bytes;
     el.meta.textContent = `${doc.numPages} 页 · 解析与翻译都在本机完成`;
     el.pageTotal.textContent = `/ ${doc.numPages}`;
     el.pageInput.max = String(doc.numPages);
@@ -1013,24 +1019,17 @@ async function openBuffer({ buffer, src = '', localFile = null, fileName = '', t
       sample = '';
     }
 
-    state.fingerprint = documentFingerprint({
-      src,
-      name: fileName,
-      bytes: state.docBytes,
-      numPages: doc.numPages,
-      sample
-    });
-
-    let prefs = null;
-    try {
-      prefs = await withTimeout(getReaderPrefs(state.fingerprint), 1200, null);
-    } catch {
-      prefs = null;
-    }
     if (seq !== state.docsSeq) return;
+    const info = { src, name: fileName, numPages: doc.numPages, sample };
+    const fingerprint = documentFingerprint({ ...info, bytes });
+    const legacy = documentFingerprint(info);
+    const saved = await withTimeout(resolveReaderDocument(fingerprint, legacy, bytes), 1200, null);
+    if (seq !== state.docsSeq) return;
+    state.fingerprint = saved?.fingerprint || fingerprint;
+    const prefs = saved?.prefs;
     applyPrefs(prefs || null);
 
-    const target = page > 1 ? clampPage(page, doc.numPages) : clampPage(prefs?.page || 1, doc.numPages);
+    const target = resolveInitialPage(page, prefs?.page, doc.numPages);
     await showPage(target, { autoTranslate: true });
   } catch (error) {
     if (seq !== state.docsSeq) return;
@@ -1067,8 +1066,10 @@ async function readLocalFile(file) {
     showToast('文件超过 200MB，暂不支持在阅读页直接打开', 'danger');
     return;
   }
+  const request = beginOpen();
   try {
     const buffer = await file.arrayBuffer();
+    if (request !== latestOpen) return;
     if (buffer.byteLength > MAX_PDF_BYTES) {
       showToast('文件超过 200MB，暂不支持在阅读页直接打开', 'danger');
       return;
@@ -1079,8 +1080,9 @@ async function readLocalFile(file) {
       throw error;
     }
     const title = name.replace(/\.pdf$/i, '') || '本地 PDF';
-    await openBuffer({ buffer, src: '', localFile: file, fileName: name, title, page: 1 });
+    await openBuffer({ buffer, src: '', localFile: file, fileName: name, title });
   } catch (error) {
+    if (request !== latestOpen) return;
     const message = describeError(error);
     setStatus(message, 'danger');
     showToast(message, 'danger');
@@ -4549,8 +4551,8 @@ async function saveNoteToNotebook(note) {
     void openNotebookPanel({ settings: state.settings, fallbackTab: false });
   }
   try {
-    await putNote(note);
-    void announceNotebookSaved(note.id);
+    const saved = await putNote(note);
+    void announceNotebookSaved(saved.id);
     showToast(`已存入笔记：${note.title}`);
   } catch (error) {
     showToast(`存入笔记失败：${describeError(error)}`, 'danger');
@@ -5159,6 +5161,8 @@ function createAnnotState() {
     refHeight: 0,
     annotator: null,
     suppressChange: false,
+    dirty: false,
+    loadFailed: false,
     saveTimer: 0
   };
 }
@@ -5223,6 +5227,7 @@ function ensureAnnotator() {
 
 function scheduleAnnotationsSave() {
   const a = state.annot;
+  a.dirty = true;
   if (a.saveTimer) window.clearTimeout(a.saveTimer);
   a.saveTimer = window.setTimeout(() => {
     a.saveTimer = 0;
@@ -5232,11 +5237,18 @@ function scheduleAnnotationsSave() {
 
 function persistAnnotationsNow() {
   const a = state.annot;
-  if (!state.fingerprint || !a.pageNo || a.loading) return;
+  if (!a.dirty || !state.fingerprint || !a.pageNo || a.loading || a.loadFailed) return;
   if (a.loadedKey !== annotKey(state.fingerprint, a.pageNo)) return;
   const list = sanitizeAnnotations(a.annotations);
   a.annotations = list;
-  void putPageAnnotations(state.fingerprint, a.pageNo, list).catch(() => {});
+  const page = a.pageNo;
+  const seq = a.loadSeq;
+  a.dirty = false;
+  void putPageAnnotations(state.fingerprint, page, list).catch(() => {
+    // 后续输入或翻页会再次尝试保存，不把失败状态传给另一个页面。
+    if (state.annot === a && a.loadSeq === seq && a.annotations === list) a.dirty = true;
+    showToast(`第 ${page} 页批注保存失败，请检查本机存储空间`, 'danger');
+  });
 }
 
 function flushAnnotationsSave() {
@@ -5268,6 +5280,8 @@ async function loadPageAnnotations(pageNo) {
   a.pageNo = pageNo;
   a.loadedKey = '';
   a.loading = true;
+  a.loadFailed = false;
+  a.dirty = false;
   a.annotations = [];
   if (annotator) annotator.commitEditing();
   updateAnnotUi();
@@ -5276,9 +5290,20 @@ async function loadPageAnnotations(pageNo) {
     a.loadedKey = key;
     return;
   }
-  const stored = await getPageAnnotations(fingerprint, pageNo);
-  if (state.annot !== a || seq !== a.loadSeq || state.fingerprint !== fingerprint || state.pageNo !== pageNo) return;
-  if (a.appliedKey !== key) return;
+  const isCurrent = () => state.annot === a && seq === a.loadSeq && state.fingerprint === fingerprint &&
+    state.pageNo === pageNo && a.appliedKey === key;
+  let stored;
+  try {
+    stored = await getPageAnnotations(fingerprint, pageNo);
+  } catch {
+    if (!isCurrent()) return;
+    a.loading = false;
+    a.loadFailed = true;
+    setAnnotationMode(false);
+    showToast('批注读取失败，为保护原记录已暂停本页标注，请重新打开此页', 'danger');
+    return;
+  }
+  if (!isCurrent()) return;
   a.loading = false;
   const storedList = sanitizeAnnotations(stored);
   // 读档期间用户若已经急着下笔，别把新画的覆盖掉：旧批注在前、新笔迹在后合并
@@ -5298,6 +5323,10 @@ async function loadPageAnnotations(pageNo) {
 function setAnnotationMode(on) {
   const next = Boolean(on) && Boolean(state.doc);
   const a = state.annot;
+  if (next && a.loadFailed) {
+    showToast('批注读取失败，请重新打开此页后再标注', 'danger');
+    return;
+  }
   if (next && state.region.active) setRegionMode(false);
   if (next) {
     // 进入标注前清掉框选残留、划词浮条、词框、段落框与原生选区，
@@ -5806,6 +5835,7 @@ async function init() {
   state.engine = defaultEngine();
   el.engine.value = state.engine;
 
+  if (latestOpen) return;
   const { src, title, page } = readQuery();
   if (src) {
     await openRemote(src, { title, page });

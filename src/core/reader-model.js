@@ -81,18 +81,25 @@ export function clampPage(value, total = 1) {
   return Math.min(max, Math.max(1, page));
 }
 
+/** 只有未指定有效页码时才续读，显式指定第一页同样有效。 */
+export function resolveInitialPage(requested, saved, total) {
+  const page = Number(requested);
+  return clampPage(Number.isFinite(page) && page >= 1 ? page : saved, total);
+}
+
 export function truncate(value, max = MAX_TITLE) {
   const text = String(value ?? '').replace(/\s+/g, ' ').trim();
   if (text.length <= max) return text;
   return `${text.slice(0, Math.max(1, max - 1))}…`;
 }
 
-/** 阅读页深链路径（不带扩展 origin），page=1 时省略页码保持地址干净 */
+/** 阅读页深链路径（不带扩展 origin），未指定页码时才省略 page 参数 */
 export function buildReaderPath({ src = '', title = '', page = 0 } = {}) {
   const params = new URLSearchParams();
   if (src) params.set('src', src);
   if (title) params.set('title', truncate(title, 200));
-  if (Number(page) > 1) params.set('page', String(Math.floor(Number(page))));
+  const target = Math.floor(Number(page));
+  if (Number.isFinite(target) && target >= 1) params.set('page', String(target));
   const query = params.toString();
   return `src/reader/reader.html${query ? `?${query}` : ''}`;
 }

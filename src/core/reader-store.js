@@ -39,7 +39,14 @@ function openDb() {
         store.createIndex('updatedAt', 'updatedAt', { unique: false });
       }
     };
-    request.onsuccess = () => resolve(request.result);
+    request.onsuccess = () => {
+      const db = request.result;
+      db.onversionchange = () => {
+        db.close();
+        dbPromise = null;
+      };
+      resolve(db);
+    };
     request.onerror = () => reject(request.error || new Error('打开本地缓存失败'));
   });
   dbPromise.catch(() => {
@@ -80,7 +87,7 @@ async function withStore(name, mode, action) {
     };
     let result;
     try {
-      result = action(tx.objectStore(name));
+      result = action(tx.objectStore(Array.isArray(name) ? name[0] : name), tx);
     } catch (error) {
       settled = true;
       reject(error);
@@ -132,6 +139,34 @@ export async function getReaderPrefs(fingerprint) {
   }
 }
 
+/**
+ * 旧版本在 PDF.js 接管缓冲区后读取字节数，部分文档以 0 字节生成了指纹。
+ * 只在旧记录存在时沿用旧键。首次打开将其绑定到文件大小，后续不同大小
+ * 的版本使用独立指纹。读写事务保证并行打开时不会同时认领同一份批注。
+ */
+export async function resolveReaderDocument(fingerprint, legacy, bytes) {
+  const prefs = await getReaderPrefs(fingerprint);
+  if (prefs || !legacy || legacy === fingerprint) return { fingerprint, prefs };
+  let result = { fingerprint, prefs: null };
+  await withStore([DOC_STORE, ANNOT_STORE], 'readwrite', (docs, tx) => {
+    const previous = docs.get(legacy);
+    const range = IDBKeyRange.bound(`${legacy}:`, `${legacy}:\uffff`);
+    // 旧文档可能只写入了批注，还没来得及写入阅读偏好。
+    const annotation = tx.objectStore(ANNOT_STORE).getKey(range);
+    annotation.onsuccess = () => {
+      const record = previous.result;
+      if (!record && annotation.result === undefined) return;
+      const saved = record?.prefs || {};
+      if (saved.docBytes && saved.docBytes !== bytes) return;
+      result = { fingerprint: legacy, prefs: saved };
+      if (!saved.docBytes) {
+        docs.put({ ...record, fingerprint: legacy, prefs: { ...saved, docBytes: bytes } });
+      }
+    };
+  });
+  return result;
+}
+
 export async function saveReaderPrefs(fingerprint, prefs) {
   if (!fingerprint) return;
   try {
@@ -156,41 +191,26 @@ function annotationKey(fingerprint, pageNo) {
   return `${fingerprint}:${pageNo}`;
 }
 
+// 批注是用户创作的数据。区分读取失败与空列表，避免空数组覆盖本机记录。
 export async function getPageAnnotations(fingerprint, pageNo) {
   if (!fingerprint || !Number.isFinite(Number(pageNo))) return [];
-  try {
-    const record = await withStore(ANNOT_STORE, 'readonly', (store) =>
-      requestToPromise(store.get(annotationKey(fingerprint, Number(pageNo)))));
-    return Array.isArray(record?.annotations) ? record.annotations : [];
-  } catch {
-    return [];
-  }
+  const record = await withStore(ANNOT_STORE, 'readonly', (store) =>
+    requestToPromise(store.get(annotationKey(fingerprint, Number(pageNo)))));
+  if (!record) return [];
+  if (!Array.isArray(record.annotations)) throw new Error('批注数据格式无效');
+  return record.annotations;
 }
 
 export async function putPageAnnotations(fingerprint, pageNo, annotations) {
-  if (!fingerprint || !Number.isFinite(Number(pageNo))) return;
-  try {
-    const page = Number(pageNo);
-    const key = annotationKey(fingerprint, page);
-    const list = Array.isArray(annotations) ? annotations : [];
-    if (!list.length) {
-      await withStore(ANNOT_STORE, 'readwrite', (store) => {
-        store.delete(key);
-      });
-      return;
-    }
-    await withStore(ANNOT_STORE, 'readwrite', (store) => {
-      store.put({
-        key,
-        fingerprint,
-        pageNo: page,
-        annotations: list,
-        updatedAt: Date.now()
-      });
-    });
-  } catch {
-    // 批注写入失败不打断阅读，内存里的标注仍可继续使用
+  const page = Number(pageNo);
+  if (!fingerprint || !Number.isFinite(page) || !Array.isArray(annotations)) {
+    throw new Error('批注数据无效');
   }
+  const key = annotationKey(fingerprint, page);
+  await withStore(ANNOT_STORE, 'readwrite', (store) => {
+    if (!annotations.length) store.delete(key);
+    else store.put({ key, fingerprint, pageNo: page, annotations, updatedAt: Date.now() });
+  });
 }
 
 export async function putPageCache(key, payload) {

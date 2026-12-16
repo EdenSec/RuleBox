@@ -8,6 +8,7 @@ import {
   buildCachePayload,
   matchCachedTranslations,
   clampPage,
+  resolveInitialPage,
   truncate,
   buildReaderPath,
   buildReaderLink,
@@ -35,6 +36,7 @@ import {
   resolveOverlayBaseFont,
   OVERLAY_MIN_READABLE_FONT
 } from '../src/core/reader-model.js';
+import { getPageAnnotations, putPageAnnotations } from '../src/core/reader-store.js';
 import { isAllowedNoteLink, linkifyPlainUrl } from '../src/core/notebook-export.js';
 import { groupPageBlocks, extractHeadings, mergeParagraphs, toLines } from '../src/core/pdf-text.js';
 import {
@@ -65,6 +67,12 @@ function pdfChunk(str, x, y, size = 10) {
     height: size
   };
 }
+
+test('阅读存储：批注读取异常不能伪装成空列表，写入失败必须告知调用方', async () => {
+  await assert.rejects(getPageAnnotations('document', 1), /IndexedDB/);
+  await assert.rejects(putPageAnnotations('document', 1, []), /IndexedDB/);
+  await assert.rejects(putPageAnnotations('document', 1, null), /批注数据无效/);
+});
 
 test('阅读模型：文档指纹与缓存键隔离文档、页码、引擎与方向', () => {
   const a = documentFingerprint({ src: 'https://example.test/a.pdf', bytes: 100, numPages: 3, sample: 'hello' });
@@ -108,7 +116,7 @@ test('阅读模型：页码、截断与深链生成', () => {
   assert.equal(truncate('  a   b  ', 10), 'a b');
   assert.equal(truncate('abcdef', 4), 'abc…');
 
-  const path = buildReaderPath({ src: 'https://example.test/a.pdf', title: '示例 文档', page: 1 });
+  const path = buildReaderPath({ src: 'https://example.test/a.pdf', title: '示例 文档' });
   assert.match(path, /^src\/reader\/reader\.html\?/);
   assert.ok(path.includes('page=') === false);
   const deep = buildReaderPath({ src: 'https://example.test/a.pdf', title: '示例', page: 3 });
@@ -119,6 +127,18 @@ test('阅读模型：页码、截断与深链生成', () => {
   assert.ok(link.includes('page=2'));
   assert.equal(buildReaderLink('chrome-extension://abc', { src: '', page: 2 }), '');
   assert.equal(buildReaderLink('', { src: 'https://example.test/a.pdf' }), '');
+});
+
+test('阅读模型：显式第一页优先，无页码时续读并限制在文档范围内', () => {
+  const src = 'https://example.test/book.pdf';
+  const first = buildReaderLink('chrome-extension://abc', { src, page: 1 });
+  assert.equal(new URL(first).searchParams.get('page'), '1');
+  assert.equal(resolveInitialPage('1', 7, 10), 1);
+  assert.equal(resolveInitialPage(20, 7, 10), 10);
+  assert.equal(resolveInitialPage(0, 7, 10), 7);
+  assert.equal(resolveInitialPage(undefined, 12, 10), 10);
+  assert.equal(resolveInitialPage('invalid', undefined, 10), 1);
+  assert.ok(!buildReaderPath({ src, page: Infinity }).includes('page='));
 });
 
 test('阅读模型：页码出处与三类笔记 HTML 转义并保留阅读页深链', () => {
