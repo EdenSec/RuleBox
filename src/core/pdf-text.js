@@ -74,8 +74,11 @@ function dominantAngle(candidates) {
 export function toLines(items) {
   const candidates = [];
   for (const item of items || []) {
-    const text = typeof item?.str === 'string' ? item.str : '';
-    if (!text.trim()) continue;
+    const raw = typeof item?.str === 'string' ? item.str : '';
+    if (!raw) continue;
+    // 很多 PDF 会把词间空格输出成独立的空白条目（width 为实际空格宽度）。
+    // 直接丢掉会让整行单词粘在一起，翻译和显示都会变形；这里保留成一个空格参与拼接。
+    const text = raw.trim() ? raw : ' ';
     const transform = Array.isArray(item.transform) ? item.transform : [];
     const size = Math.abs(item.height || transform[3] || 0) || 10;
     if (size < MIN_FONT_SIZE) continue;

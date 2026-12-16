@@ -111,6 +111,10 @@ const ZOOM_MAX = 3;
 const ZOOM_STEP = 0.2;
 /** 阅读页只处理常见论文/报告，过大的文件直接拒绝，避免一次读入内存把页面拖死 */
 const MAX_PDF_BYTES = 200 * 1024 * 1024;
+/** 远程读取 PDF：连续这么久没有新数据就按超时处理，避免界面一直停在“正在读取 PDF…” */
+const PDF_FETCH_IDLE_MS = 45000;
+/** 远程读取的总时长上限，避免连接低速滴答却永远读不完 */
+const PDF_FETCH_TOTAL_MS = 180000;
 /** 推断目录时最多扫描的页数与条目数 */
 const OUTLINE_SCAN_PAGES = 60;
 const OUTLINE_MAX_ITEMS = 150;
@@ -509,6 +513,107 @@ function looksLikePdf(buffer) {
   return false;
 }
 
+/**
+ * 读取远程 PDF：边下载边回报进度，并加空闲/总时长超时兜底。
+ * 之前直接 await response.arrayBuffer()，大文件或网络半断时页面会长期停在“正在读取 PDF…”。
+ */
+async function fetchPdfBuffer(src, { onProgress } = {}) {
+  const controller = new AbortController();
+  let stopReason = '';
+  let idleTimer = 0;
+  let totalTimer = 0;
+
+  const armIdle = () => {
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => {
+      stopReason = 'idle';
+      controller.abort();
+    }, PDF_FETCH_IDLE_MS);
+  };
+  totalTimer = setTimeout(() => {
+    stopReason = 'total';
+    controller.abort();
+  }, PDF_FETCH_TOTAL_MS);
+  armIdle();
+
+  const report = (loaded, total) => {
+    if (!onProgress) return;
+    try {
+      onProgress({ loaded, total });
+    } catch {
+      // 进度展示异常不影响读取
+    }
+  };
+
+  try {
+    const response = await fetch(src, { credentials: 'include', signal: controller.signal });
+    if (!response.ok) {
+      const error = new Error('读取失败');
+      error.status = response.status;
+      throw error;
+    }
+    const total = Number(response.headers.get('content-length') || 0);
+    if (total > MAX_PDF_BYTES) throw new Error('文件超过 200MB，暂不支持在阅读页直接打开。');
+
+    const reader = response.body && typeof response.body.getReader === 'function'
+      ? response.body.getReader()
+      : null;
+    if (!reader) {
+      const buffer = await response.arrayBuffer();
+      if (buffer.byteLength > MAX_PDF_BYTES) throw new Error('文件超过 200MB，暂不支持在阅读页直接打开。');
+      report(buffer.byteLength, total);
+      return buffer;
+    }
+
+    const chunks = [];
+    let received = 0;
+    for (;;) {
+      armIdle();
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      received += value.byteLength;
+      if (received > MAX_PDF_BYTES) {
+        try {
+          await reader.cancel();
+        } catch {
+          // 忽略取消异常
+        }
+        throw new Error('文件超过 200MB，暂不支持在阅读页直接打开。');
+      }
+      chunks.push(value);
+      report(received, total);
+    }
+
+    const bytes = new Uint8Array(received);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return bytes.buffer;
+  } catch (error) {
+    if (stopReason) {
+      const timeout = new Error(
+        stopReason === 'idle'
+          ? '读取 PDF 超时：长时间没有收到数据，请检查网络后重试。'
+          : '读取 PDF 超时：下载时间过长，请检查网络后重试。'
+      );
+      timeout.name = 'TimeoutError';
+      throw timeout;
+    }
+    throw error;
+  } finally {
+    clearTimeout(idleTimer);
+    clearTimeout(totalTimer);
+    try {
+      controller.abort();
+    } catch {
+      // 已经结束
+    }
+  }
+}
+
 function syncUrl() {
   try {
     if (state.src) {
@@ -824,17 +929,24 @@ function resetDocumentState() {
 async function openRemote(src, { title = '', page = 1 } = {}) {
   setStatus('正在读取 PDF…', 'loading');
   el.meta.textContent = '正在载入文档…';
+  let lastProgressAt = 0;
   try {
-    const response = await fetch(src, { credentials: 'include' });
-    if (!response.ok) {
-      const error = new Error('读取失败');
-      error.status = response.status;
-      throw error;
-    }
-    const lengthHeader = Number(response.headers.get('content-length') || 0);
-    if (lengthHeader > MAX_PDF_BYTES) throw new Error('文件超过 200MB，暂不支持在阅读页直接打开。');
-    const buffer = await response.arrayBuffer();
-    if (buffer.byteLength > MAX_PDF_BYTES) throw new Error('文件超过 200MB，暂不支持在阅读页直接打开。');
+    const buffer = await fetchPdfBuffer(src, {
+      onProgress: ({ loaded, total }) => {
+        const now = Date.now();
+        if (now - lastProgressAt < 120) return;
+        lastProgressAt = now;
+        const megabytes = loaded / (1024 * 1024);
+        if (total > 0) {
+          const percent = Math.min(100, Math.round((loaded / total) * 100));
+          setStatus(`正在读取 PDF… ${percent}%`, 'loading');
+          el.meta.textContent = `正在下载 PDF：${megabytes.toFixed(1)} / ${(total / (1024 * 1024)).toFixed(1)} MB`;
+        } else {
+          setStatus(`正在读取 PDF… 已接收 ${megabytes.toFixed(1)} MB`, 'loading');
+          el.meta.textContent = '正在下载 PDF…';
+        }
+      }
+    });
     if (!looksLikePdf(buffer)) {
       const error = new Error('无效 PDF');
       error.name = 'InvalidPDFException';

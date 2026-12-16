@@ -34,7 +34,8 @@ import {
 import {
   planTextBatches, AI_BATCH_CHARS, BATCH_SEPARATOR, buildBatchTranslateSystemPrompt, mathDensity,
   splitMathSegments, joinMathSegments, placeholdersIntact, hasTranslatableLetters,
-  protectGlossary, restoreGlossary, looksUntranslated, resolveBatchPart, prewarmLocalTranslator
+  protectGlossary, restoreGlossary, looksUntranslated, resolveBatchPart, prewarmLocalTranslator,
+  protectMath, restoreMath, translateLocal
 } from '../src/core/translate.js';
 
 /* ------------------------------------------------------------------ */
@@ -444,6 +445,19 @@ test('PDF 分行：同基线相邻文字合并，含语法空隙时补空格', (
   assert.equal(lines[0].text, 'Deep networks');
 });
 
+test('PDF 分行：保留 PDF 里的独立空白条目，避免单词粘连', () => {
+  const size = 11;
+  const space = {
+    str: ' ',
+    transform: [size, 0, 0, size, 88.5, 700],
+    width: 2.4,
+    height: 0
+  };
+  const lines = toLines([pdfChunk('Theorem', 50, 700, size), space, pdfChunk('68.', 90.9, 700, size)]);
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0].text, 'Theorem 68.');
+});
+
 test('PDF 分行：同一基线上跨栏留白的两块文字必须切成两行', () => {
   const lines = toLines([pdfChunk('left column text', 50, 700), pdfChunk('right column text', 320, 700)]);
   assert.equal(lines.length, 2);
@@ -826,6 +840,41 @@ test('未翻译检测：只有较长且与原文完全一致时才提示', () =>
   assert.equal(looksUntranslated('short', 'short'), false);
   assert.equal(looksUntranslated(long, '这是一段正常的中文译文'), false);
   assert.equal(looksUntranslated('', ''), false);
+});
+
+test('本地翻译占位符：标签式占位符可被内置模型完整保留并还原', () => {
+  const guard = protectMath('Let α and β be open', 'tag');
+  assert.equal(guard.text, 'Let <x id="1"/> and <x id="2"/> be open');
+  assert.equal(placeholdersIntact('让 <x id="1"/> 并且 <x id="2"/> 在', guard.tokens.length), true);
+  assert.equal(placeholdersIntact('让 <x id="2"/> 并且 <x id="1"/> 在', guard.tokens.length), false);
+  assert.equal(restoreMath('让 <x id="1"/> 与 【M2】 在', guard.tokens), '让 α 与 β 在');
+  // 模型偶尔会把标签写得稍松散，仍应识别
+  assert.equal(restoreMath('让 < x id = "1" /> 与 <x id="2">', guard.tokens), '让 α 与 β');
+});
+
+test('本地翻译：内置模型写坏括号占位符时不再逐片段退化翻译', async () => {
+  const original = globalThis.Translator;
+  let calls = 0;
+  globalThis.Translator = {
+    create: async () => ({
+      async translate(input) {
+        calls += 1;
+        // 模拟 Chrome 内置模型：标签占位符原样保留，括号占位符会被写坏
+        if (input.includes('⟦')) return input.replace(/⟦/g, '≦');
+        return `译文 ${input.replace(/Let/g, '让')}`;
+      }
+    })
+  };
+  try {
+    const result = await translateLocal('Let α and β be open');
+    assert.equal(calls, 1);
+    assert.ok(result.text.includes('α') && result.text.includes('β'));
+    assert.equal(result.text.includes('<x'), false);
+    assert.equal(result.text.includes('≦'), false);
+  } finally {
+    if (original === undefined) delete globalThis.Translator;
+    else globalThis.Translator = original;
+  }
 });
 
 test('本地翻译器缓存：限制容量，超出后淘汰最早的方向', async () => {

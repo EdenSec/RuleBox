@@ -188,21 +188,31 @@ export function mathDensity(text) {
   return size / value.length;
 }
 
-/** 把公式片段换成 ⟦M1⟧ 这样的占位符，返回替换后的文本与还原表 */
-export function protectMath(text) {
+/** 与 restoreMath 配对：同时识别括号占位符和标签占位符 */
+const PLACEHOLDER_ANY = /(?:<\s*x\b[^>]*?\bid\s*=\s*["']?\s*m?(\d+)\s*["']?[^>]*?\/?\s*>|[⟦【[]\s*M\s*(\d+)\s*[⟧】\]])/gi;
+
+/**
+ * 把公式片段换成占位符，返回替换后的文本与还原表。
+ * style 默认是 ⟦M1⟧，适合 AI 与在线引擎；
+ * 本地内置模型会把括号占位符改写（大小写变化、括号变 ≦），改用标签式 <x id="1"/> 可稳定保留。
+ */
+export function protectMath(text, style = 'bracket') {
   const tokens = [];
+  const make = style === 'tag'
+    ? (index) => `<x id="${index}"/>`
+    : (index) => `⟦M${index}⟧`;
   const guarded = String(text || '').replace(MATH_RUN, (match) => {
     tokens.push(match);
-    return `⟦M${tokens.length}⟧`;
+    return make(tokens.length);
   });
   return { text: guarded, tokens };
 }
 
-/** 还原占位符；模型偶尔会把括号写坏，这里同时兼容几种常见形态 */
+/** 还原占位符；模型偶尔会把括号写坏，这里同时兼容括号形态与标签形态 */
 export function restoreMath(text, tokens) {
   if (!tokens.length) return String(text || '');
-  return String(text || '').replace(/[⟦【[]\s*M\s*(\d+)\s*[⟧】\]]/gi, (whole, index) => {
-    const value = tokens[Number(index) - 1];
+  return String(text || '').replace(PLACEHOLDER_ANY, (whole, tagIndex, bracketIndex) => {
+    const value = tokens[Number(tagIndex || bracketIndex) - 1];
     return value === undefined ? '' : value;
   });
 }
@@ -313,10 +323,13 @@ export function joinMathSegments(parts, translations) {
   }).join('');
 }
 
-/** 占位符 ⟦M1⟧ 在文本里出现的序号，用来对账模型有没有丢符号、挪位置 */
+/** 占位符（⟦M1⟧ 或 <x id="1"/>）在文本里出现的序号，用来对账模型有没有丢符号、挪位置 */
 export function placeholderOrder(text) {
-  return (String(text || '').match(/[⟦【[]\s*M\s*(\d+)\s*[⟧】\]]/gi) || [])
-    .map((item) => Number(String(item).replace(/\D/g, '')));
+  const order = [];
+  for (const match of String(text || '').matchAll(new RegExp(PLACEHOLDER_ANY.source, 'gi'))) {
+    order.push(Number(match[1] || match[2]));
+  }
+  return order;
 }
 
 /** 译文里的占位符是否完整且顺序未变；changed 为 true 就要按片段重翻 */
@@ -361,18 +374,49 @@ async function translateChunkSafe(translator, chunk, depth = 0) {
   }
 }
 
+/** 按句切分并保留句间空白，兜底重试时尽量保住句内上下文 */
+function splitSentenceChunks(text) {
+  const value = String(text || '');
+  const pieces = value.match(/[^.!?。！？；;]+[.!?。！？；;]*\s*/g);
+  return pieces && pieces.length ? pieces : [value];
+}
+
 /**
- * 单块本地翻译：先整块翻（公式换成占位符），译文里的占位符丢了或被打乱时，
- * 退回到「按数学片段切开、只翻正文片段」。
- * 论文的行内公式最容易出这个问题：模型常把 ⟦M1⟧ 前后挪位，
- * 拼回去就变成中文里夹着错位的英文与符号。
+ * 单块本地翻译：先整块翻（公式换成标签式占位符，内置模型能稳定保留），
+ * 标签被丢掉或改乱时按句重试，仍失败才退回「按数学片段切开、只翻正文片段」。
+ * 逐个数学片段翻译会把一句话拆成十几个碎块，既慢又容易丢失上下文，
+ * 因此只在整块、按句都失败时才走最后一步。
  */
 async function translateChunkWithMath(translator, chunk) {
-  const guarded = protectMath(chunk);
+  const guarded = protectMath(chunk, 'tag');
   const translated = await translateChunkSafe(translator, guarded.text);
   if (placeholdersIntact(translated, guarded.tokens.length)) {
     return restoreMath(translated, guarded.tokens);
   }
+
+  const sentences = splitSentenceChunks(chunk);
+  if (sentences.length > 1) {
+    const translatedSentences = [];
+    let recovered = true;
+    for (const sentence of sentences) {
+      if (!sentence.trim() || !hasTranslatableLetters(sentence)) {
+        translatedSentences.push(sentence);
+        continue;
+      }
+      const lead = sentence.match(/^\s*/)?.[0] || '';
+      const trail = sentence.match(/\s*$/)?.[0] || '';
+      const piece = sentence.trim();
+      const guard = protectMath(piece, 'tag');
+      const result = await translateChunkSafe(translator, guard.text);
+      if (guard.tokens.length && !placeholdersIntact(result, guard.tokens.length)) {
+        recovered = false;
+        break;
+      }
+      translatedSentences.push(`${lead}${restoreMath(result, guard.tokens).trim()}${trail}`);
+    }
+    if (recovered) return translatedSentences.join('');
+  }
+
   return translateSegmentsLocally(translator, chunk);
 }
 
