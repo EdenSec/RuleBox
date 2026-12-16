@@ -6,6 +6,8 @@
  * - 所有数据只写入本机浏览器，模块内不发起任何网络请求。
  */
 
+import { uid } from './utils.js';
+
 const DB_NAME = 'rulebox-notebook';
 const DB_VERSION = 2;
 const STORE_NAME = 'notes';
@@ -116,17 +118,43 @@ export async function getNote(id) {
   return runRequest('readonly', (store) => store.get(id));
 }
 
-/** 新增或覆盖一条笔记 */
-export async function putNote(note) {
+/**
+ * 新笔记与导入使用 add，冲突时另存副本。编辑时在同一个读写事务中
+ * 比对打开时的版本，避免从旧窗口保存时覆盖另一窗口的更新或复活已删除记录。
+ */
+export async function putNote(note, { expectedUpdatedAt } = {}) {
   if (!note || !note.id) throw new Error('笔记缺少标识');
-  await runRequest('readwrite', (store) => store.put(note));
-  return note;
+  let saved = note;
+  await runRequest('readwrite', (store) => {
+    // 导入时只取主键，避免为检测重复 ID 把整篇图文读入内存。
+    const inserting = expectedUpdatedAt === undefined;
+    const previous = inserting ? store.getKey(note.id) : store.get(note.id);
+    previous.onsuccess = () => {
+      if (!inserting && previous.result && (previous.result.updatedAt || 0) === expectedUpdatedAt) {
+        saved = { ...note, updatedAt: Math.max(note.updatedAt, expectedUpdatedAt + 1) };
+        store.put(saved);
+        return;
+      }
+      if (!inserting || previous.result !== undefined) saved = { ...note, id: uid('note') };
+      store.add(saved);
+    };
+  });
+  return saved;
 }
 
-/** 删除一条笔记 */
-export async function deleteNote(id) {
-  if (!id) return;
-  await runRequest('readwrite', (store) => store.delete(id));
+/** 只删除用户确认过的版本，旧窗口不能删除其他窗口刚保存的内容。 */
+export async function deleteNote(id, expectedUpdatedAt) {
+  if (!id) return false;
+  let deleted = false;
+  await runRequest('readwrite', (store) => {
+    const previous = store.get(id);
+    previous.onsuccess = () => {
+      if (!previous.result || (previous.result.updatedAt || 0) !== expectedUpdatedAt) return;
+      store.delete(id);
+      deleted = true;
+    };
+  });
+  return deleted;
 }
 
 /** 统计笔记数量（列表页脚展示） */

@@ -227,6 +227,10 @@ async function loadPanelData(force = false) {
   return applyHidden(data, hidden);
 }
 
+function favoriteKeys(list) {
+  return new Set(list.map((entry) => typeof entry === 'string' ? entry : entry.key));
+}
+
 async function init() {
   // 先判定扩展上下文：popup 需要保持固定尺寸，侧边栏/标签页需要铺满
   state.contextType = await detectContextType();
@@ -239,6 +243,15 @@ async function init() {
   applyTheme(state.settings.theme);
   updateThemeButton();
 
+  // 笔记存储独立于条目库。先绑定入口，数据文件加载较慢或失败时也能使用。
+  notebook = createNotebook();
+  const notebookButton = $('#btn-notebook');
+  if (notebookButton) {
+    notebookButton.replaceChildren(icon('book'));
+    notebookButton.addEventListener('click', () => void notebook.open());
+  }
+  await openPendingNotebook();
+
   const [data, favorites, variables, recents, history] = await Promise.all([
     loadPanelData(),
     getFavorites(),
@@ -248,7 +261,7 @@ async function init() {
   ]);
 
   state.data = data;
-  state.favorites = new Set(favorites.map((entry) => (typeof entry === 'string' ? entry : entry.key)).filter(Boolean));
+  state.favorites = favoriteKeys(favorites);
   state.variables = variables;
   state.recents = normalizeRecents(recents);
   state.ai.messages = Array.isArray(history) ? history.slice(-40) : [];
@@ -292,8 +305,6 @@ async function init() {
     onOpenSettings: (section) => openOptions(section || 'tools')
   });
 
-  notebook = createNotebook();
-
   bindHeader();
   bindSearch();
   bindSnippetFilters();
@@ -315,7 +326,6 @@ async function init() {
   if (state.tab === 'translate') prewarmTranslate();
   if (state.tab === 'translate') void refreshPageEntry();
   await consumePendingSearch();
-  await openPendingNotebook();
   // 监听放在初始化渲染之后：初始化期间的滚动恢复不应反过来覆盖已保存的位置
   bindUiPersistence();
   void initUpdateBanner();
@@ -354,7 +364,7 @@ async function init() {
     }
     if (changes[STORAGE_KEYS.favorites]) {
       getFavorites().then((list) => {
-        state.favorites = new Set(list.map((entry) => (typeof entry === 'string' ? entry : entry.key)));
+        state.favorites = favoriteKeys(list);
         renderAll();
       });
     }
@@ -592,13 +602,6 @@ function bindHeader() {
   // 必须包一层：直接传 openOptions 会把事件对象当成 section 传进去，
   // 结果打开的是带 #<事件对象> 锚点的新标签页，而不是复用设置页
   $('#btn-options').addEventListener('click', () => openOptions());
-
-  // 笔记本入口：覆盖在面板上方，不打断当前标签页的筛选与滚动位置
-  const notebookButton = $('#btn-notebook');
-  if (notebookButton && notebook) {
-    notebookButton.replaceChildren(icon('book'));
-    notebookButton.addEventListener('click', () => void notebook.open());
-  }
 
   // Cookie 快捷按钮：切到工具标签并直接打开 Cookie 子工具读取当前站点
   const cookieButton = $('#btn-cookie');

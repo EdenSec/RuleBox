@@ -23,7 +23,6 @@ const BLOCKED_TAGS = new Set([
 ]);
 
 const IMAGE_DATA_URL = /^data:image\/(png|jpe?g|gif|webp);base64,[a-z0-9+/=\s]+$/i;
-const SAFE_LINK = /^(https?:|mailto:)/i;
 
 /** 是否为允许内嵌的图片地址 */
 export function isAllowedImageDataUrl(value) {
@@ -36,10 +35,12 @@ export function isAllowedImageDataUrl(value) {
  */
 export function isAllowedNoteLink(href, extensionId = '') {
   const value = String(href || '').trim();
-  if (!value) return false;
-  if (SAFE_LINK.test(value)) return true;
+  if (!value || /[\u0000-\u001f\u007f]/.test(value)) return false;
   try {
     const url = new URL(value);
+    if (url.username || url.password) return false;
+    if (url.protocol === 'mailto:') return true;
+    if (url.protocol === 'https:' || url.protocol === 'http:') return /^https?:\/\//i.test(value);
     if (url.protocol !== 'chrome-extension:') return false;
     const id = String(extensionId || (typeof chrome !== 'undefined' ? chrome.runtime?.id : '') || '');
     if (!id || url.host !== id) return false;
@@ -142,9 +143,12 @@ export function revealLinkAddress(html) {
 /** 清洗富文本 HTML，返回可安全写入编辑器 / 导出文件的字符串 */
 export function sanitizeNoteHtml(html) {
   if (!html) return '';
-  const doc = new DOMParser().parseFromString(String(html), 'text/html');
+  // 在不加载资源的模板中解析备份与剪贴板内容，清洗前不接触活动文档。
+  const template = document.createElement('template');
+  template.innerHTML = String(html);
+  const doc = template.content.ownerDocument;
   const output = doc.createElement('div');
-  for (const child of Array.from(doc.body.childNodes)) {
+  for (const child of template.content.childNodes) {
     const cleaned = cleanNode(child, doc);
     if (cleaned) output.appendChild(cleaned);
   }
@@ -189,7 +193,7 @@ export function htmlToPlainText(html, options = {}) {
       }
       if (tag === 'PRE' && codeIndent) {
         // 代码块前后各空一行，每行缩进，和正文一眼分得开
-        const lines = String(child.textContent || '').replace(/\r\n?/g, '\n').replace(/[ \t]+$/gm, '').split('\n');
+        const lines = prePlainText(child).replace(/\r\n?/g, '\n').replace(/[ \t]+$/gm, '').split('\n');
         out += `\n${lines.map((line) => `${codeIndent}${line}`).join('\n')}\n\n`;
         continue;
       }

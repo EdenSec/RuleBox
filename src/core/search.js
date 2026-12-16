@@ -12,6 +12,16 @@ function tokenize(query) {
     .filter(Boolean);
 }
 
+/** 标题和正文共同匹配所有词，沿用笔记的更新时间顺序。 */
+export function searchNotes(notes, query) {
+  const words = tokenize(query);
+  if (!words.length) return notes;
+  return notes.filter((note) => {
+    const text = [note.title, note.text].join('\n').toLowerCase();
+    return words.every((word) => text.includes(word));
+  });
+}
+
 /** 计算单条得分，0 表示不匹配 */
 function scoreItem(item, tokens, platformName = '') {
   const title = item.title.toLowerCase();

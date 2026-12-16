@@ -23,9 +23,9 @@ import {
 import { computeHash, computeHmacBytes, splitBatch, identifyHash } from '../src/core/hash.js';
 import { mergeSettings, DEFAULT_SETTINGS } from '../src/core/defaults.js';
 import { extractVars, applyVars, missingVars } from '../src/core/template.js';
-import { searchItems } from '../src/core/search.js';
+import { searchItems, searchNotes } from '../src/core/search.js';
 import { parseHttpRequest, buildCsrfHtml } from '../src/core/csrf.js';
-import { fitImageSize } from '../src/core/notebook-export.js';
+import { fitImageSize, isAllowedNoteLink } from '../src/core/notebook-export.js';
 import { localDateKey } from '../src/core/utils.js';
 import { isPdfContentType, hasPdfMagic, looksLikePdf } from '../src/core/pdf-detect.js';
 import {
@@ -309,8 +309,28 @@ test('AI 双开关归一化为同一状态', () => {
 });
 
 /* ------------------------------------------------------------------ */
-/* 笔记本导出图片尺寸                                                  */
+/* 笔记本检索、链接与导出                                              */
 /* ------------------------------------------------------------------ */
+
+test('笔记按多个关键词跨标题和正文搜索，保留原顺序且不会误搜 HTML', () => {
+  const notes = [
+    { title: 'Planning', text: '下午开会' },
+    { title: '下午', text: 'PLAN' },
+    { title: '下午', html: '<b>plan</b>' },
+    { text: 'Plan' }
+  ];
+  assert.deepEqual(searchNotes(notes, '  下午\tplan  '), notes.slice(0, 2));
+  assert.deepEqual(searchNotes(notes, 'Plan 晚上'), []);
+  assert.equal(searchNotes(notes, ' '), notes);
+});
+
+test('笔记仅保留可解析的网页链接，过滤夹带用户信息和控制字符的地址', () => {
+  assert.equal(isAllowedNoteLink('https://'), false);
+  assert.equal(isAllowedNoteLink('http:invalid'), false);
+  assert.equal(isAllowedNoteLink('https://name@example.test/a'), false);
+  assert.equal(isAllowedNoteLink('https://exam\nple.test'), false);
+  assert.equal(isAllowedNoteLink('https://example.test/path?ref=doc#page=1'), true);
+});
 
 const EMU_PER_INCH = 914400;
 

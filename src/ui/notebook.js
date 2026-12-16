@@ -1,4 +1,4 @@
-﻿/**
+/**
  * 笔记本面板
  *
  * 定位：浏览网页时随手记知识点，内容只保存在本机 IndexedDB，不发起任何网络请求。
@@ -15,6 +15,7 @@
  */
 
 import { el, uid, debounce, formatTime, truncate } from '../core/utils.js';
+import { searchNotes } from '../core/search.js';
 import { icon } from './icons.js';
 import { openImageViewer } from './image-viewer.js';
 import { toast, confirmDialog } from './components.js';
@@ -138,6 +139,8 @@ export function createNotebook() {
   let current = emptyNote();
   let dirty = false;
   let saving = false;
+  let editVersion = 0;
+  let editorGeneration = 0;
   let keyword = '';
   let savedRange = null;
   /** 当前是否处于编辑模式；默认阅读模式，避免误触键盘直接改内容 */
@@ -784,7 +787,8 @@ export function createNotebook() {
       className: 'rb-input rb-note-search-input',
       attrs: {
         type: 'search',
-        placeholder: '搜索标题或正文…',
+        placeholder: '多个关键词用空格分隔',
+        title: '搜索标题和正文，回车打开首条结果',
         'aria-label': '搜索笔记',
         autocomplete: 'off',
         spellcheck: 'false'
@@ -987,6 +991,14 @@ export function createNotebook() {
       renderList();
     }, 120);
     searchInput.addEventListener('input', searchDebounce);
+    searchInput.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229) return;
+      event.preventDefault();
+      searchDebounce.cancel();
+      keyword = searchInput.value.trim().toLowerCase();
+      renderList();
+      listEl.querySelector('.rb-note-item')?.click();
+    });
 
     titleInput.addEventListener('input', markDirty);
     editor.addEventListener('input', markDirty);
@@ -1060,42 +1072,7 @@ export function createNotebook() {
         return;
       }
 
-      const html = data.getData('text/html');
-      if (html) {
-        event.preventDefault();
-        // 从网页复制的链接只有标题，补上真实地址，避免粘贴后只看到“某某网”
-        const clean = revealLinkAddress(sanitizeNoteHtml(html));
-        const plain = data.getData('text/plain');
-        // 清洗后可能为空（例如只含远程图片或被过滤的样式），此时回退到纯文本，避免整次粘贴被吞掉
-        if (clean) {
-          restoreSelection();
-          document.execCommand('insertHTML', false, clean);
-          // 粘贴的 HTML 可能带着列表 / 标题，落进代码块会形成 <pre><ul> 这类嵌套，
-          // 立即压平，保证粘贴后块级格式仍然可以正常切换
-          const pastePre = closestBlock(window.getSelection()?.anchorNode, new Set(['PRE']));
-          if (normalizeCodeBlocks(editor) && pastePre) placeCaretAtEnd(pastePre);
-          // 粘贴进来的代码块同样要补上可点的普通段落，否则光标点不出去
-          ensureCodeBlockNeighbors();
-          markDirty();
-        } else if (plain) {
-          restoreSelection();
-          document.execCommand('insertText', false, plain);
-          ensureCodeBlockNeighbors();
-          markDirty();
-        }
-        return;
-      }
-
-      // 没有 HTML 的纯文本：只粘一个网址时转成可点的链接，其余仍交给浏览器默认行为
-      const plainOnly = data.getData('text/plain');
-      const link = linkifyPlainUrl(plainOnly);
-      if (link) {
-        event.preventDefault();
-        restoreSelection();
-        document.execCommand('insertHTML', false, link);
-        ensureCodeBlockNeighbors();
-        markDirty();
-      }
+      insertTransferText(event, data, currentRange());
     });
 
     fileInput.addEventListener('change', () => {
@@ -1115,6 +1092,11 @@ export function createNotebook() {
       if (!exportMenu.contains(event.relatedTarget)) hideExportMenu();
     });
 
+    // 保留笔记内部的原生拖动排序，外部拖入的富文本走粘贴清洗流程。
+    let internalDrag = false;
+    editor.addEventListener('dragstart', () => { internalDrag = true; });
+    editor.addEventListener('dragend', () => { internalDrag = false; });
+
     // 拖拽图片：拦住默认的文件跳转，交给编辑器插入
     editorWrap.addEventListener('dragover', (event) => {
       if (!editing || !isFileDrag(event.dataTransfer)) return;
@@ -1126,7 +1108,13 @@ export function createNotebook() {
       if (!editorWrap.contains(event.relatedTarget)) editorWrap.classList.remove('is-dragover');
     });
     editorWrap.addEventListener('drop', (event) => {
-      if (!editing || !isFileDrag(event.dataTransfer)) return;
+      if (!editing || !event.dataTransfer) return;
+      if (!isFileDrag(event.dataTransfer)) {
+        if (internalDrag) return;
+        const range = rangeFromPoint(event.clientX, event.clientY);
+        insertTransferText(event, event.dataTransfer, range);
+        return;
+      }
       event.preventDefault();
       editorWrap.classList.remove('is-dragover');
       const files = imageFilesFrom(event.dataTransfer);
@@ -1162,6 +1150,28 @@ export function createNotebook() {
       if (range) savedRange = range;
       syncToolbarState();
     });
+  }
+
+  /** 外部富文本先清洗，只有普通纯文本才交给浏览器默认插入。 */
+  function insertTransferText(event, data, range) {
+    const html = data.getData('text/html');
+    const plain = data.getData('text/plain');
+    const link = html ? '' : linkifyPlainUrl(plain);
+    if (!html && !link) return;
+    event.preventDefault();
+    const clean = html ? revealLinkAddress(sanitizeNoteHtml(html)) : link;
+    // 只有远程图片、过滤掉的样式等内容时也要拦截默认行为。
+    if (!clean && !plain) return;
+    editor.focus();
+    savedRange = range || savedRange;
+    restoreSelection();
+    if (clean) document.execCommand('insertHTML', false, clean);
+    else document.execCommand('insertText', false, plain);
+    // 粘贴到代码块时拆平列表、标题等块级结构，避免格式切换失效。
+    const pre = closestBlock(window.getSelection()?.anchorNode, new Set(['PRE']));
+    if (normalizeCodeBlocks(editor) && pre) placeCaretAtEnd(pre);
+    ensureCodeBlockNeighbors();
+    markDirty();
   }
 
   /** 文件拖拽判断：拖入文件时 dataTransfer.types 固定包含 Files */
@@ -1332,7 +1342,7 @@ export function createNotebook() {
       toast('新笔记已保存，当前草稿未覆盖', 'info', 2600);
       return;
     }
-    if (keyword && !`${target.title || ''}\n${target.text || ''}`.toLowerCase().includes(keyword)) {
+    if (keyword && !searchNotes([target], keyword).length) {
       keyword = '';
       if (searchInput) searchInput.value = '';
       renderList();
@@ -1387,44 +1397,31 @@ export function createNotebook() {
       draft = null;
     }
 
-    if (draft && (htmlToPlainText(draft.html || '') || draft.title)) {
+    const html = sanitizeNoteHtml(draft?.html || '');
+    if (draft && (htmlToPlainText(html) || draft.title)) {
       const saved = draft.noteId ? notes.find((note) => note.id === draft.noteId) : null;
-      // 别的窗口已经保存了更新版本：当前草稿是旧的，恢复它会盖掉新内容
-      if (saved && draft.updatedAt && saved.updatedAt && saved.updatedAt > draft.updatedAt) {
-        await clearDraftState();
-        loadNote(saved);
-        showDetail(true);
-        setMode(false);
-        renderList();
-        toast('该笔记已在其他窗口更新，已为你加载最新版本', 'info', 2600);
-        return;
-      }
-      const html = sanitizeNoteHtml(draft.html || '');
+      // 新草稿记录开始编辑时的版本，兼容旧草稿只能按最后写入时间判断。
+      const conflict = saved && (draft.baseUpdatedAt !== undefined
+        ? saved.updatedAt !== draft.baseUpdatedAt
+        : saved.updatedAt > draft.updatedAt);
       // 草稿与已保存内容（含标题）完全相同，说明是保存后残留，直接清掉
       const same = saved &&
         sanitizeNoteHtml(saved.html || '') === html &&
         (saved.title || '') === (draft.title || '');
       if (!same) {
-        current = {
-          id: saved ? saved.id : '',
-          title: draft.title || '',
+        loadNote({
+          id: saved && !conflict ? saved.id : '',
+          title: draft.title,
           html,
           text: htmlToPlainText(html),
           createdAt: draft.createdAt || saved?.createdAt || Date.now(),
           updatedAt: saved?.updatedAt || draft.updatedAt || Date.now()
-        };
-        titleInput.value = current.title;
-        editor.innerHTML = current.html;
-        // 草稿没走 loadNote，这里同样要补足代码块内外的普通段落，保证光标能点出去
-        if (ensureCodeBlockNeighbors()) current.html = editor.innerHTML;
+        });
         dirty = true;
-        deleteButton.hidden = !current.id;
         showDetail(true);
         setMode(true, { focus: false });
-        renderList();
-        refreshStatus();
-        toast(draft.noteId && !saved
-          ? '原笔记已不存在，已把草稿作为新笔记恢复'
+        toast(draft.noteId && !current.id
+          ? '原笔记已更新或删除，已把草稿作为新笔记恢复'
           : '已恢复上次未保存的草稿', 'info', 2600);
         focusEditorEnd();
         return;
@@ -1442,7 +1439,6 @@ export function createNotebook() {
 
   async function createNew() {
     if (!(await guardUnsaved())) return;
-    await clearDraftState();
     // 先退出编辑态再替换内容，避免可编辑节点被改写后撤销栈把上一条笔记带回新笔记
     setMode(false);
     loadNote(emptyNote());
@@ -1452,12 +1448,11 @@ export function createNotebook() {
   }
 
   async function openNote(note) {
-    if (note.id && note.id === current.id) {
+    if (note.id && note.id === current.id && note.updatedAt === current.updatedAt) {
       showDetail(true);
       return;
     }
     if (!(await guardUnsaved())) return;
-    await clearDraftState();
     // 先退出编辑态再替换内容，避免可编辑节点被改写后撤销栈把上一条笔记带回新笔记
     setMode(false);
     loadNote(note);
@@ -1465,6 +1460,8 @@ export function createNotebook() {
   }
 
   function loadNote(note) {
+    editorGeneration += 1;
+    savedRange = null;
     current = {
       id: note.id || '',
       title: note.title || '',
@@ -1554,6 +1551,10 @@ export function createNotebook() {
   }
 
   async function guardUnsaved() {
+    if (saving) {
+      toast('正在保存，请稍后再试', 'info', 1600);
+      return false;
+    }
     if (!dirty) return true;
 
     const result = await confirmDialog({
@@ -1606,6 +1607,7 @@ export function createNotebook() {
     }
 
     saving = true;
+    const version = editVersion;
     saveButton.disabled = true;
     try {
       const now = Date.now();
@@ -1618,17 +1620,25 @@ export function createNotebook() {
         updatedAt: now
       };
 
-      await putNote(note);
-      await clearDraftState();
-
-      current = note;
-      titleInput.value = note.title;
-      dirty = false;
+      const saved = await putNote(note, {
+        expectedUpdatedAt: current.id ? current.updatedAt : undefined
+      });
+      current = saved;
       deleteButton.hidden = false;
+      if (version === editVersion) {
+        titleInput.value = saved.title;
+        dirty = false;
+        await clearDraftState();
+      } else {
+        // 保存请求发出之后的输入仍属于草稿，关联刚写入的 ID，避免下次另建一条。
+        flushDraft();
+      }
       await refreshList();
       refreshStatus();
-      toast('已保存到本机', 'success', 1600);
-      return true;
+      const conflict = saved.id !== note.id;
+      const message = conflict ? '原笔记已变更，本次内容另存为副本' : '已保存到本机';
+      toast(dirty ? message + '，后续修改尚未保存' : message, conflict || dirty ? 'info' : 'success', 2400);
+      return !dirty;
     } catch (error) {
       const quota = error?.name === 'QuotaExceededError' || /quota/i.test(String(error?.message || ''));
       toast(
@@ -1644,8 +1654,10 @@ export function createNotebook() {
   }
 
   async function removeCurrent() {
-    if (!current.id) return;
+    if (!current.id || saving) return;
 
+    const target = current;
+    const version = editVersion;
     const ok = await confirmDialog({
       title: '删除这条笔记？',
       message: dirty
@@ -1654,21 +1666,29 @@ export function createNotebook() {
       confirmText: '删除',
       danger: true
     });
-    if (!ok) return;
+    if (!ok || current !== target || saving) return;
 
     try {
-      await deleteNote(current.id);
+      if (!await deleteNote(target.id, target.updatedAt)) {
+        await refreshList();
+        toast('笔记已在其他窗口更新或删除，请重新打开后再操作', 'warn', 3200);
+        return;
+      }
     } catch {
       toast('删除失败，请稍后重试', 'warn');
       return;
     }
 
-    notes = notes.filter((note) => note.id !== current.id);
+    notes = notes.filter((note) => note.id !== target.id);
+    if (current !== target || version !== editVersion) {
+      renderList();
+      return;
+    }
+    if (dirty) await clearDraftState();
     dirty = false;
-    await clearDraftState();
     toast('已删除', 'info', 1400);
 
-    const next = notes[0] || emptyNote();
+    const next = searchNotes(notes, keyword)[0] || emptyNote();
     // 删除后同样先退出编辑态，避免撤销栈把已删除的内容带回新笔记
     setMode(false);
     loadNote(next);
@@ -1695,9 +1715,7 @@ export function createNotebook() {
   function renderList() {
     if (!listEl) return;
 
-    const items = keyword
-      ? notes.filter((note) => `${note.title || ''}\n${note.text || ''}`.toLowerCase().includes(keyword))
-      : notes;
+    const items = searchNotes(notes, keyword);
 
     if (!items.length) {
       listEl.replaceChildren(el('div', { className: 'rb-note-empty' }, [
@@ -1724,7 +1742,7 @@ export function createNotebook() {
       }));
     }
 
-    countEl.textContent = `${notes.length} 条笔记`;
+    countEl.textContent = keyword ? `匹配 ${items.length} / ${notes.length} 条` : `${notes.length} 条笔记`;
   }
 
   /* ------------------------------------------------------------------ */
@@ -1760,6 +1778,7 @@ export function createNotebook() {
   }
 
   function markDirty() {
+    editVersion += 1;
     dirty = true;
     refreshStatus();
     scheduleDraft();
@@ -1775,6 +1794,7 @@ export function createNotebook() {
     if (!text && !title) return null;
     return {
       noteId: current.id || '',
+      baseUpdatedAt: current.updatedAt,
       title,
       html,
       createdAt: current.createdAt || Date.now(),
@@ -1952,10 +1972,15 @@ export function createNotebook() {
   }
 
   async function insertImages(files, range) {
+    const owner = editorGeneration;
     let caret = range;
     for (const file of files) {
       try {
         const src = await imageFileToDataUrl(file);
+        if (overlay.hidden || !editing || editorGeneration !== owner) {
+          toast('编辑内容已切换，图片未插入', 'info', 2200);
+          return;
+        }
         const image = el('img', { attrs: { src, alt: '' } });
         insertNodeAt(caret, image);
         caret = savedRange;
@@ -2156,12 +2181,12 @@ export function createNotebook() {
     if (!confirmed) return;
     if (!(await guardUnsaved())) return;
 
-    const existing = new Set(notes.map((note) => note.id));
+    const owner = editorGeneration;
     let imported = 0;
 
     for (const note of parsed.notes) {
       const record = {
-        id: note.id && !existing.has(note.id) ? note.id : uid('note'),
+        id: note.id || uid('note'),
         title: note.title || '未命名笔记',
         html: note.html,
         text: note.text,
@@ -2170,7 +2195,6 @@ export function createNotebook() {
       };
       try {
         await putNote(record);
-        existing.add(record.id);
         imported += 1;
       } catch {
         // 单条失败不阻断其余笔记，最后按成功数量提示
@@ -2183,10 +2207,12 @@ export function createNotebook() {
     }
 
     await refreshList();
-    // 先退出编辑态再清空编辑器，避免撤销栈把导入前的内容带回新笔记
-    setMode(false);
-    loadNote(emptyNote());
-    showDetail(false);
+    // 导入大备份可能耗时，保留用户在此期间打开的笔记或输入的新内容。
+    if (!dirty && !saving && owner === editorGeneration) {
+      setMode(false);
+      loadNote(emptyNote());
+      showDetail(false);
+    }
     const failed = parsed.notes.length - imported;
     if (failed > 0 || parsed.skipped > 0) {
       toast(
