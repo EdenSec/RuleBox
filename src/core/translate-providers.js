@@ -18,7 +18,14 @@ import {
   placeholdersIntact,
   splitMathSegments,
   joinMathSegments,
-  hasTranslatableLetters
+  hasTranslatableLetters,
+  resolveTranslationGlossary,
+  normalizeGlossary,
+  protectGlossary,
+  glossaryMarkersIntact,
+  restoreGlossary,
+  polishChineseTranslation,
+  polishAcademicChinese
 } from './translate.js';
 
 /** 在线引擎可用 ID 列表（与内置 local、ai 一起构成完整引擎集合） */
@@ -78,8 +85,8 @@ export class TranslateProviderError extends Error {
 /** 单块最大字符数：网页接口对单次请求长度有限制，切小更稳 */
 const ONLINE_CHUNK_CHARS = 1600;
 
-/** 占位符片段：切块时不能把带编号的公式占位符切成两半 */
-const MATH_TOKEN = /⟦M\d+⟧/g;
+/** 占位符片段：切块时不能把带编号的公式占位符或术语占位符切成两半 */
+const MATH_TOKEN = /⟦[MG]\d+⟧/g;
 
 /** 从 start 开始找下一个切点，落在公式占位符中间时挪到占位符边界 */
 function nextChunkCut(line, start, max) {
@@ -184,9 +191,13 @@ function sourceLanguage(providerId, direction) {
   return source;
 }
 
-/** 瞬时错误重试一次：只针对未收到响应的网络错误与 429/5xx，不对超时、鉴权或参数错误重试 */
+/** 瞬时错误重试：网络错误与 5xx 重试一次；429 限流单独做两次更长的退避，避免整页连续请求瞬间打满配额 */
 const RETRY_DELAY_MS = 300;
-const RETRYABLE_STATUS = new Set([429, 500, 502, 503, 504]);
+const RATE_LIMIT_DELAYS = [400, 900];
+const RETRYABLE_STATUS = new Set([500, 502, 503, 504]);
+/** Google 网页接口对连续请求较敏感，同一会话内两次请求之间至少间隔这么久 */
+const GOOGLE_MIN_INTERVAL_MS = 120;
+let lastGoogleRequestAt = 0;
 
 function makeAbortError() {
   const abort = new Error('aborted');
@@ -238,27 +249,37 @@ async function fetchOnce(url, options, signal) {
   }
 }
 
-/** 网络抖动或服务端瞬时错误时短退避重试一次，避免用户手动重试整页 */
+/** 网络抖动或服务端瞬时错误时短退避重试一次，限流时多退避两次，避免用户手动重试整页 */
 async function requestWithTimeout(url, options, signal) {
-  for (let attempt = 0; attempt < 2; attempt += 1) {
+  let transientRetries = 0;
+  let rateRetries = 0;
+  while (true) {
     let response;
     try {
       response = await fetchOnce(url, options, signal);
     } catch (error) {
-      if (attempt === 0 && error?.code === 'network' && !signal?.aborted) {
+      if (error?.code === 'network' && transientRetries === 0 && !signal?.aborted) {
+        transientRetries += 1;
         await waitBeforeRetry(RETRY_DELAY_MS, signal);
         continue;
       }
       throw error;
     }
-    if (attempt === 0 && RETRYABLE_STATUS.has(response.status)) {
+    if (response.status === 429 && rateRetries < RATE_LIMIT_DELAYS.length) {
+      const delay = RATE_LIMIT_DELAYS[rateRetries];
+      rateRetries += 1;
+      try { await response.body?.cancel?.(); } catch { /* 丢弃旧响应体，继续退避重试 */ }
+      await waitBeforeRetry(delay, signal);
+      continue;
+    }
+    if (RETRYABLE_STATUS.has(response.status) && transientRetries === 0) {
+      transientRetries += 1;
       try { await response.body?.cancel?.(); } catch { /* 丢弃旧响应体，继续重试 */ }
       await waitBeforeRetry(RETRY_DELAY_MS, signal);
       continue;
     }
     return response;
   }
-  throw new TranslateProviderError('网络请求失败，请检查网络或代理设置', 'network');
 }
 
 /** 统一处理非 2xx 响应，错误文案不包含任何凭据 */
@@ -283,9 +304,18 @@ async function ensureOk(response, providerName) {
   throw new TranslateProviderError(`${providerName} 请求失败（${status}）`, 'request', status);
 }
 
+/** Google 网页接口做最小间隔节流：长页面逐段请求时避免连续突发触发 429 */
+async function paceGoogle(signal) {
+  const now = Date.now();
+  const wait = lastGoogleRequestAt + GOOGLE_MIN_INTERVAL_MS - now;
+  if (wait > 0) await waitBeforeRetry(wait, signal);
+  lastGoogleRequestAt = Date.now();
+}
+
 async function translateGoogle(chunks, target, source, signal) {
   const results = [];
   for (const chunk of chunks) {
+    await paceGoogle(signal);
     const params = new URLSearchParams({ client: 'gtx', sl: source || 'auto', tl: target, dt: 't' });
     const url = `https://translate.googleapis.com/translate_a/single?${params.toString()}`;
     const response = await requestWithTimeout(url, {
@@ -399,8 +429,8 @@ async function translatePlainText(providerId, text, direction, config, signal) {
   return translatedChunks.map((part, index) => `${index === 0 ? '' : chunks[index].sep}${part}`).join('');
 }
 
-/** 占位符丢失或错位时的兜底：数学片段原样保留，只翻译非空正文片段 */
-async function translateSegmentsOnline(providerId, text, direction, config, signal) {
+/** 占位符丢失或错位时的兜底：数学片段原样保留，只翻译非空正文片段，并继续保护术语 */
+async function translateSegmentsOnline(providerId, text, direction, config, signal, glossary = null) {
   const parts = splitMathSegments(text);
   const translations = [];
   for (const part of parts) {
@@ -411,7 +441,22 @@ async function translateSegmentsOnline(providerId, text, direction, config, sign
       translations.push(piece);
       continue;
     }
-    translations.push(await translatePlainText(providerId, piece, direction, config, signal));
+    if (!Array.isArray(glossary) || !glossary.length) {
+      translations.push(await translatePlainText(providerId, piece, direction, config, signal));
+      continue;
+    }
+    const termGuard = protectGlossary(piece, glossary);
+    if (!termGuard.tokens.length) {
+      translations.push(await translatePlainText(providerId, piece, direction, config, signal));
+      continue;
+    }
+    const answer = await translatePlainText(providerId, termGuard.text, direction, config, signal);
+    if (glossaryMarkersIntact(termGuard.text, answer)) {
+      translations.push(restoreGlossary(answer, termGuard.tokens));
+    } else {
+      // 术语占位符被吞时再退回不带术语保护的纯文本翻译，宁可译名不统一也不能残留占位符
+      translations.push(await translatePlainText(providerId, piece, direction, config, signal));
+    }
   }
   return joinMathSegments(parts, translations);
 }
@@ -420,7 +465,9 @@ async function translateSegmentsOnline(providerId, text, direction, config, sign
  * 使用在线引擎翻译整段文本。
  * @param {string} providerId google | deepl | libretranslate
  * @param {string} text 原文
- * @param {object} options { settings, direction, signal, onChunk }
+ * @param {object} options { settings, direction, signal, onChunk, academic, glossary }
+ * 与本地/AI 链路一致：英文译中文时解析学术术语表，保护公式与术语占位符，
+ * 翻完校验占位符完整性并做中文排版/学术润色，避免在线引擎把 fiber 译成光纤、Let 译成让步。
  * @returns {Promise<{ text: string, direction: { source, target, label }, provider: object }>}
  */
 export async function translateOnline(providerId, text, options = {}) {
@@ -439,9 +486,17 @@ export async function translateOnline(providerId, text, options = {}) {
   if (!raw.trim()) {
     return { text: raw, direction, provider };
   }
-  // 先保护公式占位符，再按长度分块；切块会避开占位符边界
-  const guarded = protectMath(raw);
-  const chunks = splitOnlineChunks(guarded.text, ONLINE_CHUNK_CHARS);
+
+  const resolved = direction.target === 'zh'
+    ? resolveTranslationGlossary(raw, options.glossary, options.academic)
+    : { academic: Boolean(options.academic), glossary: normalizeGlossary(options.glossary, 300) };
+  const activeGlossary = resolved.glossary;
+  const useAcademic = resolved.academic && direction.target === 'zh';
+
+  // 先保护公式占位符，再保护术语占位符，最后按长度分块；切块会避开占位符边界
+  const mathGuard = protectMath(raw);
+  const termGuard = protectGlossary(mathGuard.text, activeGlossary);
+  const chunks = splitOnlineChunks(termGuard.text, ONLINE_CHUNK_CHARS);
   if (!chunks.length) {
     return { text: raw, direction, provider };
   }
@@ -455,10 +510,16 @@ export async function translateOnline(providerId, text, options = {}) {
 
   // 按切块时记下的分隔符拼回：换行处补换行，单行硬切处直接拼接
   const joined = translatedChunks.map((part, index) => `${index === 0 ? '' : chunks[index].sep}${part}`).join('');
-  // 引擎偶尔会吞掉占位符或调换位置，这时退回按公式片段切开、只翻正文片段
-  const restored = placeholdersIntact(joined, guarded.tokens.length)
-    ? restoreMath(joined, guarded.tokens)
-    : await translateSegmentsOnline(providerId, raw, direction, config, options.signal);
+  // 引擎偶尔会吞掉占位符或调换位置，这时退回按公式片段切开、只翻正文片段（仍带术语保护）
+  let restored = placeholdersIntact(joined, mathGuard.tokens.length) &&
+    glossaryMarkersIntact(termGuard.text, joined)
+    ? restoreGlossary(restoreMath(joined, mathGuard.tokens), termGuard.tokens)
+    : await translateSegmentsOnline(providerId, raw, direction, config, options.signal, activeGlossary);
+
+  if (direction.target === 'zh' && restored) {
+    restored = polishChineseTranslation(restored);
+    if (useAcademic) restored = polishAcademicChinese(restored);
+  }
 
   if (typeof options.onChunk === 'function') {
     try {

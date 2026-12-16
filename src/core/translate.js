@@ -238,7 +238,7 @@ const GLOSSARY_MARKER_ANY = /(?:<\s*g\b[^>]*?\bid\s*=\s*["']?\s*(\d+)\s*["']?[^>
  */
 export function protectGlossary(text, glossary, { style = 'bracket' } = {}) {
   const value = String(text || '');
-  const list = normalizeGlossary(glossary, 240);
+  const list = normalizeGlossary(glossary, 300);
   if (!list.length || !value) return { text: value, tokens: [] };
 
   const entries = list.map((item, index) => ({
@@ -458,7 +458,20 @@ export const ACADEMIC_GLOSSARY = [
   { term: 'path', target: '路径' },
   { term: 'paths', target: '路径' },
   { term: 'node', target: '节点' },
-  { term: 'nodes', target: '节点' }
+  { term: 'nodes', target: '节点' },
+  { term: 'if and only if', target: '当且仅当' },
+  { term: 'without loss of generality', target: '不失一般性' },
+  { term: 'such that', target: '使得' },
+  { term: 'for every', target: '对每个' },
+  { term: 'Let', target: '设' },
+  { term: 'applying', target: '应用' },
+  { term: 'applies', target: '应用' },
+  { term: 'applied', target: '应用' },
+  { term: 'apply', target: '应用' },
+  { term: 'taking', target: '取' },
+  { term: 'takes', target: '取' },
+  { term: 'taken', target: '取' },
+  { term: 'take', target: '取' }
 ];
 
 /**
@@ -503,7 +516,7 @@ export function looksLikeAcademic(text) {
  * - 学术模式且目标语言是中文时，把内置学术术语表合并进来，用户自定义术语优先。
  */
 export function resolveTranslationGlossary(text, glossary = null, academic) {
-  const list = normalizeGlossary(glossary, 240);
+  const list = normalizeGlossary(glossary, 300);
   const useAcademic = typeof academic === 'boolean' ? academic : looksLikeAcademic(text);
   if (!useAcademic) return { academic: false, glossary: list };
   const seen = new Set(list.map((item) => glossaryKey(item.term)));
@@ -845,7 +858,7 @@ export function normalizeGlossary(glossary, max = 60) {
 
 /** 术语表提示词片段：仅 AI 精翻生效，本地离线模型不接受自定义提示词 */
 export function formatGlossaryPrompt(glossary) {
-  const list = normalizeGlossary(glossary, 240);
+  const list = normalizeGlossary(glossary, 300);
   if (!list.length) return '';
   return `\n\n术语表（原文出现下列术语时必须使用指定译名，其余部分仍按上述要求翻译）：\n${list
     .map((item) => `- ${item.term} → ${item.target}`)
@@ -920,7 +933,7 @@ export async function translateAI({ settings, text, direction, signal, onDelta, 
   const dir = direction || detectDirection(text);
   const resolved = dir.target === 'zh'
     ? resolveTranslationGlossary(text, glossary, academic)
-    : { academic: Boolean(academic), glossary: normalizeGlossary(glossary, 240) };
+    : { academic: Boolean(academic), glossary: normalizeGlossary(glossary, 300) };
   const activeGlossary = resolved.glossary;
   const guarded = protectMath(text);
   const termGuard = protectGlossary(guarded.text, activeGlossary);
@@ -978,7 +991,7 @@ export async function translateAIBatch({ settings, texts, direction, signal, dep
   const dir = direction || detectDirection(joined);
   const resolved = dir.target === 'zh'
     ? resolveTranslationGlossary(joined, glossary, academic)
-    : { academic: Boolean(academic), glossary: normalizeGlossary(glossary, 240) };
+    : { academic: Boolean(academic), glossary: normalizeGlossary(glossary, 300) };
   const activeGlossary = resolved.glossary;
   // 每段单独保护公式与术语，占位符序号在同一请求内不重复
   const guarded = list.map((text) => {

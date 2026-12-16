@@ -233,20 +233,105 @@ async function preflight(settings) {
   return profile;
 }
 
-/** 解析 SSE 数据块 */
-function parseSSEChunk(chunk, onDelta) {
+/**
+ * 兼容不同供应商的 content 形态：字符串、内容片段数组（[{ type:'text', text:'...' }]），
+ * 或带 text 字段的对象。统一拼成纯文本，避免把数组直接当成空值。
+ */
+function contentToText(content) {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => {
+        if (typeof part === 'string') return part;
+        if (!part || typeof part !== 'object') return '';
+        if (typeof part.text === 'string') return part.text;
+        if (typeof part.content === 'string') return part.content;
+        return '';
+      })
+      .join('');
+  }
+  if (content && typeof content === 'object' && typeof content.text === 'string') return content.text;
+  return '';
+}
+
+/** 从单个 choice 里取正文：流式在 delta，非流式在 message，部分兼容接口放在 text */
+function extractChoiceContent(choice) {
+  if (!choice || typeof choice !== 'object') return '';
+  return (
+    contentToText(choice?.message?.content) ||
+    contentToText(choice?.delta?.content) ||
+    contentToText(choice?.text) ||
+    ''
+  );
+}
+
+/** 兼容标准 OpenAI 响应与非 choices 形态的简易响应 */
+function extractResponseContent(json) {
+  if (!json || typeof json !== 'object') return '';
+  const choice = json.choices?.[0];
+  if (choice) return extractChoiceContent(choice);
+  return (
+    contentToText(json.message?.content) ||
+    contentToText(json.response) ||
+    contentToText(json.content) ||
+    contentToText(json.text) ||
+    ''
+  );
+}
+
+/** 提取推理模型的思考过程字段（只用于判断为什么没有正文，不拼入译文） */
+function extractReasoningContent(json) {
+  if (!json || typeof json !== 'object') return '';
+  const choice = json.choices?.[0];
+  if (!choice) return contentToText(json.reasoning_content) || contentToText(json.reasoning) || '';
+  return (
+    contentToText(choice?.delta?.reasoning_content) ||
+    contentToText(choice?.message?.reasoning_content) ||
+    contentToText(choice?.delta?.reasoning) ||
+    contentToText(choice?.message?.reasoning) ||
+    ''
+  );
+}
+
+/** 空响应按原因给出可操作提示，错误码仍保持 empty 便于调用方回退 */
+function describeEmptyResponse({ hasReasoning = false, finishReason = '' } = {}) {
+  if (finishReason === 'length') {
+    return '模型返回内容为空：输出达到长度上限（finish_reason=length），请调大“最大输出 tokens”或缩短单段文本后重试。';
+  }
+  if (hasReasoning) {
+    return '模型返回内容为空：只输出了思考过程，请关闭思考模式、调大“最大输出 tokens”或更换模型。';
+  }
+  return '模型返回内容为空，请重试或更换模型。';
+}
+
+/** 解析一段流式 / 兼容响应，把正文增量交给 onDelta，并记录思考与截断标记 */
+function consumePayload(json, onDelta, meta) {
+  if (!json || typeof json !== 'object') return;
+  const content = extractResponseContent(json);
+  if (content) {
+    meta.received = true;
+    onDelta(content);
+  }
+  if (extractReasoningContent(json).trim()) meta.reasoning = true;
+  const finishReason = String(json?.choices?.[0]?.finish_reason || '');
+  if (finishReason) meta.finishReason = finishReason;
+}
+
+/** 解析 SSE 数据块：兼容 data: 前缀、纯 JSON 行与无空行分隔的响应 */
+function parseSSEChunk(chunk, onDelta, meta = {}) {
   const lines = chunk.split('\n');
   for (const line of lines) {
     const trimmed = line.trim();
-    if (!trimmed.startsWith('data:')) continue;
-    const data = trimmed.slice(5).trim();
+    if (!trimmed || trimmed.startsWith(':')) continue;
+    let data = '';
+    if (trimmed.startsWith('data:')) data = trimmed.slice(5).trim();
+    else if (trimmed.startsWith('{')) data = trimmed;
+    else continue;
     if (!data || data === '[DONE]') continue;
     try {
-      const json = JSON.parse(data);
-      const delta = json.choices?.[0]?.delta?.content;
-      if (delta) onDelta(delta);
+      consumePayload(JSON.parse(data), onDelta, meta);
     } catch {
-      // 忽略无法解析的心跳行
+      // 忽略无法解析的心跳行或跨块残片
     }
   }
 }
@@ -374,11 +459,41 @@ export async function requestAI({
   // 非流式
   if (!body.stream) {
     try {
-      const json = await response.json();
-      const content = json.choices?.[0]?.message?.content || '';
-      if (!content) throw new AIError('empty', '模型返回内容为空，请重试或更换模型。');
-      await bumpUsage();
-      return content;
+      const rawBody = await response.text();
+      let json = null;
+      try {
+        json = JSON.parse(rawBody);
+      } catch {
+        json = null;
+      }
+      if (json) {
+        const content = extractResponseContent(json);
+        if (content.trim()) {
+          await bumpUsage();
+          return content;
+        }
+        throw new AIError(
+          'empty',
+          describeEmptyResponse({
+            hasReasoning: Boolean(extractReasoningContent(json).trim()),
+            finishReason: String(json?.choices?.[0]?.finish_reason || '')
+          })
+        );
+      }
+      // 兼容忽略 stream:false 直接返回 SSE 文本的接口
+      let recovered = '';
+      const meta = { reasoning: false, finishReason: '' };
+      parseSSEChunk(rawBody, (delta) => {
+        recovered += delta;
+      }, meta);
+      if (recovered.trim()) {
+        await bumpUsage();
+        return recovered;
+      }
+      if (meta.reasoning || meta.finishReason) {
+        throw new AIError('empty', describeEmptyResponse({ hasReasoning: meta.reasoning, finishReason: meta.finishReason }));
+      }
+      throw new AIError('parse', '解析响应失败，接口可能不兼容 OpenAI 协议。');
     } catch (error) {
       if (error instanceof AIError) throw error;
       throw new AIError('parse', '解析响应失败，接口可能不兼容 OpenAI 协议。');
@@ -396,13 +511,17 @@ export async function requestAI({
   const reader = response.body.getReader();
   const decoder = new TextDecoder('utf-8');
   let buffer = '';
+  let rawText = '';
   let full = '';
+  const meta = { reasoning: false, finishReason: '' };
 
   try {
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
-      buffer += decoder.decode(value, { stream: true });
+      const decoded = decoder.decode(value, { stream: true });
+      buffer += decoded;
+      rawText += decoded;
 
       // 按空行分隔事件：SSE 规范允许 \n 或 \r\n，
       // 只认 \n\n 会让 CRLF 响应整段卡在缓冲区里，等于关闭了流式
@@ -414,8 +533,13 @@ export async function requestAI({
         parseSSEChunk(chunk, (delta) => {
           full += delta;
           if (onDelta) onDelta(delta);
-        });
+        }, meta);
       }
+    }
+    const tail = decoder.decode();
+    if (tail) {
+      buffer += tail;
+      rawText += tail;
     }
 
     // 处理残余
@@ -423,7 +547,7 @@ export async function requestAI({
       parseSSEChunk(buffer, (delta) => {
         full += delta;
         if (onDelta) onDelta(delta);
-      });
+      }, meta);
     }
   } catch (error) {
     if (error?.name === 'AbortError') {
@@ -440,7 +564,38 @@ export async function requestAI({
   }
 
   if (!full.trim()) {
-    throw new AIError('empty', '模型返回内容为空，请重试或更换模型。');
+    // 接口忽略 stream:true 时可能返回整段普通 JSON，甚至是带缩进的多行 JSON；
+    // 逐行解析拿不到正文，这里对整段原文再做一次完整 JSON 解析兜底。
+    let recovered = '';
+    let hasReasoning = meta.reasoning;
+    let finishReason = meta.finishReason;
+    const trimmedRaw = rawText.trim();
+    if (trimmedRaw.startsWith('{')) {
+      try {
+        const whole = JSON.parse(trimmedRaw);
+        recovered = extractResponseContent(whole);
+        if (extractReasoningContent(whole).trim()) hasReasoning = true;
+        const wholeFinish = String(whole?.choices?.[0]?.finish_reason || '');
+        if (wholeFinish) finishReason = wholeFinish;
+      } catch {
+        recovered = '';
+      }
+    }
+    if (!recovered.trim()) {
+      // 再按 SSE / 纯 JSON 行重扫一次，覆盖末尾缺空行、跨块拼接的情况
+      const retryMeta = { reasoning: false, finishReason: '' };
+      parseSSEChunk(rawText, (delta) => {
+        recovered += delta;
+      }, retryMeta);
+      if (retryMeta.reasoning) hasReasoning = true;
+      if (retryMeta.finishReason) finishReason = retryMeta.finishReason;
+    }
+    if (recovered.trim()) {
+      full = recovered;
+      if (onDelta) onDelta(recovered);
+    } else {
+      throw new AIError('empty', describeEmptyResponse({ hasReasoning, finishReason }));
+    }
   }
 
   await bumpUsage();

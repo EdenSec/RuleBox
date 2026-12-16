@@ -129,7 +129,7 @@ test('DeepL 引擎：免费 Key 走免费端点并批量提交', async () => {
     const result = await translateOnline('deepl', longText, {
       settings: settingsWith({ deeplApiKey: 'secret:fx' })
     });
-    assert.ok(result.text.startsWith('译:Hello world.'));
+    assert.ok(result.text.startsWith('译：Hello world.'));
   });
 
   assert.equal(calls.length, 1);
@@ -173,7 +173,7 @@ test('LibreTranslate 引擎：地址规范化与可选 API Key', async () => {
         libreApiKey: 'libre-secret'
       })
     });
-    assert.equal(result.text, '译:Hello world');
+    assert.equal(result.text, '译：Hello world');
   });
 
   assert.equal(calls[0].url, 'https://tr.example.com/translate');
@@ -342,4 +342,77 @@ test('在线引擎：瞬时错误自动重试一次，鉴权失败不重试', as
     assert.equal(result.text, 'T(Hello)');
   });
   assert.equal(calls, 2);
+});
+
+test('在线引擎：429 限流退避重试后恢复', async () => {
+  let calls = 0;
+  await withFetch(async (url, options) => {
+    calls += 1;
+    if (calls === 1) return new Response('slow down', { status: 429 });
+    const q = decodeURIComponent(options.body.replace(/^q=/, ''));
+    return jsonResponse([[[ `T(${q})`, q, null, null, 10 ]]]);
+  }, async () => {
+    const result = await translateOnline('google', 'Hello', { settings: settingsWith({}) });
+    assert.equal(result.text, 'T(Hello)');
+  });
+  assert.equal(calls, 2);
+});
+
+test('在线引擎：学术文本自动保护术语并按指定译名还原', async () => {
+  let sentBody = '';
+  await withFetch(async (url, options) => {
+    sentBody = options.body;
+    const q = decodeURIComponent(options.body.replace(/^q=/, ''));
+    // 模拟在线引擎原样保留占位符，把占位符以外的词换成占位译文
+    return jsonResponse([[[ `译文 ${q}`, q, null, null, 10 ]]]);
+  }, async () => {
+    const result = await translateOnline(
+      'google',
+      'Let f be a functor, and take the fiber applying the proof of the theorem.',
+      { settings: settingsWith({}) }
+    );
+    assert.ok(result.text.includes('设'));
+    assert.ok(result.text.includes('函子'));
+    assert.ok(result.text.includes('纤维'));
+    assert.ok(result.text.includes('取'));
+    assert.ok(result.text.includes('应用'));
+    assert.ok(result.text.includes('证明'));
+    assert.ok(result.text.includes('定理'));
+    assert.ok(!result.text.includes('⟦G'));
+    // 发送给在线引擎的文本里术语已换成占位符，避免把 fiber 译成光纤
+    const sent = decodeURIComponent(sentBody.replace(/^q=/, ''));
+    assert.ok(sent.includes('⟦G'));
+    assert.ok(!sent.includes('functor'));
+  });
+});
+
+test('在线引擎：术语占位符被吞掉时不泄漏占位符', async () => {
+  const sent = [];
+  await withFetch(async (url, options) => {
+    const q = decodeURIComponent(options.body.replace(/^q=/, ''));
+    sent.push(q);
+    if (q.includes('⟦G')) {
+      // 模拟引擎把术语占位符吞掉
+      return jsonResponse([[[ '译文', q, null, null, 10 ]]]);
+    }
+    return jsonResponse([[[ `T(${q})`, q, null, null, 10 ]]]);
+  }, async () => {
+    const result = await translateOnline(
+      'google',
+      'Let f be a functor and take the fiber of the proof.',
+      { settings: settingsWith({}) }
+    );
+    assert.ok(!result.text.includes('⟦'));
+    assert.ok(sent.length >= 2);
+  });
+});
+
+test('在线引擎：中文目标输出做排版润色', async () => {
+  await withFetch(async (url, options) => {
+    const q = decodeURIComponent(options.body.replace(/^q=/, ''));
+    return jsonResponse([[[ `译文:${q}`, q, null, null, 10 ]]]);
+  }, async () => {
+    const result = await translateOnline('google', 'Hello world', { settings: settingsWith({}) });
+    assert.equal(result.text, '译文：Hello world');
+  });
 });

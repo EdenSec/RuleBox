@@ -1740,11 +1740,16 @@ function overlayUnitTranslation(entry, index) {
   return hasTranslation(entry, index) ? entry.translations[index] : '';
 }
 
-function fitOverlayBox(box, text, widthPx, heightPx, baseFont = 0) {
+/** 最小可读字号仍放不下、且下方没有可扩展空间时的最后兜底字号，宁可略小也不裁掉整行 */
+const OVERLAY_ABSOLUTE_MIN_FONT = 6;
+
+function fitOverlayBox(box, text, widthPx, heightPx, baseFont = 0, maxHeightPx = heightPx) {
   // 显示文本只做不换行保护；原文仍保存在 title、导出与复制链路里
   const rendered = protectOverlayLineBreaks(text);
   if (box.textContent !== rendered) box.textContent = rendered;
-  const estimate = estimateOverlayFontSize(text, widthPx, heightPx, { min: OVERLAY_MIN_READABLE_FONT });
+  // 先还原原始框高，避免重复拟合时高度一直累加
+  box.style.height = `${heightPx}px`;
+  const estimate = estimateOverlayFontSize(text, widthPx, heightPx, { min: OVERLAY_MIN_READABLE_FONT, padding: 2 });
   const cap = Number.isFinite(baseFont) && baseFont > 0 ? baseFont : OVERLAY_MAX_FONT;
   let size = Math.max(OVERLAY_MIN_READABLE_FONT, Math.min(estimate, cap));
   let lineIndex = 0;
@@ -1763,6 +1768,21 @@ function fitOverlayBox(box, text, widthPx, heightPx, baseFont = 0) {
     box.style.fontSize = `${size}px`;
     guard += 1;
   }
+  const limit = Math.max(heightPx, Number.isFinite(maxHeightPx) ? maxHeightPx : heightPx);
+  // 最小字号下仍放不下时，优先利用与下一段之间的空白向下扩展，避免最后一行被裁成半截
+  const expand = () => {
+    if (!overflow()) return;
+    const needed = Math.min(limit, Math.ceil(box.scrollHeight) + 1);
+    if (needed > heightPx + 0.5) box.style.height = `${needed}px`;
+  };
+  expand();
+  // 下方空间也被邻段占满时再小幅降到兜底字号，仍然不裁切文字
+  while (overflow() && size > OVERLAY_ABSOLUTE_MIN_FONT && guard < 240) {
+    size = Math.max(OVERLAY_ABSOLUTE_MIN_FONT, size - 0.5);
+    box.style.fontSize = `${size}px`;
+    guard += 1;
+  }
+  expand();
 }
 
 function clearOverlay(info = state.canvasInfo) {
@@ -1771,30 +1791,69 @@ function clearOverlay(info = state.canvasInfo) {
   info.overlay.hidden = true;
   info.overlayBoxes = new Map();
   info.overlayBaseFont = 0;
+  info.overlaySpans = null;
 }
 
-/** 同一页共用一个基准字号：按当前已翻译段落估算字号取中位数，没有数据时用默认值 */
-function ensureOverlayBaseFont(info, entry) {
-  if (Number.isFinite(info.overlayBaseFont) && info.overlayBaseFont > 0) return info.overlayBaseFont;
-  const entries = [];
+/** 计算单个单元在页面上的归一化与像素范围；结果按页面几何缓存，避免逐框重复换算 */
+function overlayUnitSpan(unit, info) {
+  const boxes = unitNormalizedRects(unit, info);
+  if (!boxes.length) return null;
+  const left = Math.min(...boxes.map((box) => box.x0));
+  const right = Math.max(...boxes.map((box) => box.x1));
+  const top = Math.min(...boxes.map((box) => box.y0));
+  const bottom = Math.max(...boxes.map((box) => box.y1));
+  if (right <= left || bottom <= top) return null;
+  return {
+    left,
+    right,
+    top,
+    bottom,
+    widthPx: Math.max(1, (right - left) * info.cssWidth),
+    heightPx: Math.max(1, (bottom - top) * info.cssHeight)
+  };
+}
+
+function overlaySpanMap(entry, info) {
+  if (info.overlaySpans && info.overlaySpans.entry === entry && info.overlaySpans.width === info.cssWidth) {
+    return info.overlaySpans.map;
+  }
+  const map = new Map();
   entry.units.forEach((unit, index) => {
-    const text = overlayUnitTranslation(entry, index);
-    if (!text) return;
-    const boxes = unitNormalizedRects(unit, info);
-    if (!boxes.length) return;
-    const left = Math.min(...boxes.map((box) => box.x0));
-    const right = Math.max(...boxes.map((box) => box.x1));
-    const top = Math.min(...boxes.map((box) => box.y0));
-    const bottom = Math.max(...boxes.map((box) => box.y1));
-    if (right <= left || bottom <= top) return;
-    entries.push({
-      text,
-      width: Math.max(1, (right - left) * info.cssWidth),
-      height: Math.max(1, (bottom - top) * info.cssHeight)
-    });
+    const span = overlayUnitSpan(unit, info);
+    if (span) map.set(index, span);
   });
-  info.overlayBaseFont = resolveOverlayBaseFont(entries);
-  return info.overlayBaseFont;
+  info.overlaySpans = { entry, width: info.cssWidth, map };
+  return map;
+}
+
+/** 当前段落向下可扩展到哪：本段下方最近且有横向重叠的单元顶部，避免盖住下一段 */
+function overlayExpandLimit(entry, index, info, spans, span) {
+  let limit = Math.max(span.heightPx, info.cssHeight - span.top * info.cssHeight);
+  for (const [otherIndex, other] of spans) {
+    if (otherIndex === index) continue;
+    if (other.right <= span.left || other.left >= span.right) continue;
+    if (other.top >= span.bottom - 0.002) {
+      const gap = (other.top - span.top) * info.cssHeight - 1;
+      if (gap > 0) limit = Math.min(limit, Math.max(span.heightPx, gap));
+    } else if (other.bottom > span.top + 0.002) {
+      // 与当前段在版面上重叠的其他单元（跨栏、图注等）：不允许扩展，避免相互穿模
+      limit = Math.min(limit, span.heightPx);
+    }
+  }
+  // 最多向下多占约两行空间，避免为了塞文字把段落间的插图也盖住
+  return Math.min(limit, span.heightPx + 24);
+}
+
+/** 以当前已翻译段落重新计算整页基准字号；只取中位数，避免被个别长段落拉得很小 */
+function computeOverlayBaseFont(info, entry, spans) {
+  const entries = [];
+  for (const [index] of info.overlayBoxes || []) {
+    const text = overlayUnitTranslation(entry, index);
+    const span = spans.get(index);
+    if (!text || !span) continue;
+    entries.push({ text, width: span.widthPx, height: span.heightPx });
+  }
+  return resolveOverlayBaseFont(entries);
 }
 
 /** 译文更新时只同步对应那一个段落框，避免整页重排 */
@@ -1813,35 +1872,44 @@ function syncOverlayUnit(entry, index) {
     }
     return;
   }
-  const boxes = unitNormalizedRects(entry.units[index], info);
-  if (!boxes.length) return;
-  const left = Math.min(...boxes.map((box) => box.x0));
-  const right = Math.max(...boxes.map((box) => box.x1));
-  const top = Math.min(...boxes.map((box) => box.y0));
-  const bottom = Math.max(...boxes.map((box) => box.y1));
-  if (right <= left || bottom <= top) return;
-  const widthPx = Math.max(1, (right - left) * info.cssWidth);
-  const heightPx = Math.max(1, (bottom - top) * info.cssHeight);
-  const baseFont = ensureOverlayBaseFont(info, entry);
+  const spans = overlaySpanMap(entry, info);
+  const span = spans.get(index);
+  if (!span) return;
+  const limit = overlayExpandLimit(entry, index, info, spans, span);
   if (existing) {
     if (existing.title !== text) {
       existing.title = text;
-      fitOverlayBox(existing, text, widthPx, heightPx, baseFont);
+      fitOverlayBox(existing, text, span.widthPx, span.heightPx, info.overlayBaseFont || 0, limit);
     }
     return;
   }
   const box = document.createElement('div');
   box.className = 'rb-reader-overlay-box';
   box.dataset.unit = String(index);
-  box.style.left = `${left * 100}%`;
-  box.style.top = `${top * 100}%`;
-  box.style.width = `${(right - left) * 100}%`;
-  box.style.height = `${(bottom - top) * 100}%`;
+  box.style.left = `${span.left * 100}%`;
+  box.style.top = `${span.top * 100}%`;
+  box.style.width = `${(span.right - span.left) * 100}%`;
+  box.style.height = `${(span.bottom - span.top) * 100}%`;
   box.title = text;
   info.overlay.appendChild(box);
   info.overlayBoxes.set(index, box);
   info.overlay.hidden = false;
-  fitOverlayBox(box, text, widthPx, heightPx, baseFont);
+
+  // 译文是逐段到达的：基准字号随新译文更新，变化时统一重新拟合，避免第一段偏小把整页字号锁死
+  const baseFont = computeOverlayBaseFont(info, entry, spans);
+  const baseChanged = !Number.isFinite(info.overlayBaseFont) || Math.abs(baseFont - info.overlayBaseFont) > 0.05;
+  info.overlayBaseFont = baseFont;
+  if (baseChanged) {
+    for (const [boxIndex, node] of info.overlayBoxes) {
+      const otherText = overlayUnitTranslation(entry, boxIndex);
+      const otherSpan = spans.get(boxIndex);
+      if (!otherText || !otherSpan) continue;
+      const otherLimit = overlayExpandLimit(entry, boxIndex, info, spans, otherSpan);
+      fitOverlayBox(node, otherText, otherSpan.widthPx, otherSpan.heightPx, baseFont, otherLimit);
+    }
+  } else {
+    fitOverlayBox(box, text, span.widthPx, span.heightPx, baseFont, limit);
+  }
 }
 
 function rebuildOverlay(entry) {
@@ -2803,20 +2871,54 @@ function promptLocalDownload() {
   });
 }
 
-function switchToAiEngine() {
-  state.engine = 'ai';
-  el.engine.value = 'ai';
+function applyEngineChoice(name) {
+  state.engine = name;
+  el.engine.value = name;
   schedulePrefsSave();
+}
+
+function switchToAiEngine() {
+  applyEngineChoice('ai');
   hideNotice();
   el.retry.click();
 }
 
 function switchToLocalEngine() {
-  state.engine = 'local';
-  el.engine.value = 'local';
-  schedulePrefsSave();
+  applyEngineChoice('local');
   hideNotice();
   el.retry.click();
+}
+
+/** 整篇翻译中断后切换引擎并从当前页继续，避免用户重新点整篇翻译 */
+function resumeDocWithEngine(name) {
+  applyEngineChoice(name);
+  hideNotice();
+  const job = state.docJob;
+  if (job && !job.finished) {
+    job.engine = name;
+    job.glossary = state.glossary.slice();
+    resumeDocJob();
+  } else {
+    el.retry.click();
+  }
+}
+
+/** 按当前引擎与错误类型给出可实际执行的下一步：切换本地 / 切换 AI / 检查设置 / 重试 */
+function fallbackActionFor(code, engine, retryLabel = '重新翻译') {
+  const online = getOnlineProvider(engine);
+  const retry = { label: retryLabel, onClick: () => el.retry.click() };
+  const switchable = ['quota', 'rate', 'auth', 'network', 'timeout', 'empty', 'parse', 'server', 'http'].includes(code);
+  if (switchable && engine !== 'local' && hasLocalTranslator()) {
+    return { label: '改用内置翻译', onClick: switchToLocalEngine };
+  }
+  if (switchable && engine !== 'ai' && aiReady()) {
+    return { label: '改用 AI 精翻', onClick: switchToAiEngine };
+  }
+  if (online) return { label: '检查翻译设置', onClick: () => openOptions('translate') };
+  if (engine === 'ai' && ['auth', 'empty', 'parse', 'server', 'http'].includes(code)) {
+    return { label: '检查 AI 设置', onClick: () => openOptions('ai') };
+  }
+  return retry;
 }
 
 function handleTranslationError(error) {
@@ -2843,25 +2945,27 @@ function handleTranslationError(error) {
     });
     return;
   }
-  const online = getOnlineProvider(activeEngine());
+  const engine = activeEngine();
+  const online = getOnlineProvider(engine);
   if (code === 'config' || code === 'permission') {
     setStatus(message, 'danger');
     showNotice(message, { label: '去设置', onClick: () => openOptions(online ? 'translate' : 'ai') });
     return;
   }
-  if (online && ['auth', 'quota'].includes(code)) {
-    setStatus(message, 'danger');
-    // 在线引擎的凭据/额度问题没法原地重试，有内置翻译就直接切过去，否则引导去检查配置
-    showNotice(`翻译中断：${message}`, hasLocalTranslator()
-      ? { label: '改用内置翻译', onClick: switchToLocalEngine }
-      : { label: '检查翻译设置', onClick: () => openOptions('translate') });
+  setStatus(message, 'danger');
+  const noticeMessage = `翻译中断：${message}`;
+  if (online && ['auth', 'quota', 'rate'].includes(code)) {
+    // 在线引擎的凭据/额度/限流问题没法原地重试，优先切到可用的本地或 AI 引擎
+    if (hasLocalTranslator()) {
+      showNotice(noticeMessage, { label: '改用内置翻译', onClick: switchToLocalEngine });
+    } else if (aiReady()) {
+      showNotice(noticeMessage, { label: '改用 AI 精翻', onClick: switchToAiEngine });
+    } else {
+      showNotice(noticeMessage, { label: '检查翻译设置', onClick: () => openOptions('translate') });
+    }
     return;
   }
-  const canFallback = hasLocalTranslator() && ['quota', 'rate', 'auth', 'network', 'timeout'].includes(code);
-  setStatus(message, 'danger');
-  showNotice(`翻译中断：${message}`, canFallback
-    ? { label: '改用内置翻译', onClick: switchToLocalEngine }
-    : { label: '重新翻译', onClick: () => el.retry.click() });
+  showNotice(noticeMessage, fallbackActionFor(code, engine));
 }
 
 /** 撞上本地“最小请求间隔”时等一会儿重试一次，翻页快时不会直接报错停翻 */
@@ -2882,6 +2986,8 @@ async function runLocal(entry, pending, task) {
   const signal = task.signal;
   const engine = 'local';
   const docJob = task.type === 'doc' ? task.job : null;
+  const glossarySource = Array.isArray(task.glossary) ? task.glossary : state.glossary;
+  const glossary = glossarySource.length ? glossarySource.slice() : null;
   let failed = 0;
   let quotaError = null;
   let successCount = 0;
@@ -2897,7 +3003,11 @@ async function runLocal(entry, pending, task) {
     setStatus(`${prefix}正在翻译 ${cursor + 1}/${pending.length} 段`, 'loading');
     try {
       const result = await withThrottleRetry(
-        () => translateLocal(entry.units[index].text, { signal, academic: true }),
+        () => translateLocal(entry.units[index].text, {
+          signal,
+          academic: true,
+          ...(glossary ? { glossary } : {})
+        }),
         signal
       );
       if (taskStopped(task)) return { failed, aborted: true };
@@ -3037,6 +3147,8 @@ async function runOnline(entry, pending, task) {
   const engine = getOnlineProvider(task.engine) ? task.engine : activeEngine();
   const provider = getOnlineProvider(engine);
   const docJob = task.type === 'doc' ? task.job : null;
+  const glossarySource = Array.isArray(task.glossary) ? task.glossary : state.glossary;
+  const glossary = glossarySource.length ? glossarySource.slice() : null;
   let failed = 0;
 
   for (let cursor = 0; cursor < pending.length; cursor += 1) {
@@ -3052,7 +3164,9 @@ async function runOnline(entry, pending, task) {
       const result = await translateOnline(engine, entry.units[index].text, {
         settings: state.settings,
         direction: entry.direction,
-        signal
+        signal,
+        academic: true,
+        ...(glossary ? { glossary } : {})
       });
       if (taskStopped(task)) return { failed, aborted: true };
       const text = String(result?.text || '').trim();
@@ -3066,7 +3180,7 @@ async function runOnline(entry, pending, task) {
     } catch (error) {
       if (error?.name === 'AbortError' || taskStopped(task)) return { failed, aborted: true };
       // 凭据、额度、网络类错误直接中断，避免整页反复请求失败
-      if (['config', 'auth', 'quota', 'network', 'timeout'].includes(error?.code)) throw error;
+      if (['config', 'auth', 'quota', 'rate', 'network', 'timeout'].includes(error?.code)) throw error;
       failed += 1;
       if (!hasTranslation(entry, index)) {
         entry.failed.add(index);
@@ -3222,6 +3336,7 @@ async function retrySingleUnit(entry, index) {
       return;
     }
     const useEngine = activeEngine();
+    const glossary = state.glossary.length ? state.glossary.slice() : null;
     let translated = '';
     if (useEngine === 'ai') {
       translated = await translateAI({
@@ -3234,11 +3349,16 @@ async function retrySingleUnit(entry, index) {
     } else if (getOnlineProvider(useEngine)) {
       const result = await translateOnline(useEngine, unit.text, {
         settings: state.settings,
-        direction: entry.direction
+        direction: entry.direction,
+        academic: true,
+        ...(glossary ? { glossary } : {})
       });
       translated = String(result?.text || '');
     } else {
-      const result = await translateLocal(unit.text, { academic: true });
+      const result = await translateLocal(unit.text, {
+        academic: true,
+        ...(glossary ? { glossary } : {})
+      });
       translated = String(result?.text || '');
     }
     translated = String(translated || '').trim();
@@ -3494,41 +3614,42 @@ function handleDocErrorNotice(error) {
     });
     return;
   }
+  const engine = activeEngine();
+  const online = getOnlineProvider(engine);
   if (code === 'config' || code === 'permission') {
-    const online = getOnlineProvider(activeEngine());
     showNotice(message, { label: '去设置', onClick: () => openOptions(online ? 'translate' : 'ai') });
     return;
   }
-  const online = getOnlineProvider(activeEngine());
-  const canFallback = hasLocalTranslator() && ['quota', 'rate', 'auth', 'network', 'timeout'].includes(code);
-  if (online && ['auth', 'quota'].includes(code) && !canFallback) {
-    showNotice(`翻译中断：${message}`, { label: '检查翻译设置', onClick: () => openOptions('translate') });
+  const noticeMessage = `翻译中断：${message}`;
+  const switchable = ['quota', 'rate', 'auth', 'network', 'timeout', 'empty', 'parse', 'server', 'http'].includes(code);
+  const canSwitchLocal = switchable && engine !== 'local' && hasLocalTranslator();
+  const canSwitchAi = switchable && engine !== 'ai' && aiReady();
+  if (online && ['auth', 'quota', 'rate'].includes(code) && !canSwitchLocal && !canSwitchAi) {
+    showNotice(noticeMessage, { label: '检查翻译设置', onClick: () => openOptions('translate') });
     return;
   }
-  if (canFallback) {
-    showNotice(`翻译中断：${message}`, {
+  if (canSwitchLocal) {
+    showNotice(noticeMessage, {
       label: '改用内置翻译',
-      onClick: () => {
-        state.engine = 'local';
-        el.engine.value = 'local';
-        schedulePrefsSave();
-        hideNotice();
-        const job = state.docJob;
-        if (job && !job.finished) {
-          job.engine = 'local';
-          job.glossary = state.glossary.slice();
-          resumeDocJob();
-        } else {
-          el.retry.click();
-        }
-      }
+      onClick: () => resumeDocWithEngine('local')
     });
-  } else {
-    showNotice(`翻译中断：${message}`, {
-      label: '继续翻译',
-      onClick: resumeDocJob
-    });
+    return;
   }
+  if (canSwitchAi) {
+    showNotice(noticeMessage, {
+      label: '改用 AI 精翻',
+      onClick: () => resumeDocWithEngine('ai')
+    });
+    return;
+  }
+  if (engine === 'ai' && ['auth', 'empty', 'parse', 'server', 'http'].includes(code)) {
+    showNotice(noticeMessage, { label: '检查 AI 设置', onClick: () => openOptions('ai') });
+    return;
+  }
+  showNotice(noticeMessage, {
+    label: '继续翻译',
+    onClick: resumeDocJob
+  });
 }
 
 async function runDocJob(job) {

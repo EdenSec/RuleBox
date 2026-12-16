@@ -511,16 +511,17 @@ body {
 .rb-reader-overlay-box {
   position: absolute;
   box-sizing: border-box;
-  padding: 2px 4px;
+  /* 紧凑内边距与行高，给译文多留可排空间；纯白不透明底盖住底层原文 */
+  padding: 1px 2px;
   overflow: hidden;
   border-radius: 1px;
   background: #ffffff;
   color: #1f2328;
-  line-height: 1.25;
+  line-height: 1.1;
   text-align: left;
   word-break: normal;
-  overflow-wrap: break-word;
-  box-shadow: 0 0 0 1px rgba(13, 17, 23, 0.08);
+  overflow-wrap: anywhere;
+  box-shadow: 0 0 0 1px rgba(13, 17, 23, 0.12);
 }
 
 /* 标注与框选时要看清原页内容，先收起覆盖译文 */
