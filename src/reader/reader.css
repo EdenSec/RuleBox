@@ -345,116 +345,280 @@ body {
   background: var(--rb-accent-weak);
 }
 
-/* 原页标注工具条：深色终端风，窄屏自动换行 */
-.rb-annot-bar {
+/* 原页标注工具条：复用图片查看器的标注控制器 DOM，改成随文档流排布、贴合阅读页主题 */
+.rb-annot-host {
+  min-width: 0;
+  margin-bottom: 8px;
+}
+
+.rb-annot-host[hidden] {
+  display: none !important;
+}
+
+.rb-annot-host .rb-gip-anno-bar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px 10px;
-  margin-bottom: 8px;
+  justify-content: center;
+  gap: 6px 8px;
+  max-width: 100%;
+  box-sizing: border-box;
   padding: 8px;
   border: 1px solid var(--rb-border);
   border-radius: var(--rb-radius-sm);
   background: var(--rb-bg-elev);
 }
 
-.rb-annot-group {
+.rb-annot-host .rb-gip-anno-bar[hidden] {
+  display: none !important;
+}
+
+.rb-annot-host .rb-gip-anno-group {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 2px;
+  max-width: 100%;
+  min-width: 0;
+  flex: none;
 }
 
-.rb-annot-tool[aria-pressed="true"] {
-  border-color: var(--rb-accent);
-  color: var(--rb-accent);
-  background: var(--rb-accent-weak);
+.rb-annot-host .rb-gip-anno-group + .rb-gip-anno-group {
+  padding-left: 8px;
+  border-left: 1px solid var(--rb-border);
 }
 
-.rb-annot-colors {
-  gap: 5px;
-}
-
-.rb-annot-color {
-  width: 22px;
-  height: 22px;
+.rb-annot-host .rb-gip-anno-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
   padding: 0;
-  border: 2px solid transparent;
-  border-radius: 50%;
-  background: var(--swatch);
+  border: 1px solid transparent;
+  border-radius: var(--rb-radius-sm);
+  background: transparent;
+  color: var(--rb-fg-muted);
   cursor: pointer;
-  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.25);
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
 }
 
-@media (pointer: coarse) {
-  .rb-annot-color {
-    width: 28px;
-    height: 28px;
-  }
+.rb-annot-host .rb-gip-anno-btn svg {
+  display: block;
+  width: 18px;
+  height: 18px;
 }
 
-.rb-annot-color.is-active {
-  border-color: var(--rb-fg);
-  box-shadow: 0 0 0 1px var(--rb-bg-elev), 0 0 0 2px var(--rb-accent);
+.rb-annot-host .rb-gip-anno-btn:hover {
+  background: var(--rb-bg-hover);
+  color: var(--rb-fg);
 }
 
-.rb-annot-color:focus-visible,
-.rb-annot-tool:focus-visible {
+.rb-annot-host .rb-gip-anno-btn.is-active {
+  border-color: var(--rb-accent-border, rgba(63, 185, 80, 0.35));
+  background: var(--rb-accent-weak);
+  color: var(--rb-accent);
+}
+
+.rb-annot-host .rb-gip-anno-btn:disabled {
+  opacity: 0.32;
+  cursor: default;
+  background: transparent;
+}
+
+.rb-annot-host .rb-gip-anno-btn:focus-visible,
+.rb-annot-host .rb-gip-anno-color:focus-visible {
   outline: 2px solid var(--rb-accent);
   outline-offset: 1px;
 }
 
-.rb-annot-hint {
-  flex: 1 1 200px;
-  min-width: 0;
-  font-size: 11.5px;
-  line-height: 1.5;
+.rb-annot-host .rb-gip-anno-colors {
+  gap: 5px;
+}
+
+.rb-annot-host .rb-gip-anno-color {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  border-radius: 50%;
+  background: var(--rb-anno-color, #e5484d);
+  cursor: pointer;
+  transition: box-shadow 0.15s ease, transform 0.15s ease;
+}
+
+.rb-annot-host .rb-gip-anno-color:hover {
+  transform: scale(1.08);
+}
+
+.rb-annot-host .rb-gip-anno-color.is-active {
+  box-shadow: 0 0 0 2px var(--rb-fg);
+}
+
+/* 吸管取到的颜色不在预设里，单独留一个圆点显示当前色；虚线边和预设色区分 */
+.rb-annot-host .rb-gip-anno-current {
+  border-style: dashed;
+  border-color: var(--rb-fg-muted);
+  box-shadow: none;
+  cursor: default;
+}
+
+@media (pointer: coarse) {
+  .rb-annot-host .rb-gip-anno-color {
+    width: 24px;
+    height: 24px;
+  }
+}
+
+/* 文本与片段浮条挂在 body 上，坐标取自视口，必须 fixed 才不会被页面滚动带歪 */
+.rb-gip-anno-textbar {
+  position: fixed;
+  z-index: 65;
+  display: flex;
+  align-items: center;
+  gap: 0;
+  padding: 3px;
+  border: 1px solid var(--rb-border-strong);
+  border-radius: var(--rb-radius-sm);
+  background: var(--rb-bg-elev-2);
+  box-shadow: var(--rb-shadow);
+}
+
+.rb-gip-anno-textbar[hidden] {
+  display: none !important;
+}
+
+.rb-gip-anno-tbtn {
+  height: 24px;
+  min-width: 26px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: var(--rb-radius-sm);
+  background: transparent;
+  color: var(--rb-fg-muted);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.rb-gip-anno-tbtn:hover {
+  background: var(--rb-bg-hover);
+  color: var(--rb-fg);
+}
+
+.rb-gip-anno-tbtn:focus-visible {
+  outline: 2px solid var(--rb-accent);
+  outline-offset: 1px;
+}
+
+.rb-gip-anno-tbtn[hidden],
+.rb-gip-anno-size[hidden] {
+  display: none !important;
+}
+
+.rb-gip-anno-size {
+  min-width: 26px;
+  text-align: center;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
   color: var(--rb-fg-muted);
 }
 
-/* 批注覆盖层：平时不拦事件，进入标注模式才接收指针 */
-.rb-reader-canvas-host .rb-reader-annot-canvas {
+/* 批注图层与文字输入框：位置、缩放全部由控制器按图片像素算好，这里只补视觉 */
+.rb-reader-canvas-host .rb-gip-anno {
   position: absolute;
-  inset: 0;
+  top: 50%;
+  left: 50%;
   z-index: 4;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  will-change: transform;
+}
+
+.rb-reader-canvas-host .rb-gip-anno[hidden] {
+  display: none;
+}
+
+.rb-reader-canvas-host .rb-gip-anno-canvas {
+  display: block;
+  max-width: none;
+  border-radius: 0;
   background: transparent;
   box-shadow: none;
   pointer-events: none;
 }
 
-.rb-reader-canvas-host.is-annot-mode {
-  touch-action: none;
-}
-
-.rb-reader-canvas-host.is-annot-mode .rb-reader-annot-canvas {
+.rb-reader-canvas-host .rb-gip-anno-canvas.is-drawing {
   pointer-events: auto;
   cursor: crosshair;
   touch-action: none;
+  border-radius: var(--rb-radius-sm);
 }
 
-.rb-reader-canvas-host.is-annot-mode[data-annot-tool="text"] .rb-reader-annot-canvas {
-  cursor: text;
-}
-
-.rb-reader-canvas-host.is-annot-mode[data-annot-tool="eraser"] .rb-reader-annot-canvas {
-  cursor: cell;
-}
-
-.rb-annot-text-input {
+.rb-reader-canvas-host .rb-gip-anno-inputbox {
   position: absolute;
-  z-index: 6;
-  min-width: 56px;
-  min-height: 28px;
-  max-width: 60%;
-  padding: 3px 6px;
-  border: 1px dashed var(--rb-accent);
-  border-radius: 4px;
-  background: rgba(255, 255, 255, 0.96);
-  color: #202124;
-  line-height: 1.32;
+  z-index: 5;
+  pointer-events: auto;
+  touch-action: none;
+}
+
+.rb-reader-canvas-host .rb-gip-anno-inputbox::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 2px dashed var(--rb-info);
+  border-radius: 2px;
+  pointer-events: none;
+}
+
+.rb-reader-canvas-host .rb-gip-anno-input {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 5;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.16);
+  font-family: "HarmonyOS Sans SC", "MiSans", "PingFang SC", "Noto Sans SC", "Source Han Sans SC", "Microsoft YaHei", "Segoe UI", Arial, sans-serif;
+  font-weight: 500;
   resize: none;
   overflow: hidden;
-  box-shadow: var(--rb-shadow-sm);
+  white-space: pre;
+  outline: none;
+  pointer-events: auto;
+  transform-origin: left top;
+}
+
+.rb-reader-canvas-host .rb-gip-anno-handle {
+  position: absolute;
+  z-index: 6;
+  display: block;
+  border: 1px solid var(--rb-info);
+  border-radius: 1px;
+  background: #ffffff;
+  touch-action: none;
+}
+
+/* 窄屏收拢间距，工具按钮放大到适合触控的尺寸 */
+@media (max-width: 720px) {
+  .rb-annot-host .rb-gip-anno-bar {
+    justify-content: space-between;
+    gap: 4px 6px;
+    padding: 6px;
+  }
+
+  .rb-annot-host .rb-gip-anno-group + .rb-gip-anno-group {
+    padding-left: 0;
+    border-left: 0;
+  }
+
+  .rb-annot-host .rb-gip-anno-btn {
+    width: 34px;
+    height: 34px;
+  }
 }
 
 .rb-reader-canvas-host {
@@ -1377,13 +1541,6 @@ body:not(.is-bilingual) .rb-para-src {
     max-width: calc(100vw - 24px);
   }
 
-  .rb-annot-bar {
-    padding: 6px;
-  }
-
-  .rb-annot-hint {
-    flex-basis: 100%;
-  }
 }
 
 /* ---------------- 打印 ---------------- */
@@ -1407,7 +1564,9 @@ body:not(.is-bilingual) .rb-para-src {
   .rb-reader-dialog,
   .rb-reader-drop,
   .rb-reader-src-tools,
-  .rb-annot-bar,
+  .rb-annot-host,
+  .rb-gip-anno-textbar,
+  .rb-gip-anno-clipbar,
   .rb-para-dock,
   .rb-reader-selbar,
   .rb-figure-tools,

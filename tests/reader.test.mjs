@@ -47,7 +47,9 @@ import {
   measureTextAnnotation,
   hitTestAnnotation,
   eraseAt,
-  drawAnnotations
+  drawAnnotations,
+  toPixelOps,
+  fromPixelOps
 } from '../src/core/annotation-model.js';
 import {
   buildTranslateSystemPrompt,
@@ -541,14 +543,16 @@ test('原页批注：清洗非法数据、限制数量与体量', () => {
     null
   ]);
   assert.equal(list.length, 3);
-  assert.equal(list[0].color, '#d93025');
+  assert.equal(list[0].color, '#ff0000');
+  assert.equal(createStroke({ color: '#ABC', points: [[0, 0]] }).color, '#aabbcc');
+  assert.equal(createStroke({ color: 'invalid', points: [[0, 0]] }).color, ANNOTATION_COLORS[0]);
   assert.equal(list[0].width, 0.03);
   assert.deepEqual(list[0].points, [[0, 0.5], [0.5, 1]]);
   assert.equal(list[1].type, 'highlighter');
   assert.equal(list[1].width, 0.006);
   assert.equal(list[2].x, 1);
   assert.equal(list[2].y, 0);
-  assert.equal(list[2].fontSize, 0.08);
+  assert.equal(list[2].fontSize, 0.7);
   assert.equal(list[2].text, '第一行\n第二行');
   assert.ok(ANNOTATION_COLORS.includes(list[1].color));
 
@@ -556,6 +560,80 @@ test('原页批注：清洗非法数据、限制数量与体量', () => {
   assert.equal(long[0].text.length, 600);
   const many = sanitizeAnnotations(Array.from({ length: ANNOTATION_LIMIT + 10 }, () => ({ type: 'pen', points: [[0, 0]] })));
   assert.equal(many.length, ANNOTATION_LIMIT);
+});
+
+test('原页批注：新增图形与图片来源校验，拒绝非法 data URL', () => {
+  const img = 'data:image/png;base64,iVBORw0KGgo=';
+  const list = sanitizeAnnotations([
+    { type: 'arrow', color: '#2b6cb0', width: 0.004, x1: -1, y1: 0.2, x2: 0.8, y2: 2 },
+    { type: 'rect', color: '#e5484d', width: 0.004, x: 0.1, y: 0.2, w: 0.3, h: 0.1 },
+    { type: 'ellipse', color: '#3fb950', x: 0.1, y: 0.2, w: 0, h: 0.1 },
+    { type: 'mosaic', x: 0.2, y: 0.3, w: 0.2, h: 0.1 },
+    { type: 'fill', color: '#123456', x: 0.1, y: 0.1, w: 0.2, h: 0.2 },
+    { type: 'patch', x: 0.1, y: 0.1, w: 0.2, h: 0.2, sx: 0.1, sy: 0.1, sw: 0, sh: 0.2, pad: 0.5, snapData: img },
+    { type: 'patch', x: 0.1, y: 0.1, w: 0.2, h: 0.2, snapData: 'javascript:alert(1)' },
+    { type: 'sticker', x: 0.1, y: 0.1, w: 0.2, h: 0.2, aspect: 1.5, srcW: 300, srcH: 200, data: img },
+    { type: 'sticker', x: 0.1, y: 0.1, w: 0.2, h: 0.2, data: 'data:image/svg+xml;base64,PHN2Zz4=' }
+  ]);
+  assert.equal(list.length, 6);
+  assert.equal(list[0].color, '#2b6cb0');
+  assert.deepEqual([list[0].x1, list[0].y1, list[0].x2, list[0].y2], [0, 0.2, 0.8, 1]);
+  assert.equal(list[2].type, 'mosaic');
+  assert.equal(list[3].color, '#123456');
+  assert.equal(list[4].type, 'patch');
+  assert.equal(list[4].sw, 0.2);
+  assert.equal(list[4].pad, 0.05);
+  assert.equal(list[5].type, 'sticker');
+  assert.equal(list[5].aspect, 1.5);
+  // 图片类批注数量封顶，防止存储被贴图撑爆
+  const many = sanitizeAnnotations(Array.from({ length: 95 }, () => ({ type: 'sticker', x: 0.1, y: 0.1, w: 0.2, h: 0.2, data: img })));
+  assert.equal(many.length, 80);
+});
+
+test('原页批注：控制器像素操作与归一化数据可逆，兼容旧数据', () => {
+  const img = 'data:image/png;base64,iVBORw0KGgo=';
+  assert.deepEqual(toPixelOps([], 1200, 1600), []);
+  assert.deepEqual(toPixelOps([{ type: 'pen', points: [[0.1, 0.1]] }], 0, 1600), []);
+  assert.deepEqual(fromPixelOps([{ tool: 'pen', points: [{ x: 1, y: 1 }] }], 0, 1600), []);
+  const annotations = sanitizeAnnotations([
+    { id: 'p1', type: 'pen', color: '#1a73e8', width: 0.004, points: [[0.1, 0.1], [0.2, 0.2]] },
+    { id: 't1', type: 'text', color: '#202124', x: 0.25, y: 0.5, fontSize: 0.02, scaleX: 1.5, scaleY: 0.8, text: '结论' },
+    { id: 'a1', type: 'arrow', color: '#e5484d', width: 0.004, x1: 0.1, y1: 0.2, x2: 0.6, y2: 0.4 },
+    { id: 'r1', type: 'rect', color: '#e3b341', width: 0.004, x: 0.1, y: 0.1, w: 0.3, h: 0.2 },
+    { id: 'e1', type: 'ellipse', color: '#3fb950', width: 0.004, x: 0.2, y: 0.3, w: 0.2, h: 0.2 },
+    { id: 'm1', type: 'mosaic', x: 0.3, y: 0.3, w: 0.1, h: 0.1 },
+    { id: 'f1', type: 'fill', color: '#123456', x: 0.4, y: 0.4, w: 0.2, h: 0.1 },
+    { id: 'g1', type: 'patch', x: 0.1, y: 0.1, w: 0.2, h: 0.1, sx: 0.1, sy: 0.2, sw: 0.2, sh: 0.1, pad: 0.002, snapData: img },
+    { id: 's1', type: 'sticker', x: 0.5, y: 0.5, w: 0.2, h: 0.15, aspect: 1.33, srcW: 200, srcH: 150, data: img }
+  ]);
+  const ops = toPixelOps(annotations, 1200, 1600);
+  assert.equal(ops.length, annotations.length);
+  assert.equal(ops[0].tool, 'pen');
+  assert.equal(ops[0].size, 4.8);
+  assert.deepEqual(ops[0].points[0], { x: 120, y: 160 });
+  assert.equal(ops[1].tool, 'text');
+  assert.equal(ops[1].size, 24);
+  assert.equal(ops[1].scaleX, 1.5);
+  assert.equal(ops[7].tool, 'patch');
+  assert.equal(ops[7].snapData, img);
+  assert.equal(ops[8].tool, 'sticker');
+  const round = fromPixelOps(ops, 1200, 1600);
+  assert.equal(round.length, annotations.length);
+  assert.deepEqual(round.map((item) => item.id), annotations.map((item) => item.id));
+  assert.deepEqual(round.map((item) => item.type), annotations.map((item) => item.type));
+  for (let i = 0; i < annotations.length; i += 1) {
+    for (const key of ['x', 'y', 'w', 'h', 'width', 'fontSize', 'scaleX', 'scaleY', 'x1', 'y1', 'x2', 'y2', 'sw', 'sh', 'pad', 'aspect', 'color', 'text']) {
+      if (!(key in annotations[i])) continue;
+      const a = annotations[i][key];
+      const b = round[i][key];
+      if (typeof a === 'number') assert.ok(Math.abs(a - b) < 1e-6, `${annotations[i].id}.${key}: ${a} vs ${b}`);
+      else assert.equal(b, a, `${annotations[i].id}.${key}`);
+    }
+  }
+  assert.deepEqual(round[0].points, annotations[0].points);
+  // 旧版只认识 pen / highlighter / text，读取时不丢字段
+  const legacy = sanitizeAnnotations([{ type: 'pen', color: '#d93025', width: 0.0032, points: [[0.1, 0.2]] }]);
+  assert.equal(fromPixelOps(toPixelOps(legacy, 1200, 1600), 1200, 1600)[0].type, 'pen');
 });
 
 test('原页批注：命中测试、橡皮与深拷贝', () => {
@@ -591,6 +669,8 @@ test('原页批注：绘制参数按页面尺寸缩放，覆盖层与导出共�
   const ctx = {
     save() { calls.push(['save']); },
     restore() { calls.push(['restore']); },
+    translate(...args) { calls.push(['translate', ...args]); },
+    scale(...args) { calls.push(['scale', ...args]); },
     beginPath() { calls.push(['begin']); },
     moveTo(...args) { calls.push(['moveTo', ...args]); },
     quadraticCurveTo(...args) { calls.push(['quad', ...args]); },
@@ -612,7 +692,7 @@ test('原页批注：绘制参数按页面尺寸缩放，覆盖层与导出共�
   };
   const stroke = createStroke({ type: 'highlighter', color: '#f9ab00', points: [[0.1, 0.1], [0.3, 0.2], [0.5, 0.2]] });
   const text = createTextAnnotation({ color: '#d93025', x: 0.2, y: 0.6, fontSize: 0.02, text: '笔记\n第二行' });
-  drawAnnotations(ctx, [stroke, text], 1000, 1400);
+  drawAnnotations(ctx, [stroke, { ...text, scaleX: 2, scaleY: 0.5 }], 1000, 1400);
   const strokeCall = calls.find((item) => item[0] === 'stroke');
   assert.equal(strokeCall[1], 20);
   assert.equal(strokeCall[2], 0.32);
@@ -620,8 +700,10 @@ test('原页批注：绘制参数按页面尺寸缩放，覆盖层与导出共�
   const fills = calls.filter((item) => item[0] === 'fillText');
   assert.equal(fills.length, 2);
   assert.equal(fills[0][1], '笔记');
-  assert.equal(fills[0][2], 200);
-  assert.equal(fills[0][3], 840);
+  assert.deepEqual(calls.find(([op]) => op === 'translate'), ['translate', 200, 840]);
+  assert.deepEqual(calls.find(([op]) => op === 'scale'), ['scale', 2, 0.5]);
+  assert.deepEqual(fills[0].slice(2, 4), [0, 0]);
+  assert.deepEqual(fills[1].slice(2, 4), [0, 20 * 1.32]);
   assert.equal(fills[0][4], '#d93025');
   const strokes = calls.filter((item) => item[0] === 'strokeText');
   assert.equal(strokes.length, 2);

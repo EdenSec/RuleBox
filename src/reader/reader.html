@@ -125,41 +125,11 @@
           <button id="btn-save-page-image" class="rb-btn rb-btn--sm" type="button"
             title="把整页原图存进笔记本，带上出处与回到本页的链接">原页存笔记</button>
           <button id="btn-annotate" class="rb-btn rb-btn--sm" type="button" aria-pressed="false"
-            title="在原页上画笔、荧光笔、写字与擦除，自动保存到本页">标注</button>
+            title="原页标注：画笔、荧光笔、文字（可移位缩放）、橡皮、箭头、矩形、椭圆、马赛克、抠图、复印、填充、吸管取色、贴图，支持撤销重做，自动保存到本页">标注</button>
           <span id="region-hint" class="rb-reader-src-hint" hidden>在原页上按住拖动，框出要保存的区域</span>
         </div>
-        <div id="annot-bar" class="rb-annot-bar" role="toolbar" aria-label="原页标注工具" hidden>
-          <div class="rb-annot-group">
-            <button class="rb-btn rb-btn--sm rb-annot-tool" type="button" data-annot-tool="pen"
-              aria-pressed="false" title="画笔：按住拖动书写">画笔</button>
-            <button class="rb-btn rb-btn--sm rb-annot-tool" type="button" data-annot-tool="highlighter"
-              aria-pressed="false" title="荧光笔：半透明宽线">荧光笔</button>
-            <button class="rb-btn rb-btn--sm rb-annot-tool" type="button" data-annot-tool="text"
-              aria-pressed="false" title="文字：点一下原页输入笔记">文字</button>
-            <button class="rb-btn rb-btn--sm rb-annot-tool" type="button" data-annot-tool="eraser"
-              aria-pressed="false" title="橡皮：点或划过批注即可删除">橡皮</button>
-          </div>
-          <div class="rb-annot-group rb-annot-colors" role="group" aria-label="标注颜色">
-            <button class="rb-annot-color" type="button" data-annot-color="#d93025" style="--swatch:#d93025"
-              title="红色" aria-label="红色"></button>
-            <button class="rb-annot-color" type="button" data-annot-color="#e37400" style="--swatch:#e37400"
-              title="橙色" aria-label="橙色"></button>
-            <button class="rb-annot-color" type="button" data-annot-color="#f9ab00" style="--swatch:#f9ab00"
-              title="黄色" aria-label="黄色"></button>
-            <button class="rb-annot-color" type="button" data-annot-color="#188038" style="--swatch:#188038"
-              title="绿色" aria-label="绿色"></button>
-            <button class="rb-annot-color" type="button" data-annot-color="#1a73e8" style="--swatch:#1a73e8"
-              title="蓝色" aria-label="蓝色"></button>
-            <button class="rb-annot-color" type="button" data-annot-color="#202124" style="--swatch:#202124"
-              title="黑色" aria-label="黑色"></button>
-          </div>
-          <div class="rb-annot-group">
-            <button id="annot-undo" class="rb-btn rb-btn--sm" type="button" title="撤销上一步">撤销</button>
-            <button id="annot-redo" class="rb-btn rb-btn--sm" type="button" title="重做">重做</button>
-            <button id="annot-clear" class="rb-btn rb-btn--sm" type="button" title="清空本页全部批注">清空</button>
-          </div>
-          <span id="annot-hint" class="rb-annot-hint">在原页上拖动书写；文字工具点一下输入，回车确认，再点已有文字可修改；批注落笔即保存，Esc 退出标注</span>
-        </div>
+        <!-- 标注工具条由 RuleBoxImageAnnotate 创建并挂载到这里，与图片查看器共用同一套控制器 -->
+        <div id="annot-bar" class="rb-annot-host" role="toolbar" aria-label="原页标注工具"></div>
         <div id="canvas-host" class="rb-reader-canvas-host"></div>
         <div id="src-empty" class="rb-reader-hint" hidden></div>
       </section>

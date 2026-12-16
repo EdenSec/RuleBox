@@ -48,6 +48,12 @@
   /** 贴图源文件大小上限：防止误选超大文件把页面卡住 */
   const STICKER_MAX_FILE = 16 * 1024 * 1024;
 
+  /** 荧光笔比画笔宽、半透明，借画笔的折线绘制逻辑 */
+  const HIGHLIGHTER_WIDTH_FACTOR = 3.2;
+  const HIGHLIGHTER_ALPHA = 0.36;
+  /** 撤销栈最多保留多少步，防止连续涂鸦吃光内存 */
+  const MAX_HISTORY = 100;
+
   /** P 图类工具单独排一组：贴图、抠图、填色、随时取色 */
   const PAINT_TOOLS = ['sticker', 'cut', 'copy', 'fill', 'pick'];
 
@@ -58,7 +64,9 @@
     { id: 'fill', label: '填充：框住一块填上当前颜色；点一下已有的底色可以换成当前颜色' },
     { id: 'pick', label: '吸管：点图上任意位置取色，之后文字和填充都用这个颜色' },
     { id: 'pen', label: '画笔：按住拖动即可涂鸦' },
-    { id: 'text', label: '文字：点一下输入；拖动可移位，拖右下角小方块可放大缩小' },
+    { id: 'highlighter', label: '荧光笔：半透明宽笔迹划重点，可叠在文字上' },
+    { id: 'text', label: '文字：点一下输入；拖动可移位，拖手柄可放大缩小' },
+    { id: 'eraser', label: '橡皮擦：在笔迹、文字或图形上划过即可擦除' },
     { id: 'mosaic', label: '马赛克：拖一个矩形盖住敏感内容' },
     { id: 'arrow', label: '箭头：拖出指向重点的箭头' },
     { id: 'rect', label: '矩形：框住一块区域' },
@@ -78,7 +86,9 @@
       'M10.7 6l2.7 2.7-6 6H4.6v-2.8z'
     ],
     pen: ['M4.5 15.5l.9-3.3 7.4-7.4a1.6 1.6 0 0 1 2.3 0l.1.1a1.6 1.6 0 0 1 0 2.3l-7.4 7.4-3.3.9z', 'M11.8 5.8l2.4 2.4'],
+    highlighter: ['M5.6 14.4l1.4-3.6 5.6-5.6a1.5 1.5 0 0 1 2.1 0l.1.1a1.5 1.5 0 0 1 0 2.1l-5.6 5.6-3.6 1.4z', 'M4 16.4h6.4', 'M11.4 6.6l2 2'],
     text: ['M5 5.5h10', 'M10 5.5v9', 'M7.6 14.5h4.8'],
+    eraser: ['M4.4 12.2l6.4-6.4a1.4 1.4 0 0 1 2 0l1.4 1.4a1.4 1.4 0 0 1 0 2l-6.4 6.4H7.2z', 'M9.4 14.6l5-5', 'M5 16.2h10.4'],
     mosaic: ['M4 4h4v4H4z', 'M11.5 4H16v4h-4.5z', 'M7.8 9.5h4.4v4H7.8z', 'M4 14.5h3.2v3.2H4z', 'M12 14.5h4v3.2h-4z'],
     arrow: ['M5 15L14.6 5.4', 'M9.6 5h5.4v5.4'],
     rect: ['M4.2 5.4h11.6v9.2H4.2z'],
@@ -136,8 +146,27 @@
    */
   function create(options) {
     const opts = options || {};
-    const stage = opts.stage;
+    let stage = opts.stage;
     const rootNode = opts.root;
+    /** 工具条与浮层挂载点：PDF 阅读页把它们挂到自己的容器和 body 上 */
+    const barHost = opts.barHost || rootNode;
+    const overlayHost = opts.overlayHost || rootNode;
+    /** 是否把标注存进 localStorage（图片查看器需要，PDF 由调用方存 IndexedDB） */
+    const persist = opts.persist !== false;
+    const onActiveChange = typeof opts.onActiveChange === 'function' ? opts.onActiveChange : () => {};
+    const rawActions = opts.actions || {};
+    const actionCfg = {
+      copy: rawActions.copy !== false,
+      save: rawActions.save !== false,
+      insert: rawActions.insert !== undefined
+        ? Boolean(rawActions.insert) && typeof opts.onInsert === 'function'
+        : typeof opts.onInsert === 'function',
+      done: rawActions.done !== false
+    };
+    const colorList = (Array.isArray(opts.colors) && opts.colors.length ? opts.colors : COLORS)
+      .map((item) => (typeof item === 'string' ? { value: item, label: item } : item))
+      .filter((item) => item && item.value);
+    if (!colorList.length) colorList.push(...COLORS);
     const getView = typeof opts.getView === 'function' ? opts.getView : () => ({ scale: 1, rotation: 0 });
     const onChange = typeof opts.onChange === 'function' ? opts.onChange : () => {};
     const onToast = typeof opts.onToast === 'function' ? opts.onToast : () => {};
@@ -158,11 +187,19 @@
     let resizeRatioTimer = 0;
     let active = false;
     let tool = null;
-    let color = COLORS[0].value;
+    let color = colorList[0].value;
     let ops = [];
-    let redoOps = [];
+    /** 撤销/重做栈存操作列表快照：一次拖拽、一次橡皮擦多个对象都算一步 */
+    let undoStack = [];
+    let redoStack = [];
+    let pendingHistory = null;
+    let dragMutated = false;
     let draft = null;
     let drawing = null;
+    /** 正在用橡皮擦划过 */
+    let eraseDrag = null;
+    /** 贴图/抠图片段里的图片对象还在解码时，导出前要等它们就绪 */
+    const pendingImages = new Set();
     /** 当前选中的文字操作下标，null 表示没选 */
     let selectedText = null;
     /** 当前选中的抠图片段下标，null 表示没选 */
@@ -207,10 +244,91 @@
     /** 吸管取色时用的合成画布，反复取色就反复用这一块 */
     let pickBoard = null;
 
+    /* ------------------------------ 历史与工具 ------------------------------ */
+
+    function cloneOp(op) {
+      const copy = { ...op };
+      if (Array.isArray(op.points)) copy.points = op.points.map((p) => ({ x: p.x, y: p.y }));
+      return copy;
+    }
+
+    function snapshotOps() {
+      return ops.map(cloneOp);
+    }
+
+    /** 在真正改 ops 之前调用：把改动前快照压入撤销栈并清空重做栈 */
+    function recordHistory() {
+      undoStack.push(snapshotOps());
+      if (undoStack.length > MAX_HISTORY) undoStack.shift();
+      redoStack = [];
+      pendingHistory = null;
+      dragMutated = false;
+    }
+
+    /** 连续拖拽/缩放/橡皮擦：按下时记快照，修改时标脏，松手才真正入栈 */
+    function beginHistory() {
+      if (pendingHistory) return;
+      pendingHistory = snapshotOps();
+      dragMutated = false;
+    }
+
+    function markMutated() {
+      dragMutated = true;
+    }
+
+    function commitHistory() {
+      if (!pendingHistory) return;
+      if (dragMutated) {
+        undoStack.push(pendingHistory);
+        if (undoStack.length > MAX_HISTORY) undoStack.shift();
+        redoStack = [];
+      }
+      pendingHistory = null;
+      dragMutated = false;
+    }
+
+    function discardHistory() {
+      pendingHistory = null;
+      dragMutated = false;
+    }
+
+    function trackImage(node) {
+      if (!node || typeof node.getContext === 'function' || node.complete) return;
+      pendingImages.add(node);
+      const done = () => pendingImages.delete(node);
+      node.addEventListener('load', done, { once: true });
+      node.addEventListener('error', done, { once: true });
+    }
+
+    function ready() {
+      if (!pendingImages.size) return Promise.resolve();
+      return Promise.all(Array.from(pendingImages).map((node) => new Promise((resolve) => {
+        if (node.complete) {
+          resolve();
+          return;
+        }
+        const done = () => resolve();
+        node.addEventListener('load', done, { once: true });
+        node.addEventListener('error', done, { once: true });
+        window.setTimeout(done, 3000);
+      }))).then(() => {});
+    }
+
+    function clearSelections() {
+      selectedText = null;
+      selectedPatch = null;
+      selectedSticker = null;
+      textDrag = null;
+      patchDrag = null;
+      patchResize = null;
+      stickerDrag = null;
+      stickerResize = null;
+    }
+
     /* ------------------------------ 界面 ------------------------------ */
 
     function buildBar() {
-      if (bar || !rootNode) return;
+      if (bar || !barHost) return;
 
       const makeTool = (item) =>
         h('button', {
@@ -224,7 +342,7 @@
       const paintButtons = TOOLS.filter((item) => PAINT_TOOLS.includes(item.id)).map(makeTool);
       const toolButtons = TOOLS.filter((item) => !PAINT_TOOLS.includes(item.id)).map(makeTool);
 
-      const colorButtons = COLORS.map((item) =>
+      const colorButtons = colorList.map((item) =>
         h('button', {
           type: 'button',
           class: 'rb-gip-anno-color',
@@ -281,10 +399,15 @@
         'data-action': 'done',
         title: '收起标注工具（标注会留在图上，关闭查看器后不保留）'
       }, '完成');
-      // 只有调用方给了回调才出现：GitHub 页内预览没有笔记可插
-      const insert = typeof opts.onInsert === 'function'
+      // 只有调用方给了回调且没被配置关掉才出现：GitHub 页内预览没有笔记可插
+      const insert = actionCfg.insert
         ? h('button', { type: 'button', class: 'rb-gip-anno-done', 'data-action': 'insert' }, '插入笔记')
         : null;
+      const actions = [];
+      if (actionCfg.copy) actions.push(copy);
+      if (actionCfg.save) actions.push(save);
+      if (insert) actions.push(insert);
+      if (actionCfg.done) actions.push(done);
 
       bar = h('div', {
         class: 'rb-gip-anno-bar',
@@ -297,7 +420,7 @@
         h('div', { class: 'rb-gip-anno-group' }, toolButtons),
         h('div', { class: 'rb-gip-anno-group rb-gip-anno-colors' }, [...colorButtons, currentColor]),
         h('div', { class: 'rb-gip-anno-group' }, [undo, redo, clear]),
-        h('div', { class: 'rb-gip-anno-group rb-gip-anno-actions' }, insert ? [copy, save, insert, done] : [copy, save, done])
+        actions.length ? h('div', { class: 'rb-gip-anno-group rb-gip-anno-actions' }, actions) : null
       ]);
 
       bar.addEventListener('pointerdown', (event) => {
@@ -305,7 +428,7 @@
         event.stopPropagation();
       });
       bar.addEventListener('click', onBarClick);
-      rootNode.append(bar);
+      barHost.append(bar);
       buildTextBar();
       buildClipBar();
       syncBar();
@@ -327,7 +450,8 @@
         color = colorBtn.getAttribute('data-color') || color;
         // 正在输入的文字立刻换色，选中已提交的文字也一起改
         if (input) input.style.color = color;
-        if (selectedText != null && ops[selectedText]) {
+        if (selectedText != null && ops[selectedText] && ops[selectedText].color !== color) {
+          recordHistory();
           ops[selectedText].color = color;
           render();
           changed();
@@ -363,13 +487,17 @@
         const node = bar.querySelector(`[data-action="${action}"]`);
         if (node) node.disabled = Boolean(disabled);
       };
-      disable('undo', !ops.length);
-      disable('redo', !redoOps.length);
+      disable('undo', !undoStack.length);
+      disable('redo', !redoStack.length);
       disable('clear', !ops.length);
     }
 
     function buildLayer() {
-      if (layer || !stage) return;
+      if (!stage) return;
+      if (layer) {
+        if (layer.parentNode !== stage) stage.append(layer);
+        return;
+      }
       canvas = h('canvas', {
         class: 'rb-gip-anno-canvas',
         'data-role': 'anno-canvas',
@@ -430,7 +558,13 @@
     /** 供马赛克取像素：从当前显示的图片画一份底图，跨域时会被污染但不影响显示 */
     function displaySource() {
       if (displaySourceCache && displaySourceFor === image) return displaySourceCache;
-      if (!image || !image.complete || !image.naturalWidth) return null;
+      if (!image) return null;
+      const isCanvas = typeof image.getContext === 'function';
+      if (isCanvas) {
+        if (!image.width || !image.height) return null;
+      } else if (!image.complete || !image.naturalWidth) {
+        return null;
+      }
       const board = document.createElement('canvas');
       board.width = Math.max(1, width);
       board.height = Math.max(1, height);
@@ -644,6 +778,12 @@
     function paintOp(g, op, source) {
       if (!op) return;
       if (op.tool === 'pen') paintPen(g, op);
+      else if (op.tool === 'highlighter') {
+        g.save();
+        g.globalAlpha = HIGHLIGHTER_ALPHA;
+        paintPen(g, op);
+        g.restore();
+      }
       else if (op.tool === 'arrow') paintArrow(g, op);
       else if (op.tool === 'rect' || op.tool === 'ellipse') paintShape(g, op);
       else if (op.tool === 'text') paintText(g, op);
@@ -656,6 +796,81 @@
     /** 有操作要读原图像素时才去合成底图：目前只有马赛克需要 */
     function needsSource() {
       return ops.some((op) => op.tool === 'mosaic') || draft?.tool === 'mosaic';
+    }
+
+    /* ------------------------------ 橡皮擦 ------------------------------ */
+
+    function eraseRadius() {
+      return Math.max(strokeSize() * 2.2, 8);
+    }
+
+    function distanceToSegment(px, py, ax, ay, bx, by) {
+      const dx = bx - ax;
+      const dy = by - ay;
+      if (!dx && !dy) return Math.hypot(px - ax, py - ay);
+      const raw = ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy);
+      const t = Math.max(0, Math.min(1, raw));
+      return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+    }
+
+    function pointNearRect(px, py, box, radius) {
+      const cx = Math.max(box.x, Math.min(px, box.x + box.w));
+      const cy = Math.max(box.y, Math.min(py, box.y + box.h));
+      return Math.hypot(px - cx, py - cy) <= radius;
+    }
+
+    function hitOpAt(op, point, radius) {
+      if (!op) return false;
+      const px = point.x;
+      const py = point.y;
+      if (op.tool === 'pen' || op.tool === 'highlighter') {
+        const points = op.points || [];
+        if (!points.length) return false;
+        const tol = Math.max((Number(op.size) || 1) / 2, radius);
+        if (points.length === 1) return Math.hypot(px - points[0].x, py - points[0].y) <= tol;
+        for (let i = 1; i < points.length; i += 1) {
+          if (distanceToSegment(px, py, points[i - 1].x, points[i - 1].y, points[i].x, points[i].y) <= tol) return true;
+        }
+        return false;
+      }
+      if (op.tool === 'text') return pointNearRect(px, py, textBoxOf(op), radius);
+      if (op.tool === 'arrow') {
+        const tol = radius + (Number(op.size) || 0) / 2;
+        if (distanceToSegment(px, py, op.x1, op.y1, op.x2, op.y2) <= tol) return true;
+        return Math.hypot(px - op.x1, py - op.y1) <= radius || Math.hypot(px - op.x2, py - op.y2) <= radius;
+      }
+      const rect = rectOf(op);
+      if (!(rect.w > 0 || rect.h > 0)) return false;
+      return pointNearRect(px, py, rect, radius);
+    }
+
+    /** 沿划过路径按半径采样，命中就从后往前删掉；一笔擦掉多个对象也只记一步历史 */
+    function eraseAlong(from, to) {
+      const radius = eraseRadius();
+      const total = Math.hypot(to.x - from.x, to.y - from.y);
+      const steps = Math.max(1, Math.ceil(total / Math.max(2, radius / 2)));
+      let removed = false;
+      for (let i = 0; i <= steps; i += 1) {
+        const t = i / steps;
+        const point = { x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t };
+        for (;;) {
+          let hit = -1;
+          for (let at = ops.length - 1; at >= 0; at -= 1) {
+            if (hitOpAt(ops[at], point, radius)) {
+              hit = at;
+              break;
+            }
+          }
+          if (hit < 0) break;
+          ops.splice(hit, 1);
+          selectedText = null;
+          selectedPatch = null;
+          selectedSticker = null;
+          removed = true;
+        }
+      }
+      if (removed) markMutated();
+      return removed;
     }
 
     /* ------------------------------ 文字的选择与调整 ------------------------------ */
@@ -1003,6 +1218,7 @@
       };
       const snap = snapshotOf(source, box);
       if (!snap) return;
+      recordHistory();
       if (withHole) ops.push({ tool: 'fill', color: HOLE_COLOR, ...box });
       ops.push({
         tool: 'patch',
@@ -1015,7 +1231,6 @@
         snapData: safeDataUrl(snap),
         pad: SNAP_PAD
       });
-      redoOps = [];
       selectedText = null;
       selectedSticker = null;
       selectedPatch = ops.length - 1;
@@ -1038,8 +1253,8 @@
         nextX = Math.max(0, op.x - op.w);
         nextY = Math.min(Math.max(0, height - op.h), op.y + Math.max(2, op.h * 0.12));
       }
+      recordHistory();
       ops.push({ ...op, x: nextX, y: nextY });
-      redoOps = [];
       selectedText = null;
       selectedSticker = null;
       selectedPatch = ops.length - 1;
@@ -1051,8 +1266,8 @@
     function removeSelectedPatch() {
       const op = activePatch();
       if (!op) return;
+      recordHistory();
       ops.splice(selectedPatch, 1);
-      redoOps = [];
       selectedPatch = null;
       render();
       changed();
@@ -1070,8 +1285,8 @@
         nextX = Math.max(0, op.x - op.w);
         nextY = Math.min(maxY, op.y + Math.max(2, op.h * 0.12));
       }
+      recordHistory();
       ops.push({ ...op, x: Math.round(nextX), y: Math.round(nextY) });
-      redoOps = [];
       selectedText = null;
       selectedPatch = null;
       selectedSticker = ops.length - 1;
@@ -1083,8 +1298,8 @@
     function removeSelectedSticker() {
       const op = activeSticker();
       if (!op) return;
+      recordHistory();
       ops.splice(selectedSticker, 1);
-      redoOps = [];
       selectedSticker = null;
       render();
       changed();
@@ -1142,6 +1357,7 @@
       }
       const centerX = op.x + op.w / 2;
       const centerY = op.y + op.h / 2;
+      recordHistory();
       op.w = nextW;
       op.h = nextH;
       op.x = Math.min(Math.max(0, width - nextW), Math.round(centerX - nextW / 2));
@@ -1248,8 +1464,8 @@
           img
         };
         setTool('sticker');
+        recordHistory();
         ops.push(op);
-        redoOps = [];
         selectedText = null;
         selectedPatch = null;
         selectedSticker = ops.length - 1;
@@ -1313,8 +1529,10 @@
         const op = ops[at];
         if (op.tool !== 'fill') continue;
         if (point.x >= op.x && point.x <= op.x + op.w && point.y >= op.y && point.y <= op.y + op.h) {
-          op.color = color;
-          redoOps = [];
+          if (op.color !== color) {
+            recordHistory();
+            op.color = color;
+          }
           render();
           changed();
           onToast('这块底色已换成当前颜色');
@@ -1387,8 +1605,13 @@
 
     function changed() {
       syncBar();
-      saveAnnotations();
-      onChange();
+      if (persist) saveAnnotations();
+      onChange(getOps());
+    }
+
+    /** 对外读写操作列表：存归一化坐标后的可序列化副本 */
+    function getOps() {
+      return ops.map(encodeOp);
     }
 
     /* ------------------------------ 绘制交互 ------------------------------ */
@@ -1409,6 +1632,9 @@
     function beginDraft(point) {
       const size = strokeSize();
       if (tool === 'pen') return { tool: 'pen', color, size, points: [point] };
+      if (tool === 'highlighter') {
+        return { tool: 'highlighter', color, size: Math.max(size * HIGHLIGHTER_WIDTH_FACTOR, size + 1), points: [point] };
+      }
       return { tool, color, size, x1: point.x, y1: point.y, x2: point.x, y2: point.y };
     }
 
@@ -1426,6 +1652,7 @@
         const handle = pickHandle(point);
         if (handle) {
           const op = ops[selectedText];
+          beginHistory();
           textDrag = {
             mode: 'resize',
             handle,
@@ -1450,6 +1677,7 @@
           const op = ops[hit];
           color = op.color || color;
           syncBar();
+          beginHistory();
           textDrag = {
             mode: 'move',
             index: hit,
@@ -1479,12 +1707,27 @@
         render();
         return;
       }
+      if (tool === 'eraser') {
+        clearSelections();
+        beginHistory();
+        eraseDrag = { last: point };
+        drawing = { pointerId: event.pointerId };
+        try {
+          canvas.setPointerCapture(event.pointerId);
+        } catch {
+          /* 不支持指针捕获时按普通拖动处理 */
+        }
+        eraseAlong(point, point);
+        render();
+        return;
+      }
       if (tool === 'sticker') {
         selectedText = null;
         selectedPatch = null;
         const handle = pickStickerHandle(point);
         if (handle) {
           const op = activeSticker();
+          beginHistory();
           stickerResize = {
             index: selectedSticker,
             handle,
@@ -1505,6 +1748,7 @@
         if (hit >= 0) {
           selectedSticker = bringToFront(hit);
           const op = ops[selectedSticker];
+          beginHistory();
           stickerDrag = {
             index: selectedSticker,
             startX: op.x,
@@ -1534,6 +1778,7 @@
         const handle = pickPatchHandle(point);
         if (op && handle) {
           selectedText = null;
+          beginHistory();
           patchResize = {
             index: selectedPatch,
             handle,
@@ -1551,6 +1796,7 @@
         }
         if (op && hitInside(op, point)) {
           selectedText = null;
+          beginHistory();
           patchDrag = {
             index: selectedPatch,
             startX: op.x,
@@ -1605,6 +1851,12 @@
       }
       event.preventDefault();
       event.stopPropagation();
+      if (eraseDrag) {
+        eraseAlong(eraseDrag.last, point);
+        eraseDrag.last = point;
+        render();
+        return;
+      }
       if (stickerResize) {
         const op = ops[stickerResize.index];
         if (op) {
@@ -1631,6 +1883,7 @@
           op.h = nextH;
           op.x = east ? anchorX : anchorX - nextW;
           op.y = south ? anchorY : anchorY - nextH;
+          markMutated();
           render();
         }
         return;
@@ -1642,6 +1895,7 @@
           const maxY = Math.max(0, height - op.h);
           op.x = Math.min(maxX, Math.max(0, stickerDrag.startX + (point.x - stickerDrag.originX)));
           op.y = Math.min(maxY, Math.max(0, stickerDrag.startY + (point.y - stickerDrag.originY)));
+          markMutated();
           render();
         }
         return;
@@ -1664,6 +1918,7 @@
           op.y = top;
           op.w = right - left;
           op.h = bottom - top;
+          markMutated();
           render();
         }
         return;
@@ -1675,6 +1930,7 @@
           const maxY = Math.max(0, height - op.h);
           op.x = Math.min(maxX, Math.max(0, patchDrag.startX + (point.x - patchDrag.originX)));
           op.y = Math.min(maxY, Math.max(0, patchDrag.startY + (point.y - patchDrag.originY)));
+          markMutated();
           render();
         }
         return;
@@ -1707,12 +1963,13 @@
             op.scaleX = clampScaleFactor((right - left) / natural.w);
             op.scaleY = clampScaleFactor((bottom - top) / natural.h);
           }
+          markMutated();
           render();
         }
         return;
       }
       if (!draft) return;
-      if (draft.tool === 'pen') {
+      if (draft.tool === 'pen' || draft.tool === 'highlighter') {
         const last = draft.points[draft.points.length - 1];
         if (Math.hypot(point.x - last.x, point.y - last.y) >= 1.5) draft.points.push(point);
       } else {
@@ -1732,6 +1989,14 @@
         /* 指针已释放 */
       }
       drawing = null;
+      if (eraseDrag) {
+        const hit = dragMutated;
+        eraseDrag = null;
+        commitHistory();
+        render();
+        if (hit) changed();
+        return;
+      }
       if (stickerResize) {
         const op = ops[stickerResize.index];
         if (op) {
@@ -1744,6 +2009,7 @@
           op.y = Math.min(Math.max(0, height - h), Math.round(op.y));
         }
         stickerResize = null;
+        commitHistory();
         canvas.style.cursor = '';
         render();
         changed();
@@ -1756,6 +2022,7 @@
           op.y = Math.round(op.y);
         }
         stickerDrag = null;
+        commitHistory();
         canvas.style.cursor = '';
         render();
         changed();
@@ -1771,6 +2038,7 @@
           op.h = Math.max(1, Math.round(op.h));
         }
         patchResize = null;
+        commitHistory();
         render();
         changed();
         return;
@@ -1783,12 +2051,14 @@
           op.y = Math.round(op.y);
         }
         patchDrag = null;
+        commitHistory();
         render();
         changed();
         return;
       }
       if (textDrag) {
         textDrag = null;
+        commitHistory();
         render();
         changed();
         return;
@@ -1796,7 +2066,7 @@
       const op = draft;
       draft = null;
       if (op) {
-        if (op.tool === 'pen') {
+        if (op.tool === 'pen' || op.tool === 'highlighter') {
           if (op.points.length) pushOp(op);
         } else {
           const rect = core.annotationRect(
@@ -1841,8 +2111,8 @@
     }
 
     function pushOp(op) {
+      recordHistory();
       ops.push(op);
-      redoOps = [];
       changed();
     }
 
@@ -2114,6 +2384,7 @@
       const scaleY = inputScaleY;
       removeInput();
       if (!value || !point) return;
+      recordHistory();
       if (target) {
         target.text = value;
         target.scaleX = scaleX;
@@ -2132,7 +2403,6 @@
         });
         selectedText = ops.length - 1;
       }
-      redoOps = [];
       render();
       changed();
     }
@@ -2201,12 +2471,16 @@
       return { ...op, snap: undefined, snapData: data };
     }
 
+    /** 存档/外部传入的图片 data URL 只认常见位图格式，拒绝 svg 等可执行内容 */
+    const SAFE_IMAGE_DATA = /^data:image\/(?:png|jpe?g|webp|gif);base64,/i;
+    const KNOWN_TOOLS = new Set(TOOLS.map((item) => item.id));
+
     function decodeOp(raw) {
       if (!raw || typeof raw !== 'object') return null;
       if (raw.tool === 'sticker') {
         const data = typeof raw.data === 'string' ? raw.data : '';
-        // 存档可能被改过：只认图片 data URL，坐标尺寸也必须是有效数字
-        if (!/^data:image\//i.test(data)) return null;
+        // 存档可能被改过：只认位图 data URL，坐标尺寸也必须是有效数字
+        if (!SAFE_IMAGE_DATA.test(data)) return null;
         const x = Number(raw.x);
         const y = Number(raw.y);
         const w = Number(raw.w);
@@ -2215,6 +2489,7 @@
         const img = new Image();
         img.onload = () => render();
         img.src = data;
+        trackImage(img);
         const srcW = Number(raw.srcW);
         const srcH = Number(raw.srcH);
         return {
@@ -2230,14 +2505,21 @@
           img
         };
       }
-      if (raw.tool !== 'patch') return raw;
+      if (raw.tool !== 'patch') {
+        if (!KNOWN_TOOLS.has(raw.tool)) return null;
+        if ((raw.tool === 'pen' || raw.tool === 'highlighter') && !Array.isArray(raw.points)) return null;
+        return { ...raw };
+      }
       const op = { ...raw };
       delete op.snap;
-      if (op.snapData) {
+      if (typeof op.snapData === 'string' && SAFE_IMAGE_DATA.test(op.snapData)) {
         const img = new Image();
         img.onload = () => render();
         img.src = op.snapData;
+        trackImage(img);
         op.snap = img;
+      } else {
+        delete op.snapData;
       }
       return op;
     }
@@ -2285,17 +2567,31 @@
       const restored = list.map(decodeOp).filter(Boolean);
       if (!restored.length) return;
       ops = restored;
-      redoOps = [];
+      undoStack = [];
+      redoStack = [];
+      discardHistory();
+      clearSelections();
       render();
       syncBar();
-      onChange();
+      onChange(getOps());
+    }
+
+    /** 外部直接写入操作列表（PDF 按页加载）：不触发 onChange 回写 */
+    function setOps(list) {
+      cancelTextInput();
+      ops = (Array.isArray(list) ? list : []).map(decodeOp).filter(Boolean);
+      undoStack = [];
+      redoStack = [];
+      discardHistory();
+      clearSelections();
+      draft = null;
+      drawing = null;
+      eraseDrag = null;
+      render();
+      syncBar();
     }
 
     /* ------------------------------ 导出 ------------------------------ */
-
-    function drawAll(g, source) {
-      for (const op of ops) paintOp(g, op, source);
-    }
 
     function makeCanvas(imageLike) {
       const board = document.createElement('canvas');
@@ -2307,8 +2603,10 @@
       return board;
     }
 
-    async function composeBlob() {
+    /** 把原图与标注合成到一块画布：导出、复制、笔记插图都用它 */
+    async function composeCanvas() {
       if (!width || !height) throw new Error('图片还没加载好');
+      await ready();
       const mixed = document.createElement('canvas');
       mixed.width = Math.max(1, width);
       mixed.height = Math.max(1, height);
@@ -2331,6 +2629,15 @@
       const needsPixels = ops.some((op) => op.tool === 'mosaic');
       const sourceBoard = needsPixels ? makeCanvas(source) : null;
       drawAll(g, sourceBoard);
+      return mixed;
+    }
+
+    function drawAll(g, source) {
+      for (const op of ops) paintOp(g, op, source);
+    }
+
+    async function composeBlob() {
+      const mixed = await composeCanvas();
       return new Promise((resolve, reject) => {
         try {
           mixed.toBlob((blob) => {
@@ -2387,7 +2694,7 @@
      * 拖手柄调大小对手小屏用户太费劲，给两个字号按钮一键加减更顺手。
      */
     function buildTextBar() {
-      if (textBar || !rootNode) return;
+      if (textBar || !overlayHost) return;
       const label = h('span', { class: 'rb-gip-anno-size', 'data-role': 'anno-size' });
       textBar = h('div', {
         class: 'rb-gip-anno-textbar',
@@ -2408,7 +2715,7 @@
         event.stopPropagation();
       });
       textBar.addEventListener('click', onTextBarClick);
-      rootNode.append(textBar);
+      overlayHost.append(textBar);
     }
 
     /** 图片坐标换屏幕坐标，跟着当前缩放 / 旋转走 */
@@ -2474,7 +2781,10 @@
       }
       const op = activeTextOp();
       if (!op) return;
-      op.size = Math.max(8, Math.min(maxSize, op.size + delta));
+      const next = Math.max(8, Math.min(maxSize, op.size + delta));
+      if (next === op.size) return;
+      recordHistory();
+      op.size = next;
       render();
       changed();
     }
@@ -2485,8 +2795,8 @@
         return;
       }
       if (selectedText == null) return;
+      recordHistory();
       ops.splice(selectedText, 1);
-      redoOps = [];
       selectedText = null;
       render();
       changed();
@@ -2509,7 +2819,7 @@
 
     /** 选中抠下来的块或贴图时，在它上方浮一条小工具条：贴图多一组大小调整，复制、删除共用 */
     function buildClipBar() {
-      if (clipBar || !rootNode) return;
+      if (clipBar || !overlayHost) return;
       clipBar = h('div', {
         class: 'rb-gip-anno-textbar',
         'data-role': 'anno-clipbar',
@@ -2529,7 +2839,7 @@
         event.stopPropagation();
       });
       clipBar.addEventListener('click', onClipBarClick);
-      rootNode.append(clipBar);
+      overlayHost.append(clipBar);
     }
 
     function onClipBarClick(event) {
@@ -2598,6 +2908,7 @@
         stickerDrag = null;
         stickerResize = null;
       }
+      if (tool !== 'eraser') eraseDrag = null;
       if (tool !== 'text') {
         cancelTextInput();
         selectedText = null;
@@ -2609,6 +2920,7 @@
     }
 
     function setActive(next) {
+      const prev = active;
       active = Boolean(next) && Boolean(width);
       if (bar) bar.hidden = !active;
       if (layer) layer.classList.toggle('is-editing', active);
@@ -2617,17 +2929,17 @@
       if (canvas) canvas.classList.toggle('is-drawing', Boolean(tool) && active);
       if (!active) {
         tool = null;
-        selectedText = null;
-        selectedPatch = null;
-        patchDrag = null;
-        selectedSticker = null;
-        stickerDrag = null;
-        stickerResize = null;
+        clearSelections();
+        draft = null;
+        drawing = null;
+        eraseDrag = null;
+        discardHistory();
         if (canvas) canvas.style.cursor = '';
         cancelTextInput();
         render();
         syncBar();
       }
+      if (active !== prev) onActiveChange(active);
     }
 
     function setImage(node, imageWidth, imageHeight) {
@@ -2637,28 +2949,64 @@
       width = Math.max(0, Number(imageWidth) || 0);
       height = Math.max(0, Number(imageHeight) || 0);
       ops = [];
-      redoOps = [];
+      undoStack = [];
+      redoStack = [];
+      discardHistory();
       draft = null;
       drawing = null;
-      selectedText = null;
-      selectedPatch = null;
-      patchDrag = null;
-      patchResize = null;
-      selectedSticker = null;
-      stickerDrag = null;
-      stickerResize = null;
-      textDrag = null;
+      eraseDrag = null;
+      clearSelections();
       cancelTextInput();
       if (layer) {
         layer.hidden = !width;
+        layer.classList.toggle('is-editing', active && Boolean(width));
+      }
+      if (bar) bar.hidden = !active;
+      if (canvas) {
+        canvas.classList.toggle('is-drawing', Boolean(tool) && active);
+        canvas.style.cursor = '';
       }
       // 同一张图重新打开时按存档找回标注：面板被收起不会白做
-      imageKey = imageStorageKey(image && (image.currentSrc || image.src), width, height);
+      imageKey = persist ? imageStorageKey(image && (image.currentSrc || image.src), width, height) : '';
       resizeCanvas();
       render();
       syncBar();
-      onChange();
+      onChange(getOps());
       if (imageKey) loadAnnotations(imageKey);
+    }
+
+    /** 换挂载层（PDF 重绘页面时换到新的画布容器） */
+    function setStage(next) {
+      stage = next || null;
+      if (layer && stage) {
+        if (layer.parentNode !== stage) stage.append(layer);
+        if (lastTransform) layer.style.transform = lastTransform;
+      } else if (!layer) {
+        buildLayer();
+      }
+      scheduleCanvasResize();
+      render();
+    }
+
+    /** 只更换底图，不动已有标注与历史（PDF 缩放重绘后替换页面图像） */
+    function setSource(node, imageWidth, imageHeight) {
+      image = node || null;
+      const nextW = Number(imageWidth);
+      const nextH = Number(imageHeight);
+      if (Number.isFinite(nextW) && nextW > 0) width = nextW;
+      if (Number.isFinite(nextH) && nextH > 0) height = nextH;
+      displaySourceCache = null;
+      displaySourceFor = null;
+      pickBoard = null;
+      imageSession += 1;
+      if (layer) layer.hidden = !width;
+      resizeCanvas();
+      render();
+      syncBar();
+    }
+
+    function commitEditing() {
+      if (input) commitTextInput();
     }
 
     function setTransform(css) {
@@ -2682,21 +3030,28 @@
     }
 
     function undo() {
-      if (!ops.length) return;
-      redoOps.push(ops.pop());
-      selectedText = null;
-      selectedPatch = null;
-      selectedSticker = null;
+      if (!undoStack.length) return;
+      cancelTextInput();
+      redoStack.push(snapshotOps());
+      ops = undoStack.pop();
+      clearSelections();
+      draft = null;
+      drawing = null;
+      eraseDrag = null;
       render();
       changed();
     }
 
     function redo() {
-      if (!redoOps.length) return;
-      ops.push(redoOps.pop());
-      selectedText = null;
-      selectedPatch = null;
-      selectedSticker = null;
+      if (!redoStack.length) return;
+      cancelTextInput();
+      undoStack.push(snapshotOps());
+      if (undoStack.length > MAX_HISTORY) undoStack.shift();
+      ops = redoStack.pop();
+      clearSelections();
+      draft = null;
+      drawing = null;
+      eraseDrag = null;
       render();
       changed();
     }
@@ -2704,17 +3059,21 @@
     function clear() {
       if (!ops.length) return;
       cancelTextInput();
+      recordHistory();
       ops = [];
-      redoOps = [];
-      selectedText = null;
-      selectedPatch = null;
-      selectedSticker = null;
+      clearSelections();
       render();
       changed();
     }
 
     function handleKeyDown(event) {
       if (!active) return false;
+      const target = event.target;
+      const tag = target && target.tagName;
+      // 焦点在别的输入框（如阅读页搜索框、弹窗表单）时不抢快捷键
+      if (input !== target && (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (target && target.isContentEditable))) {
+        return false;
+      }
       // 正在输入文字时按键归输入框，只把 Esc 抢回来（取消这次输入）
       if (input && event.target === input) {
         if (event.key === 'Escape') {
@@ -2745,7 +3104,7 @@
         redo();
         return true;
       }
-      if (mod && key === 's') {
+      if (mod && key === 's' && actionCfg.save) {
         // Ctrl+S 直接存 PNG，别让浏览器弹出“网页另存为”
         event.preventDefault();
         void saveImage();
@@ -2805,8 +3164,8 @@
       }
       if ((event.key === 'Delete' || event.key === 'Backspace') && selectedText != null) {
         event.preventDefault();
+        recordHistory();
         ops.splice(selectedText, 1);
-        redoOps = [];
         selectedText = null;
         render();
         changed();
@@ -2842,6 +3201,7 @@
       const nextX = Math.round(Math.min(maxX, Math.max(0, op.x + dx)));
       const nextY = Math.round(Math.min(maxY, Math.max(0, op.y + dy)));
       if (nextX === op.x && nextY === op.y) return;
+      recordHistory();
       op.x = nextX;
       op.y = nextY;
       render();
@@ -2882,15 +3242,14 @@
       ctx = null;
       image = null;
       ops = [];
-      redoOps = [];
+      undoStack = [];
+      redoStack = [];
+      discardHistory();
       draft = null;
       drawing = null;
-      patchDrag = null;
-      patchResize = null;
-      selectedPatch = null;
-      selectedSticker = null;
-      stickerDrag = null;
-      stickerResize = null;
+      eraseDrag = null;
+      clearSelections();
+      pendingImages.clear();
       imageKey = '';
       pickBoard = null;
       displaySourceCache = null;
@@ -2910,13 +3269,20 @@
 
     return {
       setImage,
+      setSource,
+      setStage,
       setTransform,
       setTool,
       setActive,
+      commitEditing,
       handleKeyDown,
       undo,
       redo,
       clear,
+      getOps,
+      setOps,
+      ready,
+      composeCanvas,
       composeBlob,
       destroy,
       isActive: () => active,
