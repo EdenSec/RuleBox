@@ -85,26 +85,33 @@ function withSettingsLock(task) {
 async function writeSettingsObject(settings) {
   // 拒绝非对象写入：避免上游误传 undefined / 字符串时被 mergeSettings 当成
   // “全新配置”整体重置，把本机保存的 API Key 等设置清空
-  if (!settings || typeof settings !== 'object') throw new Error('设置数据无效');
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings)) throw new Error('设置数据无效');
   const merged = mergeSettings(settings);
   await setItems({ [STORAGE_KEYS.settings]: merged });
   return merged;
 }
 
-/** 保存设置（自动补全默认字段） */
-export function saveSettings(settings) {
-  return withSettingsLock(() => writeSettingsObject(settings));
-}
-
-/**
- * 局部更新设置。
- * 本页内用串行队列消除并发，跨页面靠 settings 写锁：连续快速切换多个开关时，
- * 若并发执行会互相覆盖，导致部分修改丢失。
- */
+// 同一页面的全量写入、局部更新、导入和重置按调用顺序执行，跨页面仍使用同一把锁。
 let settingsWriteQueue = Promise.resolve();
 
+function queueSettingsWrite(task) {
+  const run = () => withSettingsLock(task);
+  const result = settingsWriteQueue.then(run, run);
+  // 队列不因单次失败而中断
+  settingsWriteQueue = result.then(
+    () => undefined,
+    () => undefined
+  );
+  return result;
+}
+
+/** 保存设置（自动补全默认字段） */
+export function saveSettings(settings) {
+  return queueSettingsWrite(() => writeSettingsObject(settings));
+}
+
 export function patchSettings(updater) {
-  const run = () => withSettingsLock(async () => {
+  return queueSettingsWrite(async () => {
     const current = await getSettings();
     if (typeof updater !== 'function') return writeSettingsObject({ ...current, ...updater });
 
@@ -116,19 +123,18 @@ export function patchSettings(updater) {
     const result = updater(draft);
     return writeSettingsObject(result && typeof result === 'object' ? result : draft);
   });
-  const result = settingsWriteQueue.then(run, run);
-  // 队列不因单次失败而中断
-  settingsWriteQueue = result.then(
-    () => undefined,
-    () => undefined
-  );
-  return result;
 }
 
-/** 收藏 */
+/** 收藏既有字符串键，也有旧版本的 { key } 记录。 */
+function isFavorite(entry) {
+  const key = typeof entry === 'string' ? entry : entry?.key;
+  return typeof key === 'string' && Boolean(key.trim());
+}
+
 export async function getFavorites() {
   const data = await getItems(STORAGE_KEYS.favorites);
-  return Array.isArray(data[STORAGE_KEYS.favorites]) ? data[STORAGE_KEYS.favorites] : [];
+  const list = data[STORAGE_KEYS.favorites];
+  return Array.isArray(list) ? list.filter(isFavorite) : [];
 }
 
 export async function setFavorites(list) {
@@ -453,6 +459,36 @@ export function validateConfig(payload) {
   if (!payload.settings || typeof payload.settings !== 'object' || Array.isArray(payload.settings)) {
     return { ok: false, message: '缺少 settings 字段' };
   }
+  if (payload.version !== undefined && payload.version !== 1) {
+    return { ok: false, message: '暂不支持该配置文件版本' };
+  }
+  const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+  for (const key of ['ui', 'features', 'ai', 'limits', 'search', 'tools', 'translate']) {
+    if (payload.settings[key] !== undefined && !isObject(payload.settings[key])) {
+      return { ok: false, message: `设置分组 ${key} 格式无效` };
+    }
+  }
+  const profiles = payload.settings.ai?.profiles;
+  if (profiles !== undefined && (!Array.isArray(profiles) || !profiles.every(isObject))) {
+    return { ok: false, message: 'AI 档案列表格式无效' };
+  }
+  const favorites = payload.favorites;
+  if (favorites !== undefined && (!Array.isArray(favorites) || !favorites.every(isFavorite))) {
+    return { ok: false, message: '收藏列表格式无效' };
+  }
+  if (payload.variables !== undefined && !isObject(payload.variables)) {
+    return { ok: false, message: '变量记忆格式无效' };
+  }
+  if (payload.custom !== undefined && !isObject(payload.custom)) {
+    return { ok: false, message: '自定义数据格式无效' };
+  }
+  const limit = DEFAULT_SETTINGS.limits.maxCustomItems;
+  for (const [key, label] of [['platforms', '自定义平台'], ['items', '自定义条目']]) {
+    const list = payload.custom?.[key];
+    if (list === undefined) continue;
+    if (!Array.isArray(list) || !list.every(isObject)) return { ok: false, message: `${label}格式无效` };
+    if (list.length > limit) return { ok: false, message: `${label}超出上限（${limit} 条）` };
+  }
   return { ok: true };
 }
 
@@ -464,31 +500,20 @@ export async function applyConfig(payload) {
   // 配置文件不能自行调大导入限额或绕过下一次校验。
   settings.limits = structuredClone(DEFAULT_SETTINGS.limits);
 
-  // 自定义平台 / 条目来自外部文件，先剔除非对象元素并按上限截断，
-  // 避免一份构造过的配置把平台下拉与检索库撑爆
-  const customLimit = Number(settings.limits?.maxCustomItems) || 500;
-  const importedCustom = payload.custom && typeof payload.custom === 'object' ? payload.custom : {};
-  const customPlatforms = Array.isArray(importedCustom.platforms)
-    ? importedCustom.platforms.filter((item) => item && typeof item === 'object').slice(0, customLimit)
-    : [];
-  const customItems = Array.isArray(importedCustom.items)
-    ? importedCustom.items.filter((item) => item && typeof item === 'object').slice(0, customLimit)
-    : [];
-
-  await withSettingsLock(() => setItems({
+  await queueSettingsWrite(() => setItems({
     [STORAGE_KEYS.settings]: settings,
     [STORAGE_KEYS.favorites]: Array.isArray(payload.favorites) ? payload.favorites : [],
     [STORAGE_KEYS.variables]: transferVariables(payload.variables),
     [STORAGE_KEYS.custom]: {
-      platforms: customPlatforms,
-      items: customItems
+      platforms: payload.custom?.platforms ?? [],
+      items: payload.custom?.items ?? []
     }
   }));
 
   return settings;
 }
 
-/** 重置全部数据 */
+/** 仅重置面板存储，保留独立的笔记与阅读数据库。 */
 export async function resetAll() {
-  await removeItems(Object.values(STORAGE_KEYS));
+  await queueSettingsWrite(() => removeItems(Object.values(STORAGE_KEYS)));
 }

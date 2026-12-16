@@ -57,6 +57,7 @@ const state = {
 
 let statusTimer = null;
 let profileTimer = null;
+let replacingSettings = false;
 let ignoreCustomUntil = 0;
 let initialized = false;
 let currentSection = 'general';
@@ -106,6 +107,7 @@ function isExtensionContextAlive() {
 
 /** 局部更新设置并同步到 state（updater 修改的是克隆对象，不会污染 state） */
 async function updateSettings(mutator, { silent = false } = {}) {
+  if (replacingSettings) return null;
   try {
     const saved = await patchSettings((draft) => {
       mutator(draft);
@@ -412,10 +414,9 @@ async function saveProfileNow() {
 
 /** 立即落盘表单中未保存的档案值（切分区 / 切档案 / 导出前调用） */
 async function flushProfileForm() {
-  if (profileTimer) {
-    clearTimeout(profileTimer);
-    profileTimer = null;
-  }
+  if (!profileTimer || replacingSettings) return;
+  clearTimeout(profileTimer);
+  profileTimer = null;
   const current = currentProfile();
   if (!current) return;
   const profile = collectProfileForm(current);
@@ -702,6 +703,25 @@ async function handleExport() {
   }
 }
 
+// 只在用户确认后丢弃尚未提交的旧表单任务，防止离开页面时写回已被替换的设置。
+function beginSettingsReplacement() {
+  replacingSettings = true;
+  document.body.inert = true;
+  clearTimeout(profileTimer);
+  profileTimer = null;
+  saveSystemPrompt.cancel();
+  saveSystemAppend.cancel();
+  for (const timers of [cyberKeyTimers, toolsKeyTimers, translateFieldTimers]) {
+    for (const timer of timers.values()) clearTimeout(timer);
+    timers.clear();
+  }
+}
+
+function endSettingsReplacement() {
+  document.body.inert = false;
+  replacingSettings = false;
+}
+
 async function handleImport(file) {
   const maxBytes = Number(state.settings?.limits?.maxImportBytes) || 512000;
   if (file.size > maxBytes) {
@@ -721,12 +741,6 @@ async function handleImport(file) {
     return;
   }
 
-  const maxItems = Number(state.settings?.limits?.maxCustomItems) || 500;
-  if ((payload.custom?.items?.length || 0) > maxItems) {
-    toast(`自定义条目超出上限（${maxItems} 条）`, 'danger');
-    return;
-  }
-
   const ok = await confirmDialog({
     title: '导入配置',
     message: '导入会覆盖当前设置、自定义平台与条目、收藏与变量记忆；API Key 需要重新填写。确定继续吗？',
@@ -735,6 +749,7 @@ async function handleImport(file) {
   });
   if (!ok) return;
 
+  beginSettingsReplacement();
   try {
     await applyConfig(payload);
     state.settings = await getSettings();
@@ -761,22 +776,27 @@ async function handleImport(file) {
   } catch (err) {
     console.error('[RuleBox] 导入失败', err);
     toast(`导入失败：${err?.message || '未知错误'}`, 'danger');
+  } finally {
+    endSettingsReplacement();
   }
 }
 
 async function handleReset() {
   const ok = await confirmDialog({
-    title: '重置全部本地数据',
-    message: '将删除设置、API Key、收藏、最近使用、变量记忆、自定义平台与条目。操作不可撤销，确定继续吗？',
+    title: '重置设置和面板数据',
+    message: '将删除设置、API Key、收藏、变量、自定义数据、AI 对话和查询记录等面板数据。笔记和 PDF 阅读数据会保留。操作不可撤销，确定继续吗？',
     confirmText: '重置',
     danger: true
   });
   if (!ok) return;
+  beginSettingsReplacement();
   try {
     await resetAll();
+    notifyBackground();
     toast('已重置，即将刷新页面…', 'success');
     setTimeout(() => location.reload(), 600);
   } catch (err) {
+    endSettingsReplacement();
     console.error('[RuleBox] 重置失败', err);
     toast(`重置失败：${err?.message || '未知错误'}`, 'danger');
   }
@@ -1861,6 +1881,7 @@ const saveSystemAppend = debounce(() => {
 
 /** 离开页面或导出前把提示词、追加要求与当前档案立即落盘，避免防抖窗口内的输入丢失 */
 async function flushAiDrafts() {
+  if (replacingSettings) return;
   saveSystemPrompt.cancel();
   saveSystemAppend.cancel();
   const promptInput = $('#opt-ai-system-prompt');
