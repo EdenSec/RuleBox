@@ -13,6 +13,24 @@ store/
 *.p12
 *.pfx
 *.key
+.uploads/
+*.har
+*.p8
+*.jks
+*.keystore
+*.kdbx
+*.ppk
+*.crx
+*.netlog
+.npmrc
+.netrc
+cookies.txt
+cookies.json
+credentials.json
+secrets.json
+rulebox-config-*.json
+rulebox-cyber-*
+*.local.json
 
 # 本地工具与编辑器
 .screenshots/
