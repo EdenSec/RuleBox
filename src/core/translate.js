@@ -225,16 +225,26 @@ function glossaryKey(value) {
   return String(value || '').toLowerCase().replace(/\s+/g, ' ').trim();
 }
 
+/** 数学占位符（括号形态或标签形态）的统一识别，术语保护时要原样跳过 */
+const PROTECTED_MATH_TOKEN = /(?:<\s*x\b[^>]*?\bid\s*=\s*["']?\s*m?(\d+)\s*["']?[^>]*?\/?\s*>|⟦M\d+⟧)/gi;
+
+/** 与 restoreGlossary 配对：同时识别括号占位符与标签占位符 */
+const GLOSSARY_MARKER_ANY = /(?:<\s*g\b[^>]*?\bid\s*=\s*["']?\s*(\d+)\s*["']?[^>]*?\/?\s*>|[⟦【[]\s*G\s*(\d+)\s*[⟧】\]])/gi;
+
 /**
- * 术语占位保护：把原文里命中的术语替换成 ⟦G1⟧ 这样的占位符，翻译后再还原成术语表指定的译名。
- * 这样模型即使想改写术语也无从下手；已有数学占位符 ⟦M#⟧ 原样跳过，避免误伤公式。
+ * 术语占位保护：把原文里命中的术语替换成占位符，翻译后再还原成术语表指定的译名。
+ * style 默认是 ⟦G1⟧，适合 AI 与在线引擎；本地内置模型改用标签式 <g id="1"/> 更稳。
+ * 已有数学占位符（⟦M#⟧ 或 <x id="1"/>）原样跳过，避免误伤公式。
  */
-export function protectGlossary(text, glossary) {
+export function protectGlossary(text, glossary, { style = 'bracket' } = {}) {
   const value = String(text || '');
-  const list = normalizeGlossary(glossary);
+  const list = normalizeGlossary(glossary, 240);
   if (!list.length || !value) return { text: value, tokens: [] };
 
-  const entries = list.map((item, index) => ({ ...item, marker: `⟦G${index + 1}⟧` }));
+  const entries = list.map((item, index) => ({
+    ...item,
+    marker: style === 'tag' ? `<g id="${index + 1}"/>` : `⟦G${index + 1}⟧`
+  }));
   const byKey = new Map(entries.map((item) => [glossaryKey(item.term), item]));
   // 长术语优先，避免短术语先命中把长术语拆碎
   const alternatives = entries
@@ -247,21 +257,271 @@ export function protectGlossary(text, glossary) {
       return `${prefix}(?:${body})${suffix}`;
     });
   const pattern = new RegExp(alternatives.join('|'), 'gi');
-  const parts = value.split(/(⟦M\d+⟧)/g).map((part) => {
-    if (/^⟦M\d+⟧$/.test(part)) return part;
+  const mathSplit = new RegExp(`(${PROTECTED_MATH_TOKEN.source})`, 'gi');
+  const mathToken = new RegExp(`^(?:${PROTECTED_MATH_TOKEN.source})$`, 'i');
+  const parts = value.split(mathSplit).map((part) => {
+    if (!part) return part;
+    if (mathToken.test(part)) return part;
     return part.replace(pattern, (match) => byKey.get(glossaryKey(match))?.marker || match);
   });
   return { text: parts.join(''), tokens: entries.map((item) => item.target) };
 }
 
-/** 还原术语占位符：允许模型在占位符内部加空格、改大小写或换用常见括号 */
+/** 文本里出现的术语占位符序号（括号形态与标签形态都算） */
+export function glossaryMarkerOrder(text) {
+  const order = [];
+  for (const match of String(text || '').matchAll(new RegExp(GLOSSARY_MARKER_ANY.source, 'gi'))) {
+    order.push(Number(match[1] || match[2]));
+  }
+  return order;
+}
+
+/**
+ * 译文里的术语占位符是否完整：每个序号的出现次数必须与受保护原文一致。
+ * 允许译文调整语序（术语位置会变化），但不允许丢失、重复或凭空多出占位符。
+ */
+export function glossaryMarkersIntact(source, translated) {
+  const expected = glossaryMarkerOrder(source);
+  if (!expected.length) return true;
+  const actual = glossaryMarkerOrder(translated);
+  if (actual.length !== expected.length) return false;
+  const counts = new Map();
+  for (const value of expected) counts.set(value, (counts.get(value) || 0) + 1);
+  for (const value of actual) counts.set(value, (counts.get(value) || 0) - 1);
+  for (const value of counts.values()) if (value !== 0) return false;
+  return true;
+}
+
+/** 还原术语占位符：允许模型在占位符内部加空格、改大小写、换用常见括号或标签 */
 export function restoreGlossary(text, tokens) {
   const list = Array.isArray(tokens) ? tokens : [];
   if (!list.length) return String(text || '');
-  return String(text || '').replace(/[⟦【[]\s*G\s*(\d+)\s*[⟧】\]]/gi, (whole, index) => {
-    const value = list[Number(index) - 1];
-    return value === undefined ? '' : value;
-  });
+  return String(text || '').replace(
+    new RegExp(GLOSSARY_MARKER_ANY.source, 'gi'),
+    (whole, tagIndex, bracketIndex) => {
+      const value = list[Number(tagIndex || bracketIndex) - 1];
+      return value === undefined ? '' : value;
+    }
+  );
+}
+
+/**
+ * 内置学术术语表：数学、范畴论、形式化方法与计算机理论论文里的多义词，
+ * 内置本地模型只看单句时极易按日常词义直译（episode→剧集、fiber→光纤、map→地图、case→案例），
+ * 这里固定常见译法，配合占位保护把指定译名原样写回。
+ * 仅在学术模式启用（PDF 对照阅读显式开启，或文本命中足够的学术信号），不影响通用翻译。
+ */
+export const ACADEMIC_GLOSSARY = [
+  { term: 'Grothendieck construction', target: 'Grothendieck 构造' },
+  { term: 'Grothendieck fibration', target: 'Grothendieck 纤维化' },
+  { term: 'Kan extension', target: 'Kan 扩张' },
+  { term: 'spatiotemporal composability', target: '时空可组合性' },
+  { term: 'programming paradigm', target: '编程范式' },
+  { term: 'recovery exactness', target: '恢复精确性' },
+  { term: 'natural transformation', target: '自然变换' },
+  { term: 'natural transformations', target: '自然变换' },
+  { term: 'commutative diagram', target: '交换图' },
+  { term: 'commutative diagrams', target: '交换图' },
+  { term: 'fiber functor', target: '纤维函子' },
+  { term: 'fiber functors', target: '纤维函子' },
+  { term: 'action fibration', target: '作用纤维化' },
+  { term: 'action fibrations', target: '作用纤维化' },
+  { term: 'monoidal category', target: '幺半范畴' },
+  { term: 'monoidal categories', target: '幺半范畴' },
+  { term: 'simplicial set', target: '单纯集' },
+  { term: 'simplicial sets', target: '单纯集' },
+  { term: 'index set', target: '指标集' },
+  { term: 'index sets', target: '指标集' },
+  { term: 'control field', target: '控制字段' },
+  { term: 'control fields', target: '控制字段' },
+  { term: 'empty table', target: '空表' },
+  { term: 'empty tables', target: '空表' },
+  { term: 'fibration', target: '纤维化' },
+  { term: 'fibrations', target: '纤维化' },
+  { term: 'fiber', target: '纤维' },
+  { term: 'fibers', target: '纤维' },
+  { term: 'fibre', target: '纤维' },
+  { term: 'fibres', target: '纤维' },
+  { term: 'episode', target: '片段' },
+  { term: 'episodes', target: '片段' },
+  { term: 'functor', target: '函子' },
+  { term: 'functors', target: '函子' },
+  { term: 'category', target: '范畴' },
+  { term: 'categories', target: '范畴' },
+  { term: 'morphism', target: '态射' },
+  { term: 'morphisms', target: '态射' },
+  { term: 'isomorphism', target: '同构' },
+  { term: 'isomorphisms', target: '同构' },
+  { term: 'epimorphism', target: '满态射' },
+  { term: 'epimorphisms', target: '满态射' },
+  { term: 'monomorphism', target: '单态射' },
+  { term: 'monomorphisms', target: '单态射' },
+  { term: 'endomorphism', target: '自同态' },
+  { term: 'endomorphisms', target: '自同态' },
+  { term: 'automorphism', target: '自同构' },
+  { term: 'automorphisms', target: '自同构' },
+  { term: 'adjunction', target: '伴随' },
+  { term: 'adjunctions', target: '伴随' },
+  { term: 'left adjoint', target: '左伴随' },
+  { term: 'right adjoint', target: '右伴随' },
+  { term: 'adjoint', target: '伴随' },
+  { term: 'monad', target: '单子' },
+  { term: 'monads', target: '单子' },
+  { term: 'colimit', target: '余极限' },
+  { term: 'colimits', target: '余极限' },
+  { term: 'limit', target: '极限' },
+  { term: 'limits', target: '极限' },
+  { term: 'pullback', target: '拉回' },
+  { term: 'pullbacks', target: '拉回' },
+  { term: 'pushout', target: '推出' },
+  { term: 'pushouts', target: '推出' },
+  { term: 'simplex', target: '单纯形' },
+  { term: 'simplices', target: '单纯形' },
+  { term: 'simplicial', target: '单纯' },
+  { term: 'monoidal', target: '幺半' },
+  { term: 'monoid', target: '幺半群' },
+  { term: 'monoids', target: '幺半群' },
+  { term: 'tensor', target: '张量' },
+  { term: 'tensors', target: '张量' },
+  { term: 'lax', target: '松弛' },
+  { term: 'presheaf', target: '预层' },
+  { term: 'presheaves', target: '预层' },
+  { term: 'map', target: '映射' },
+  { term: 'maps', target: '映射' },
+  { term: 'case', target: '情况' },
+  { term: 'cases', target: '情况' },
+  { term: 'step', target: '步骤' },
+  { term: 'steps', target: '步骤' },
+  { term: 'table', target: '表' },
+  { term: 'tables', target: '表' },
+  { term: 'entry', target: '条目' },
+  { term: 'entries', target: '条目' },
+  { term: 'index', target: '指标' },
+  { term: 'indices', target: '指标' },
+  { term: 'instantiation', target: '实例化' },
+  { term: 'instantiations', target: '实例化' },
+  { term: 'accumulator', target: '累加器' },
+  { term: 'accumulators', target: '累加器' },
+  { term: 'declaration', target: '声明' },
+  { term: 'declarations', target: '声明' },
+  { term: 'premise', target: '前提' },
+  { term: 'premises', target: '前提' },
+  { term: 'witness', target: '见证' },
+  { term: 'witnesses', target: '见证' },
+  { term: 'theorem', target: '定理' },
+  { term: 'theorems', target: '定理' },
+  { term: 'lemma', target: '引理' },
+  { term: 'lemmas', target: '引理' },
+  { term: 'lemmata', target: '引理' },
+  { term: 'proof', target: '证明' },
+  { term: 'proofs', target: '证明' },
+  { term: 'definition', target: '定义' },
+  { term: 'definitions', target: '定义' },
+  { term: 'proposition', target: '命题' },
+  { term: 'propositions', target: '命题' },
+  { term: 'corollary', target: '推论' },
+  { term: 'corollaries', target: '推论' },
+  { term: 'remark', target: '注记' },
+  { term: 'remarks', target: '注记' },
+  { term: 'notation', target: '记号' },
+  { term: 'object', target: '对象' },
+  { term: 'objects', target: '对象' },
+  { term: 'equivalence', target: '等价' },
+  { term: 'equivalences', target: '等价' },
+  { term: 'composition', target: '复合' },
+  { term: 'diagram', target: '图表' },
+  { term: 'diagrams', target: '图表' },
+  { term: 'variable', target: '变量' },
+  { term: 'variables', target: '变量' },
+  { term: 'equation', target: '等式' },
+  { term: 'equations', target: '等式' },
+  { term: 'formula', target: '公式' },
+  { term: 'formulas', target: '公式' },
+  { term: 'element', target: '元素' },
+  { term: 'elements', target: '元素' },
+  { term: 'subset', target: '子集' },
+  { term: 'subsets', target: '子集' },
+  { term: 'polynomial', target: '多项式' },
+  { term: 'polynomials', target: '多项式' },
+  { term: 'matrix', target: '矩阵' },
+  { term: 'matrices', target: '矩阵' },
+  { term: 'vector', target: '向量' },
+  { term: 'vectors', target: '向量' },
+  { term: 'boundary', target: '边界' },
+  { term: 'boundaries', target: '边界' },
+  { term: 'interface', target: '接口' },
+  { term: 'interfaces', target: '接口' },
+  { term: 'graph', target: '图' },
+  { term: 'graphs', target: '图' },
+  { term: 'vertex', target: '顶点' },
+  { term: 'vertices', target: '顶点' },
+  { term: 'path', target: '路径' },
+  { term: 'paths', target: '路径' },
+  { term: 'node', target: '节点' },
+  { term: 'nodes', target: '节点' }
+];
+
+/**
+ * 判断文本是否像学术论文：靠可核验的术语信号而不是固定比例，至少命中 3 个信号，
+ * 或命中 2 个信号且其中包含范畴论/形式化方法的高辨识度术语。
+ * 普通安全文档、网页正文不会误触发。
+ */
+export function looksLikeAcademic(text) {
+  const value = String(text || '');
+  if (!value) return false;
+  const patterns = [
+    ['theorem', /\btheorems?\b/i],
+    ['lemma', /\blemma(?:s|ta)?\b/i],
+    ['proof', /\bproofs?\b/i],
+    ['definition', /\bdefinitions?\b/i],
+    ['proposition', /\bpropositions?\b/i],
+    ['corollary', /\bcorollar(?:y|ies)\b/i],
+    ['functor', /\bfunctors?\b/i],
+    ['category', /\bcategor(?:y|ies)\b/i],
+    ['morphism', /\bmorphisms?\b/i],
+    ['simplicial', /\bsimplic(?:ial|es|ex)\b/i],
+    ['fibration', /\bfibration?s?\b/i],
+    ['adjunction', /\badjunctions?\b/i],
+    ['monad', /\bmonads?\b/i],
+    ['isomorphism', /\bisomorphisms?\b/i],
+    ['commutative', /\bcommutative\s+diagrams?\b/i],
+    ['monoidal', /\bmonoidal\b/i],
+    ['paper', /\b(?:in\s+this\s+paper|we\s+prove|we\s+show|arxiv)\b/i]
+  ];
+  const hits = new Set();
+  for (const [name, pattern] of patterns) {
+    if (pattern.test(value)) hits.add(name);
+  }
+  if (hits.size >= 3) return true;
+  const strong = ['functor', 'category', 'morphism', 'simplicial', 'fibration', 'adjunction', 'monad', 'isomorphism'];
+  return hits.size >= 2 && strong.some((name) => hits.has(name));
+}
+
+/**
+ * 解析本次翻译要用的术语表：
+ * - academic 未显式指定时，按文本信号自动判断；
+ * - 学术模式且目标语言是中文时，把内置学术术语表合并进来，用户自定义术语优先。
+ */
+export function resolveTranslationGlossary(text, glossary = null, academic) {
+  const list = normalizeGlossary(glossary, 240);
+  const useAcademic = typeof academic === 'boolean' ? academic : looksLikeAcademic(text);
+  if (!useAcademic) return { academic: false, glossary: list };
+  const seen = new Set(list.map((item) => glossaryKey(item.term)));
+  const merged = list.slice();
+  for (const item of ACADEMIC_GLOSSARY) {
+    const key = glossaryKey(item.term);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push(item);
+  }
+  return { academic: true, glossary: normalizeGlossary(merged, 300) };
+}
+
+/** 提示词里的术语表只保留原文实际出现的条目，避免每次请求都塞入整张术语表 */
+function relevantGlossary(text, glossary) {
+  const source = String(text || '').toLowerCase().replace(/\s+/g, ' ');
+  if (!source) return [];
+  return (glossary || []).filter((item) => source.includes(String(item.term || '').toLowerCase()));
 }
 
 /** 较长的原文与译文完全一致时，提示可能存在未翻译段落；只记录长度，不记录原文 */
@@ -272,10 +532,14 @@ export function looksUntranslated(original, translated, minLength = 40) {
   return source === target;
 }
 
-/** 校验并还原单个批量翻译结果：空译文或公式占位符不完整都算失败，交给调用方回退 */
-export function resolveBatchPart(part, tokens, glossaryTokens) {
+/**
+ * 校验并还原单个批量翻译结果：空译文、公式占位符不完整或术语占位符丢失都算失败，交给调用方回退。
+ * glossarySource 是术语保护后的原文，传入时会核对每个术语占位符是否都还在。
+ */
+export function resolveBatchPart(part, tokens, glossaryTokens, glossarySource = '') {
   if (!String(part || '').trim()) return { ok: false, text: '' };
   if (!placeholdersIntact(part, Array.isArray(tokens) ? tokens.length : 0)) return { ok: false, text: '' };
+  if (glossarySource && !glossaryMarkersIntact(glossarySource, part)) return { ok: false, text: '' };
   return { ok: true, text: restoreGlossary(restoreMath(part, tokens || []), glossaryTokens) };
 }
 
@@ -382,17 +646,30 @@ function splitSentenceChunks(text) {
 }
 
 /**
- * 单块本地翻译：先整块翻（公式换成标签式占位符，内置模型能稳定保留），
- * 标签被丢掉或改乱时按句重试，仍失败才退回「按数学片段切开、只翻正文片段」。
+ * 受保护翻译：公式换成标签式占位符、术语换成术语标签占位符，
+ * 两者都完整保留才还原；任一被丢掉或改乱就判失败，交给上层降级处理。
+ */
+async function translatePieceSafely(translator, text, glossary) {
+  const mathGuard = protectMath(text, 'tag');
+  const termGuard = protectGlossary(mathGuard.text, glossary, { style: 'tag' });
+  const translated = await translateChunkSafe(translator, termGuard.text);
+  if (!placeholdersIntact(translated, mathGuard.tokens.length)) return { ok: false, text: '' };
+  if (!glossaryMarkersIntact(termGuard.text, translated)) return { ok: false, text: '' };
+  return {
+    ok: true,
+    text: restoreGlossary(restoreMath(translated, mathGuard.tokens), termGuard.tokens)
+  };
+}
+
+/**
+ * 单块本地翻译：先整块翻（公式与术语都换成标签式占位符，内置模型能稳定保留），
+ * 任一占位符被丢掉或改乱时按句重试，仍失败才退回「按数学片段切开、只翻正文片段」。
  * 逐个数学片段翻译会把一句话拆成十几个碎块，既慢又容易丢失上下文，
  * 因此只在整块、按句都失败时才走最后一步。
  */
-async function translateChunkWithMath(translator, chunk) {
-  const guarded = protectMath(chunk, 'tag');
-  const translated = await translateChunkSafe(translator, guarded.text);
-  if (placeholdersIntact(translated, guarded.tokens.length)) {
-    return restoreMath(translated, guarded.tokens);
-  }
+async function translateChunkWithMath(translator, chunk, glossary = null) {
+  const whole = await translatePieceSafely(translator, chunk, glossary);
+  if (whole.ok) return whole.text;
 
   const sentences = splitSentenceChunks(chunk);
   if (sentences.length > 1) {
@@ -406,18 +683,17 @@ async function translateChunkWithMath(translator, chunk) {
       const lead = sentence.match(/^\s*/)?.[0] || '';
       const trail = sentence.match(/\s*$/)?.[0] || '';
       const piece = sentence.trim();
-      const guard = protectMath(piece, 'tag');
-      const result = await translateChunkSafe(translator, guard.text);
-      if (guard.tokens.length && !placeholdersIntact(result, guard.tokens.length)) {
+      const result = await translatePieceSafely(translator, piece, glossary);
+      if (!result.ok) {
         recovered = false;
         break;
       }
-      translatedSentences.push(`${lead}${restoreMath(result, guard.tokens).trim()}${trail}`);
+      translatedSentences.push(`${lead}${result.text.trim()}${trail}`);
     }
     if (recovered) return translatedSentences.join('');
   }
 
-  return translateSegmentsLocally(translator, chunk);
+  return translateSegmentsLocally(translator, chunk, glossary);
 }
 
 /** 片段里是否有需要翻译的字母：纯空白、运算符、数字不送翻译，避免符号被引擎改写 */
@@ -426,7 +702,7 @@ export function hasTranslatableLetters(text) {
 }
 
 /** 按片段翻：数学片段与纯符号原样保留，只把含字母的正文片段送去翻译 */
-async function translateSegmentsLocally(translator, chunk) {
+async function translateSegmentsLocally(translator, chunk, glossary = null) {
   const parts = splitMathSegments(chunk);
   const translations = [];
   for (const part of parts) {
@@ -438,7 +714,8 @@ async function translateSegmentsLocally(translator, chunk) {
       translations.push(piece);
       continue;
     }
-    translations.push(await translateChunkSafe(translator, piece));
+    const guarded = await translatePieceSafely(translator, piece, glossary);
+    translations.push(guarded.ok ? guarded.text : await translateChunkSafe(translator, piece));
   }
   return joinMathSegments(parts, translations);
 }
@@ -471,20 +748,41 @@ export function polishChineseTranslation(text) {
 }
 
 /**
+ * 学术中文润色：句首的 Let x ... 在内置模型里常被直译成“让 x”，改成数学论文惯用的“设 x”。
+ * 只在句首（行首或中文句末标点之后）且后面紧跟拉丁/希腊/数学字母时替换，不碰“让步”“让位”这类普通词。
+ */
+export function polishAcademicChinese(text) {
+  const value = String(text || '');
+  if (!value) return '';
+  const token = `[A-Za-z0-9\\u0370-\\u03ff\\u1d00-\\u1dbf\\u2070-\\u209f\\u{1d400}-\\u{1d7ff}]`;
+  // 句界同时认中文标点与英文标点：英译中时句号未必已经替换成中文句号
+  const regex = new RegExp(`(^|[。；：，、!！?？.,;:\\n]\\s*)让\\s*(?=${token})`, 'gu');
+  return value.replace(regex, '$1设 ');
+}
+
+/**
  * 本地翻译。
  * onChunk 会在每块完成后回调，便于边翻译边渲染（长文本不必等全部结束）。
  * 本地 translate() 不支持 AbortSignal，因此在每块开始前检查一次取消状态。
+ * academic 为 true 时启用内置学术术语表与学术润色；不传时按文本信号自动判断。
  */
-export async function translateLocal(text, { signal, onProgress, onChunk } = {}) {
+export async function translateLocal(text, { signal, onProgress, onChunk, academic, glossary = null } = {}) {
   const direction = detectDirection(text);
   const chunks = splitText(text);
   const translator = await getLocalTranslator(direction, onProgress);
+  const resolved = resolveTranslationGlossary(text, glossary, academic);
+  const useAcademic = resolved.academic && direction.target === 'zh';
+  const activeGlossary = resolved.glossary.length ? resolved.glossary : null;
   const parts = [];
-  const polish = (value) => (direction.target === 'zh' ? polishChineseTranslation(value) : value);
+  const polish = (value) => {
+    if (direction.target !== 'zh') return value;
+    const polished = polishChineseTranslation(value);
+    return useAcademic ? polishAcademicChinese(polished) : polished;
+  };
 
   for (let index = 0; index < chunks.length; index += 1) {
     if (signal?.aborted) throw abortError();
-    parts.push(await translateChunkWithMath(translator, chunks[index]));
+    parts.push(await translateChunkWithMath(translator, chunks[index], activeGlossary));
     if (onChunk) onChunk(polish(parts.join('\n')), index + 1, chunks.length);
   }
 
@@ -512,6 +810,21 @@ const TRANSLATE_RULES = [
   '7. 译文中可能出现 ⟦G1⟧、⟦G2⟧ 这样的术语占位符，它们代表术语表里的专有名词，必须原样保留，不要翻译、改写或调换顺序，还原由程序完成。'
 ];
 
+/**
+ * 学术论文翻译要求：与安全通用规则区分开，避免把安全行业术语规则套到数学/计算机论文上。
+ * 占位符、编号、公式、标识符的保留要求与通用规则保持一致。
+ */
+const ACADEMIC_TRANSLATE_RULES = [
+  '1. 只输出译文本身，不要解释、不要总结、不要加代码块围栏或引号，也不要补充原文没有的说明。',
+  '2. 保留原文的换行与段落结构；公式、数学符号、变量名、定理/引理/定义/章节编号、参考文献标记（如 [12]）、图表编号、代码标识符、URL 一律保持原样，不翻译、不改写。',
+  '3. 按数学、范畴论与计算机科学论文的规范译法翻译术语：functor 译为“函子”、category 译为“范畴”、morphism 译为“态射”、isomorphism 译为“同构”、fiber 译为“纤维”、fibration 译为“纤维化”、episode 译为“片段”、map 译为“映射”、case 译为“情况”、step 译为“步骤”、table 译为“表”、index set 译为“指标集”、instantiation 译为“实例化”、theorem 译为“定理”、lemma 译为“引理”、proof 译为“证明”、definition 译为“定义”；禁止按日常词义直译（如把 fiber 译成“光纤”、episode 译成“剧集”、map 译成“地图”、case 译成“案例”）。',
+  '4. 句首的 Let x ... 译为“设 x …”，For every ... 译为“对任意/对每个 …”，保持学术中文通顺、逻辑清楚、忠实原文，不增删内容。',
+  '5. 原文中已经是目标语言的部分保持不动；语义含糊时忠实原文，不臆造内容。',
+  '6. 若文本包含明显的敏感凭据（密码、Token、密钥），译文中保持原样，不要复述或扩散。',
+  '7. 译文中可能出现 ⟦M1⟧、⟦M2⟧ 这样的占位符，它们代表数学符号或公式，必须原样保留，不要翻译、改写或调换顺序。',
+  '8. 译文中可能出现 ⟦G1⟧、⟦G2⟧ 这样的术语占位符，它们代表术语表里的专有名词，必须原样保留，不要翻译、改写或调换顺序，还原由程序完成。'
+];
+
 /** 术语表条目清洗：去掉换行与控制字符，限制长度与条数，避免把用户输入拼成指令 */
 export function normalizeGlossary(glossary, max = 60) {
   const list = Array.isArray(glossary) ? glossary : [];
@@ -532,22 +845,25 @@ export function normalizeGlossary(glossary, max = 60) {
 
 /** 术语表提示词片段：仅 AI 精翻生效，本地离线模型不接受自定义提示词 */
 export function formatGlossaryPrompt(glossary) {
-  const list = normalizeGlossary(glossary);
+  const list = normalizeGlossary(glossary, 240);
   if (!list.length) return '';
   return `\n\n术语表（原文出现下列术语时必须使用指定译名，其余部分仍按上述要求翻译）：\n${list
     .map((item) => `- ${item.term} → ${item.target}`)
     .join('\n')}`;
 }
 
-/** 单段翻译的系统提示词 */
-export function buildTranslateSystemPrompt(direction, glossary = null) {
+/** 单段翻译的系统提示词：academic 为 true 时切换为学术论文翻译角色与规则 */
+export function buildTranslateSystemPrompt(direction, glossary = null, { academic = false } = {}) {
   const target = direction.target === 'en' ? '英文' : '简体中文';
   const source = direction.source === 'en' ? '英文' : '中文';
+  const role = academic
+    ? `你是数学、范畴论与计算机科学领域的学术翻译，擅长把英文论文准确翻译成规范的学术中文。把用户提供的${source}文本翻译成${target}。`
+    : `你是网络安全领域的专业翻译，服务对象是进行授权测试的安全工程师。把用户提供的${source}文本翻译成${target}。`;
   return [
-    `你是网络安全领域的专业翻译，服务对象是进行授权测试的安全工程师。把用户提供的${source}文本翻译成${target}。`,
+    role,
     '',
     '要求：',
-    ...TRANSLATE_RULES
+    ...(academic ? ACADEMIC_TRANSLATE_RULES : TRANSLATE_RULES)
   ].join('\n') + formatGlossaryPrompt(glossary);
 }
 
@@ -556,16 +872,19 @@ export function buildTranslateSystemPrompt(direction, glossary = null) {
  * 论文一篇几十页时，逐段请求会很快打满每日请求上限，因此把多段合并成一次请求，
  * 用固定标记分隔，要求模型原样保留段落数与顺序。
  */
-export function buildBatchTranslateSystemPrompt(direction, count, glossary = null) {
+export function buildBatchTranslateSystemPrompt(direction, count, glossary = null, { academic = false } = {}) {
   const target = direction.target === 'en' ? '英文' : '简体中文';
   const source = direction.source === 'en' ? '英文' : '中文';
+  const role = academic
+    ? `你是数学、范畴论与计算机科学领域的学术翻译。用户会给出 ${count} 段${source}论文文本，请分别翻译成规范的学术${target}。`
+    : `你是网络安全领域的专业翻译，服务对象是进行授权测试的安全工程师。用户会给出 ${count} 段${source}文本，请分别翻译成${target}。`;
   return [
-    `你是网络安全领域的专业翻译，服务对象是进行授权测试的安全工程师。用户会给出 ${count} 段${source}文本，请分别翻译成${target}。`,
+    role,
     '',
     `输入格式：每两段之间有一行单独的 ${BATCH_SEPARATOR} 作为分隔标记。`,
     '输出要求：',
     `0. 逐段翻译，段与段之间也用单独一行的 ${BATCH_SEPARATOR} 分隔，分段数量与顺序必须与原文完全一致，不要合并、不要拆分、不要遗漏，不要给每段加编号。`,
-    ...TRANSLATE_RULES
+    ...(academic ? ACADEMIC_TRANSLATE_RULES : TRANSLATE_RULES)
   ].join('\n') + formatGlossaryPrompt(glossary);
 }
 
@@ -597,26 +916,37 @@ export function planTextBatches(texts, max = AI_BATCH_CHARS) {
  * 复用扩展的 AI 请求通道，遵守其频率限制、额度与超时设置，
  * 不支持 AI 时由调用方先做可用性判断并给出引导。
  */
-export async function translateAI({ settings, text, direction, signal, onDelta, glossary = null }) {
+export async function translateAI({ settings, text, direction, signal, onDelta, glossary = null, academic }) {
   const dir = direction || detectDirection(text);
+  const resolved = dir.target === 'zh'
+    ? resolveTranslationGlossary(text, glossary, academic)
+    : { academic: Boolean(academic), glossary: normalizeGlossary(glossary, 240) };
+  const activeGlossary = resolved.glossary;
   const guarded = protectMath(text);
-  const termGuard = protectGlossary(guarded.text, glossary);
+  const termGuard = protectGlossary(guarded.text, activeGlossary);
   const answer = await requestAI({
     settings,
-    systemPrompt: buildTranslateSystemPrompt(dir, glossary),
+    systemPrompt: buildTranslateSystemPrompt(dir, relevantGlossary(text, activeGlossary), { academic: resolved.academic }),
     question: termGuard.text,
     history: [],
     signal,
     onDelta
   });
-  if (!placeholdersIntact(answer, guarded.tokens.length)) {
-    return translateSegmentsByAI({ settings, text, direction: dir, signal, glossary });
+  if (!placeholdersIntact(answer, guarded.tokens.length) || !glossaryMarkersIntact(termGuard.text, answer)) {
+    return translateSegmentsByAI({
+      settings,
+      text,
+      direction: dir,
+      signal,
+      glossary: activeGlossary,
+      academic: resolved.academic
+    });
   }
   return restoreGlossary(restoreMath(answer, guarded.tokens), termGuard.tokens);
 }
 
 /** 占位符没保住时的兜底：把正文片段当成一批短段重新翻 */
-async function translateSegmentsByAI({ settings, text, direction, signal, glossary = null, depth = 0 }) {
+async function translateSegmentsByAI({ settings, text, direction, signal, glossary = null, academic, depth = 0 }) {
   const parts = splitMathSegments(text);
   const pieces = parts
     .filter((part) => !part.math && String(part.text || '').trim())
@@ -624,7 +954,15 @@ async function translateSegmentsByAI({ settings, text, direction, signal, glossa
   if (!pieces.length) return parts.map((part) => part.text).join('');
   // 片段里已经没有公式，再失败就不再往下兜底，避免请求无限套娃
   if (depth > 0) return parts.map((part) => part.text).join('');
-  const translated = await translateAIBatch({ settings, texts: pieces, direction, signal, glossary, depth: depth + 1 });
+  const translated = await translateAIBatch({
+    settings,
+    texts: pieces,
+    direction,
+    signal,
+    glossary,
+    academic,
+    depth: depth + 1
+  });
   return joinMathSegments(parts, translated);
 }
 
@@ -633,19 +971,26 @@ async function translateSegmentsByAI({ settings, text, direction, signal, glossa
  * 段数对不上说明模型合并或漏掉了段落，抛 BatchFormatError 交给调用方逐段兜底，
  * 宁可多花几次请求，也不能把错位的译文贴到别的段落上。
  */
-export async function translateAIBatch({ settings, texts, direction, signal, depth = 0, glossary = null }) {
+export async function translateAIBatch({ settings, texts, direction, signal, depth = 0, glossary = null, academic }) {
   const list = (texts || []).map((text) => String(text || ''));
   if (!list.length) return [];
-  const dir = direction || detectDirection(list.join('\n'));
+  const joined = list.join('\n');
+  const dir = direction || detectDirection(joined);
+  const resolved = dir.target === 'zh'
+    ? resolveTranslationGlossary(joined, glossary, academic)
+    : { academic: Boolean(academic), glossary: normalizeGlossary(glossary, 240) };
+  const activeGlossary = resolved.glossary;
   // 每段单独保护公式与术语，占位符序号在同一请求内不重复
   const guarded = list.map((text) => {
     const mathGuard = protectMath(text);
-    const termGuard = protectGlossary(mathGuard.text, glossary);
+    const termGuard = protectGlossary(mathGuard.text, activeGlossary);
     return { text: termGuard.text, tokens: mathGuard.tokens, glossaryTokens: termGuard.tokens };
   });
   const answer = await requestAI({
     settings,
-    systemPrompt: buildBatchTranslateSystemPrompt(dir, list.length, glossary),
+    systemPrompt: buildBatchTranslateSystemPrompt(dir, list.length, relevantGlossary(joined, activeGlossary), {
+      academic: resolved.academic
+    }),
     question: guarded.map((item) => item.text).join(`\n${BATCH_SEPARATOR}\n`),
     history: [],
     signal
@@ -663,18 +1008,18 @@ export async function translateAIBatch({ settings, texts, direction, signal, dep
     throw error;
   }
 
-  // 空译文与占位符丢失或顺序被打乱的段落先用空串占位，统一在一次追加请求里按片段重翻
+  // 空译文、公式或术语占位符丢失的段落先用空串占位，统一在一次追加请求里按片段重翻
   const broken = [];
   const results = parts.map((part, index) => {
-    const resolved = resolveBatchPart(part, guarded[index].tokens, guarded[index].glossaryTokens);
-    if (!resolved.ok) {
+    const resolvedPart = resolveBatchPart(part, guarded[index].tokens, guarded[index].glossaryTokens, guarded[index].text);
+    if (!resolvedPart.ok) {
       broken.push(index);
       return '';
     }
-    if (looksUntranslated(list[index], resolved.text)) {
+    if (looksUntranslated(list[index], resolvedPart.text)) {
       logger.warn('批量翻译有一段译文与原文完全一致，可能未翻译', { chars: list[index].length });
     }
-    return resolved.text;
+    return resolvedPart.text;
   });
   if (!broken.length) return results;
   // 片段里已经没有公式，再失败就保留原文，不再往下兜底
@@ -691,7 +1036,15 @@ export async function translateAIBatch({ settings, texts, direction, signal, dep
 
   let segmentTranslations = [];
   try {
-    segmentTranslations = await translateAIBatch({ settings, texts: pieces, direction: dir, signal, depth: depth + 1, glossary });
+    segmentTranslations = await translateAIBatch({
+      settings,
+      texts: pieces,
+      direction: dir,
+      signal,
+      depth: depth + 1,
+      glossary: activeGlossary,
+      academic: resolved.academic
+    });
   } catch {
     // 追加请求失败时保留原文，好过把错位的译文贴出去
     segmentTranslations = [];

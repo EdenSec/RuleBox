@@ -35,7 +35,9 @@ import {
   planTextBatches, AI_BATCH_CHARS, BATCH_SEPARATOR, buildBatchTranslateSystemPrompt, mathDensity,
   splitMathSegments, joinMathSegments, placeholdersIntact, hasTranslatableLetters,
   protectGlossary, restoreGlossary, looksUntranslated, resolveBatchPart, prewarmLocalTranslator,
-  protectMath, restoreMath, translateLocal, polishChineseTranslation
+  protectMath, restoreMath, translateLocal, polishChineseTranslation,
+  glossaryMarkersIntact, looksLikeAcademic, resolveTranslationGlossary, polishAcademicChinese,
+  buildTranslateSystemPrompt
 } from '../src/core/translate.js';
 
 /* ------------------------------------------------------------------ */
@@ -906,6 +908,109 @@ test('本地翻译器缓存：限制容量，超出后淘汰最早的方向', as
     // 最早的方向已被淘汰，需要重新创建
     await prewarmLocalTranslator(directions[0]);
     assert.equal(created, 6);
+  } finally {
+    if (original === undefined) delete globalThis.Translator;
+    else globalThis.Translator = original;
+  }
+});
+
+test('学术术语占位：标签形态还原指定译名，术语占位校验允许语序调整', () => {
+  const glossary = [
+    { term: 'episode', target: '片段' },
+    { term: 'fiber', target: '纤维' },
+    { term: 'index set', target: '指标集' }
+  ];
+  const guard = protectGlossary('A fiber over an index set Ψ ⟦M1⟧ and an episode', glossary, { style: 'tag' });
+  assert.equal(guard.text, 'A <g id="2"/> over an <g id="3"/> Ψ ⟦M1⟧ and an <g id="1"/>');
+  assert.equal(
+    restoreGlossary('一个< g id = "2" />在 <g id="3"> Ψ ⟦M1⟧ 上的 <g id="1"/>', guard.tokens),
+    '一个纤维在 指标集 Ψ ⟦M1⟧ 上的 片段'
+  );
+  assert.equal(glossaryMarkersIntact(guard.text, '一个 <g id="3"/> 上的 <g id="2"/> 与 <g id="1"/>'), true);
+  assert.equal(glossaryMarkersIntact(guard.text, '一个 <g id="3"/> 与 <g id="1"/>'), false);
+  assert.equal(glossaryMarkersIntact(guard.text, '<g id="1"/> <g id="2"/> <g id="3"/> <g id="2"/>'), false);
+});
+
+test('学术模式判定：论文信号才启用，自定义术语优先于内置术语表', () => {
+  const paper = 'Theorem 68 (Recovery exactness). In this paper the fiber functor over an index set is a map.';
+  assert.equal(looksLikeAcademic(paper), true);
+  assert.equal(looksLikeAcademic('Please check the login form and reset the password.'), false);
+
+  const resolved = resolveTranslationGlossary(paper, [{ term: 'fiber', target: '纤维丛' }], true);
+  assert.equal(resolved.academic, true);
+  assert.equal(resolved.glossary.find((item) => item.term === 'fiber').target, '纤维丛');
+  assert.ok(resolved.glossary.some((item) => item.term === 'episode' && item.target === '片段'));
+
+  const plain = resolveTranslationGlossary('reset the password', [], false);
+  assert.equal(plain.academic, false);
+  assert.equal(plain.glossary.some((item) => item.term === 'episode'), false);
+});
+
+test('学术润色：句首 Let 直译的“让”改成“设”，不碰日常词', () => {
+  assert.equal(polishAcademicChinese('让 𝛼 在 𝑏 处打开。让 𝛽 属于 𝐵。'), '设 𝛼 在 𝑏 处打开。设 𝛽 属于 𝐵。');
+  assert.equal(polishAcademicChinese('Theorem 1. 让 f: A ⟶ B.'), 'Theorem 1. 设 f: A ⟶ B.');
+  assert.equal(polishAcademicChinese('让步是一种策略。'), '让步是一种策略。');
+  assert.equal(polishAcademicChinese('让位给别的步骤。'), '让位给别的步骤。');
+});
+
+test('学术提示词：切换论文翻译角色并附带术语表，默认仍是安全领域角色', () => {
+  const glossary = [{ term: 'episode', target: '片段' }];
+  const academic = buildTranslateSystemPrompt({ source: 'en', target: 'zh' }, glossary, { academic: true });
+  assert.ok(academic.includes('学术翻译'));
+  assert.ok(academic.includes('- episode → 片段'));
+  assert.ok(academic.includes('⟦G1⟧'));
+  assert.ok(academic.includes('设'));
+
+  const plain = buildTranslateSystemPrompt({ source: 'en', target: 'zh' }, glossary);
+  assert.ok(plain.includes('网络安全'));
+  assert.equal(plain.includes('学术翻译'), false);
+
+  const batch = buildBatchTranslateSystemPrompt({ source: 'en', target: 'zh' }, 2, glossary, { academic: true });
+  assert.ok(batch.includes('学术'));
+  assert.ok(batch.includes('<<<SEG>>>'));
+  assert.ok(batch.includes('- episode → 片段'));
+});
+
+test('批量结果还原：术语占位符丢失或重复时判失败', () => {
+  const math = protectMath('A fiber over 𝑏', 'bracket');
+  const terms = protectGlossary(math.text, [{ term: 'fiber', target: '纤维' }], { style: 'bracket' });
+  assert.equal(terms.text, 'A ⟦G1⟧ over ⟦M1⟧');
+  assert.equal(
+    resolveBatchPart('一个 ⟦G1⟧ 在 ⟦M1⟧ 上', math.tokens, terms.tokens, terms.text).text,
+    '一个 纤维 在 𝑏 上'
+  );
+  assert.equal(resolveBatchPart('一个 纤维 在 ⟦M1⟧ 上', math.tokens, terms.tokens, terms.text).ok, false);
+  assert.equal(
+    resolveBatchPart('一个 ⟦G1⟧ ⟦G1⟧ 在 ⟦M1⟧ 上', math.tokens, terms.tokens, terms.text).ok,
+    false
+  );
+});
+
+test('本地学术翻译：术语占位保护后还原指定译名并润色 Let', async () => {
+  const original = globalThis.Translator;
+  globalThis.Translator = {
+    availability: async () => 'available',
+    create: async () => ({
+      translate: async (input) => input
+        .replace(/episode/g, '剧集')
+        .replace(/fiber/g, '光纤')
+        .replace(/Let/g, '让')
+    })
+  };
+  try {
+    const input = 'Theorem 68 (Recovery exactness). Let f: X ⟶ Y be a fiber over an index set. An episode is a map.';
+    const result = await translateLocal(input, {
+      academic: true,
+      glossary: [{ term: 'map', target: '映射表' }]
+    });
+    assert.equal(result.direction.source, 'en');
+    assert.ok(result.text.includes('恢复精确性'));
+    assert.ok(result.text.includes('设 '));
+    assert.ok(result.text.includes('片段'));
+    assert.ok(result.text.includes('纤维'));
+    assert.ok(result.text.includes('指标集'));
+    assert.ok(result.text.includes('映射表'));
+    assert.equal(/剧集|光纤|地图|让步/.test(result.text), false);
   } finally {
     if (original === undefined) delete globalThis.Translator;
     else globalThis.Translator = original;

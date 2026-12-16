@@ -2897,7 +2897,7 @@ async function runLocal(entry, pending, task) {
     setStatus(`${prefix}正在翻译 ${cursor + 1}/${pending.length} 段`, 'loading');
     try {
       const result = await withThrottleRetry(
-        () => translateLocal(entry.units[index].text, { signal }),
+        () => translateLocal(entry.units[index].text, { signal, academic: true }),
         signal
       );
       if (taskStopped(task)) return { failed, aborted: true };
@@ -2968,6 +2968,7 @@ async function runAi(entry, pending, task) {
         texts: batch.map((item) => texts[item]),
         direction: entry.direction,
         signal,
+        academic: true,
         ...(glossary ? { glossary } : {})
       }), signal);
       if (taskStopped(task)) return { failed, aborted: true };
@@ -2994,6 +2995,7 @@ async function runAi(entry, pending, task) {
             text: texts[textIndex],
             direction: entry.direction,
             signal,
+            academic: true,
             ...(glossary ? { glossary } : {})
           });
           if (taskStopped(task)) return { failed, aborted: true };
@@ -3226,6 +3228,7 @@ async function retrySingleUnit(entry, index) {
         settings: state.settings,
         text: unit.text,
         direction: entry.direction,
+        academic: true,
         ...(state.glossary.length ? { glossary: state.glossary.slice() } : {})
       });
     } else if (getOnlineProvider(useEngine)) {
@@ -3235,7 +3238,7 @@ async function retrySingleUnit(entry, index) {
       });
       translated = String(result?.text || '');
     } else {
-      const result = await translateLocal(unit.text);
+      const result = await translateLocal(unit.text, { academic: true });
       translated = String(result?.text || '');
     }
     translated = String(translated || '').trim();

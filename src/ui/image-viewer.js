@@ -66,8 +66,11 @@ let lastSelectAt = 0;
 let textHintShown = false;
 /** 本次查看中用户主动要过文字：之后翻到别的图就自动跟上，别再让他一张张点 */
 let ocrRequested = false;
-let builtinTranslator = null;
+/** 内置翻译器按语言方向缓存：划词翻译与面板翻译共用，避免来回创建模型 */
+const builtinTranslators = new Map();
 let lastTranslation = '';
+/** 面板翻译任务号：重新翻译、收起译文或换图时自增，用来丢弃迟到的译文 */
+let panelTransSeq = 0;
 /** 标注控制器：只在这次查看里存在，关闭灯箱就销毁 */
 let annotator = null;
 /** 是否正在标注模式 */
@@ -277,8 +280,38 @@ function buildUi() {
     }
   });
   const panelCopy = el('button', { className: 'rb-gip-action', attrs: { type: 'button', 'data-role': 'panel-copy' } }, '复制全部');
+  const panelTranslate = el('button', {
+    className: 'rb-gip-action',
+    attrs: { type: 'button', 'data-role': 'panel-translate', title: '把面板里的文字翻成中文或英文' }
+  }, '翻译');
+  const panelCopyTrans = el('button', { className: 'rb-gip-action', attrs: { type: 'button', 'data-role': 'panel-copy-trans', hidden: 'true' } }, '复制译文');
   const panelInsert = el('button', { className: 'rb-gip-action', attrs: { type: 'button', 'data-role': 'panel-insert', hidden: 'true' } }, '插入到笔记');
   const panelRetry = el('button', { className: 'rb-gip-action', attrs: { type: 'button', 'data-role': 'panel-retry', title: '丢掉这次的识别结果重跑一遍' } }, '重新识别');
+
+  // 面板内译文区：识别结果可以直接翻，译文可单独复制、可收起
+  const panelTransMeta = el('span', { className: 'rb-gip-panel-meta', attrs: { 'data-role': 'panel-trans-meta' } });
+  const panelTransClose = el('button', {
+    className: 'rb-gip-btn',
+    attrs: { type: 'button', title: '收起译文', 'aria-label': '收起译文' }
+  }, [icon2(ICONS.close)]);
+  const panelTransText = el('textarea', {
+    className: 'rb-gip-panel-text rb-gip-panel-trans-text',
+    attrs: {
+      'data-role': 'panel-trans-text',
+      readonly: 'true',
+      spellcheck: 'false',
+      placeholder: '点击下方「翻译」生成译文'
+    }
+  });
+  const panelTrans = el('div', { className: 'rb-gip-panel-trans', attrs: { 'data-role': 'panel-trans', hidden: 'true' } }, [
+    el('div', { className: 'rb-gip-panel-head' }, [
+      el('span', { className: 'rb-gip-panel-title', text: '译文' }),
+      panelTransMeta,
+      panelTransClose
+    ]),
+    panelTransText
+  ]);
+
   const panel = el('div', { className: 'rb-gip-panel', attrs: { 'data-role': 'panel', hidden: 'true' } }, [
     el('div', { className: 'rb-gip-panel-head' }, [
       el('span', { className: 'rb-gip-panel-title', text: '图中文字' }),
@@ -286,7 +319,8 @@ function buildUi() {
       panelClose
     ]),
     panelText,
-    el('div', { className: 'rb-gip-panel-foot' }, [panelCopy, panelInsert, panelRetry])
+    panelTrans,
+    el('div', { className: 'rb-gip-panel-foot' }, [panelTranslate, panelCopyTrans, panelCopy, panelInsert, panelRetry])
   ]);
 
   const backdrop = el('div', { className: 'rb-gip-backdrop', attrs: { 'aria-hidden': 'true' } });
@@ -342,9 +376,15 @@ function buildUi() {
     panelMeta,
     panelText,
     panelCopy,
+    panelTranslate,
+    panelCopyTrans,
     panelInsert,
     panelRetry,
     panelClose,
+    panelTrans,
+    panelTransMeta,
+    panelTransText,
+    panelTransClose,
     toast: toastNode
   };
   return root;
@@ -928,6 +968,7 @@ function fillTextPanel() {
     const lines = value ? value.split('\n').length : 0;
     refs.panelMeta.textContent = value ? `${lines} 行 · ${value.length} 字` : '';
   }
+  resetPanelTranslation();
 }
 
 /** 面板打开时给图片让出空间：宽屏收窄右侧，窄屏抬高底边，图片都能完整露出来 */
@@ -986,6 +1027,111 @@ function insertPanelText() {
   closeViewer();
 }
 
+/** 面板长文本按行分块翻译，避免超出内置翻译器单次输入上限 */
+function splitPanelChunks(text) {
+  const MAX = 2000;
+  const value = String(text || '');
+  if (value.length <= MAX) return [value];
+  const chunks = [];
+  let current = '';
+  for (const line of value.split('\n')) {
+    if (line.length > MAX) {
+      if (current) {
+        chunks.push(current);
+        current = '';
+      }
+      for (let offset = 0; offset < line.length; offset += MAX) chunks.push(line.slice(offset, offset + MAX));
+      continue;
+    }
+    if (current && current.length + line.length + 1 > MAX) {
+      chunks.push(current);
+      current = '';
+    }
+    current = current ? `${current}\n${line}` : line;
+  }
+  if (current) chunks.push(current);
+  return chunks.length ? chunks : [value];
+}
+
+/** 清空面板里的译文区并取消正在进行的翻译 */
+function resetPanelTranslation() {
+  panelTransSeq += 1;
+  if (!refs?.panelTrans) return;
+  refs.panelTrans.hidden = true;
+  refs.panelTransText.value = '';
+  refs.panelTransMeta.textContent = '';
+  refs.panelCopyTrans.hidden = true;
+  refs.panelTranslate.disabled = false;
+  refs.panelTranslate.textContent = '翻译';
+  syncPanelLayout();
+}
+
+function hidePanelTranslation() {
+  if (!refs?.panelTrans) return;
+  panelTransSeq += 1;
+  refs.panelTrans.hidden = true;
+  refs.panelTransText.value = '';
+  refs.panelTransMeta.textContent = '';
+  refs.panelCopyTrans.hidden = true;
+  refs.panelTranslate.disabled = false;
+  refs.panelTranslate.textContent = '翻译';
+  syncPanelLayout();
+}
+
+/** 把面板里的识别文字翻成另一种语言，结果直接显示在下方译文区 */
+async function translatePanelText() {
+  if (!refs?.panelText) return;
+  const value = String(refs.panelText.value || '').trim();
+  if (!value) {
+    toast('面板里还没有文字');
+    return;
+  }
+  const source = looksChinese(value) ? 'zh' : 'en';
+  const target = source === 'zh' ? 'en' : 'zh';
+  const chunks = splitPanelChunks(value);
+  const seq = ++panelTransSeq;
+  refs.panelTrans.hidden = false;
+  refs.panelTransText.value = '';
+  refs.panelTransMeta.textContent = '正在翻译…';
+  refs.panelCopyTrans.hidden = true;
+  refs.panelTranslate.disabled = true;
+  refs.panelTranslate.textContent = '翻译中…';
+  syncPanelLayout();
+  const outputs = [];
+  try {
+    for (let index = 0; index < chunks.length; index += 1) {
+      if (!refs || seq !== panelTransSeq) return;
+      if (chunks.length > 1) refs.panelTransMeta.textContent = `正在翻译 ${index + 1}/${chunks.length}…`;
+      const part = await translateText(chunks[index], { source, target });
+      if (!refs || seq !== panelTransSeq) return;
+      outputs.push(part);
+      refs.panelTransText.value = outputs.join('\n');
+    }
+    const joined = outputs.join('\n');
+    refs.panelTransMeta.textContent = `${source === 'zh' ? '中文 → 英文' : '英文 → 中文'} · ${joined.length} 字`;
+    refs.panelCopyTrans.hidden = false;
+    toast('翻译完成', 1800);
+  } catch (error) {
+    if (!refs || seq !== panelTransSeq) return;
+    refs.panelTransMeta.textContent = error?.message || '翻译失败，请稍后重试';
+  } finally {
+    if (seq === panelTransSeq && refs?.panelTranslate) {
+      refs.panelTranslate.disabled = false;
+      refs.panelTranslate.textContent = '翻译';
+    }
+  }
+}
+
+async function copyPanelTranslation() {
+  const value = String(refs?.panelTransText?.value || '').trim();
+  if (!value) {
+    toast('还没有译文');
+    return;
+  }
+  const ok = await copyText(value);
+  toast(ok ? `已复制译文 ${value.length} 字` : '复制失败，请手动全选复制');
+}
+
 /** 重新识别：丢掉这张图的缓存，再跑一遍 */
 async function retryOcr() {
   if (!refs || !naturalWidth || text.loading) return;
@@ -1016,6 +1162,7 @@ function clearTextLayer() {
   refs.hint.textContent = DEFAULT_HINT;
   refs.panelText.value = '';
   if (refs.panelMeta) refs.panelMeta.textContent = '';
+  resetPanelTranslation();
 }
 
 /** 清掉画布上的选区：只在选区落在文字层里时才动，别影响编辑器自己的选区 */
@@ -1551,21 +1698,24 @@ function withTimeout(promise, ms) {
   });
 }
 
-async function builtinTranslate(value) {
+async function builtinTranslate(value, source = 'en', target = 'zh') {
   if (typeof Translator === 'undefined') return '';
-  const availability = await Translator.availability({ sourceLanguage: 'en', targetLanguage: 'zh' });
+  const availability = await Translator.availability({ sourceLanguage: source, targetLanguage: target });
   if (availability !== 'available' && availability !== 'readily') return '';
-  if (!builtinTranslator) {
-    builtinTranslator = await Translator.create({ sourceLanguage: 'en', targetLanguage: 'zh' });
+  const key = `${source}-${target}`;
+  let translator = builtinTranslators.get(key);
+  if (!translator) {
+    translator = await Translator.create({ sourceLanguage: source, targetLanguage: target });
+    builtinTranslators.set(key, translator);
   }
-  const output = await builtinTranslator.translate(value);
+  const output = await translator.translate(value);
   return output ? String(output).trim() : '';
 }
 
-async function translateText(value) {
+async function translateText(value, { source = 'en', target = 'zh' } = {}) {
   // 内置翻译走本机模型，离线、不把选中内容发出去
   try {
-    const local = await withTimeout(builtinTranslate(value), 8000);
+    const local = await withTimeout(builtinTranslate(value, source, target), 8000);
     if (local) return local;
   } catch {
     /* 内置模型不可用就退回 AI 精翻 */
@@ -1581,14 +1731,12 @@ async function translateText(value) {
 async function translateSelection() {
   const value = selectionText || readSelection()?.value || '';
   if (!value) return;
-  if (looksChinese(value)) {
-    toast('选中的内容已经是中文，无需翻译');
-    return;
-  }
+  const source = looksChinese(value) ? 'zh' : 'en';
+  const target = source === 'zh' ? 'en' : 'zh';
   lastTranslation = '';
   showTranslate('正在翻译…', true);
   try {
-    const result = await translateText(value);
+    const result = await translateText(value, { source, target });
     lastTranslation = result;
     showTranslate(result);
   } catch (error) {
@@ -1769,12 +1917,17 @@ function bind() {
   refs.panelCopy.addEventListener('click', () => void copyPanelText());
   refs.panelInsert.addEventListener('click', insertPanelText);
   refs.panelRetry.addEventListener('click', () => void retryOcr());
+  refs.panelTranslate.addEventListener('click', () => void translatePanelText());
+  refs.panelCopyTrans.addEventListener('click', () => void copyPanelTranslation());
+  refs.panelTransClose.addEventListener('click', hidePanelTranslation);
   refs.panelText.addEventListener('input', () => {
     const value = refs?.panelText?.value || '';
     if (refs?.panelMeta) {
       const lines = value ? value.split('\n').length : 0;
       refs.panelMeta.textContent = value ? `${lines} 行 · ${value.length} 字` : '';
     }
+    // 原文被改过，旧译文已经对不上，直接收起避免误用
+    resetPanelTranslation();
   });
   refs.close.addEventListener('click', () => closeViewer());
   refs.selCopy.addEventListener('click', () => void copySelection());

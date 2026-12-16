@@ -762,6 +762,23 @@ html.rb-gip-on .markdown-body img.rb-gip-zoomable {
   color: var(--rb-gip-faint);
 }
 
+/* 面板内译文区：与原文上下分栏，各自滚动，长文本不把按钮挤出去 */
+#rb-gip-root .rb-gip-panel-trans {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1 1 0;
+  min-height: 0;
+}
+
+#rb-gip-root .rb-gip-panel-trans[hidden] {
+  display: none;
+}
+
+#rb-gip-root .rb-gip-panel-trans .rb-gip-panel-text {
+  min-height: 60px;
+}
+
 #rb-gip-root .rb-gip-panel-foot {
   display: flex;
   gap: 6px;
@@ -792,6 +809,11 @@ html.rb-gip-on .markdown-body img.rb-gip-zoomable {
   #rb-gip-root .rb-gip-panel-text {
     min-height: 108px;
     max-height: 30vh;
+  }
+
+  #rb-gip-root .rb-gip-panel-trans .rb-gip-panel-text {
+    min-height: 72px;
+    max-height: 22vh;
   }
 
   /* 抽屉高度由脚本量出来写进变量，stage 让出这一段，图片在上方重新适应 */
