@@ -2,7 +2,7 @@
 
 <div align="center">
 
-![Version](https://img.shields.io/badge/version-2.11.10-blue) ![Chrome](https://img.shields.io/badge/Chrome-116%2B-green) ![Edge](https://img.shields.io/badge/Edge-116%2B-green) ![Manifest](https://img.shields.io/badge/Manifest-V3-3fb950) ![License](https://img.shields.io/badge/license-MIT-3fb950) ![Build](https://img.shields.io/badge/build-none-3fb950) ![Backend](https://img.shields.io/badge/backend-none-3fb950) ![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)
+![Version](https://img.shields.io/badge/version-2.11.11-blue) ![Chrome](https://img.shields.io/badge/Chrome-116%2B-green) ![Edge](https://img.shields.io/badge/Edge-116%2B-green) ![Manifest](https://img.shields.io/badge/Manifest-V3-3fb950) ![License](https://img.shields.io/badge/license-MIT-3fb950) ![Build](https://img.shields.io/badge/build-none-3fb950) ![Backend](https://img.shields.io/badge/backend-none-3fb950) ![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)
 
 **面向网络安全工程师的浏览器速取面板** — 测绘语法、安全测试 Payload、聚合查询、AI 助手、中英翻译与 PDF 对照阅读、加解密工具箱、笔记本、图片 OCR 标注与 GitHub 图片预览，收进一个面板，一键复制。
 
@@ -435,7 +435,7 @@ RuleBox 以源码方式分发，没有应用商店的自动更新，拉到新代
 - **统一查看器**：笔记本图片与 GitHub 页面图片共用查看器，支持滚轮 / 双指缩放、拖拽平移、旋转、同页多图切换与缩略图条、下载、复制地址和键盘快捷键
 - **离线 OCR**：本机运行识别模型，图片与识别结果不上传；识别后可划选任意词复制或翻译，右侧面板可改完整理后复制
 - **标注与抠图**：画笔、荧光笔、文字、橡皮、箭头、框选、打码；框选一块画面后可抠出、吸管取色补底并重新写字，导出可复制或另存
-- **贴图与画中画（v2.11.10 起）**：标注模式下点「贴图」选本地图片，也可以直接粘贴剪贴板图片或把图片拖进查看器；贴上后可拖动移位、拉四角等比缩放、复制或删除，撤销重做与自动存档同样生效，导出时一起合成进 PNG
+- **贴图与画中画（v2.11.10 起，v2.11.11 改进缩放交互）**：标注模式下点「贴图」选本地图片，也可以直接粘贴剪贴板图片或把图片拖进查看器；贴上后可拖动移位，拉四角等比缩放，选中后浮条提供「缩小 / 比例 / 放大」按钮并实时显示相对原图的百分比，也可按 `[` `]` 微调大小、方向键精确移位（按住 Shift 每次 10 像素），支持复制、删除、撤销重做与自动存档，导出时一起合成进 PNG
 - **存储**：标注后的图片与识别文本留在当前查看器与笔记中，不写远程服务器
 
 ### GitHub 图片预览（v2.9 起）
@@ -591,6 +591,14 @@ PDF 对照阅读功能使用 [PDF.js](https://github.com/mozilla/pdf.js)（Mozil
 ## 📝 更新日志
 
 > 按版本倒序排列，最新记录在最上面。
+
+### v2.11.11 改进：贴图缩放更顺手、选中后交互更完整
+
+- **小贴图也能缩放**：取消“贴图太小就隐藏四角手柄”的限制，改成按贴图短边自适应缩小手柄；手柄在屏幕上放大到约 12px、抓取容错约 10px，手指也更容易拉准，缩得很小以后仍能重新拉大
+- **浮条加减大小**：选中贴图后浮动条新增「缩小 / 放大」按钮与当前比例，以中心为锚点按 10% 步进缩放，实时显示相对原图的百分比，并始终限制在画布内；抠图片段选中时这组控件自动收起
+- **键盘精调**：选中贴图后按 `[` `]` 缩小放大，方向键微调位置（按住 Shift 每次 10 像素），贴图、抠图片段与文字都支持；拖动手柄时显示对应的缩放光标，拖动贴图时显示抓取光标
+- **细节修正**：贴图原始尺寸随手记录进存档，旧存档自动用图片解码后的自然宽度兜底；提示文案同步说明浮条和快捷键用法
+- **验证**：单元测试 148 项通过；已在本机 Chrome 中实测放大缩小按钮、比例显示、键盘 `[` `]` 与方向键微调、小尺寸贴图重新拉大、片段选中时控件隐藏、导出合成与存档恢复，390px 手机宽度下浮条不溢出
 
 ### v2.11.10 新增：图片标注支持贴图与画中画
 

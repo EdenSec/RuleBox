@@ -52,7 +52,7 @@
   const PAINT_TOOLS = ['sticker', 'cut', 'copy', 'fill', 'pick'];
 
   const TOOLS = [
-    { id: 'sticker', label: '贴图：选一张本地图片贴到图上（也可以直接粘贴或把图片拖进来）；拖动移位，拉四角等比缩放' },
+    { id: 'sticker', label: '贴图：选一张本地图片贴到图上（也可以直接粘贴或把图片拖进来）；拖动移位，拉四角或浮条按钮等比缩放，选中后按 [ ] 可微调大小' },
     { id: 'cut', label: '抠图：拖一个框把画面抠下来，原位留白；按住抠下来的块可拖走、可复制多份' },
     { id: 'copy', label: '复印：拖一个框复制一份，原处保持不动；把「00」往后多拼几位用它' },
     { id: 'fill', label: '填充：框住一块填上当前颜色；点一下已有的底色可以换成当前颜色' },
@@ -900,21 +900,30 @@
       return -1;
     }
 
-    /** 贴图在屏幕上太小时不给手柄，小表情包也能整块拖动 */
-    function stickerHandlesVisible(op) {
-      const size = handleSize();
-      return op.w * viewScale() >= size * 3 && op.h * viewScale() >= size * 3;
+    /**
+     * 贴图手柄按屏幕 12px 画，比文字手柄稍大一点，手指也抓得住。
+     * 贴图本身很小时按短边收窄，只占住四角，中间仍留给拖动。
+     */
+    function stickerHandleSize(op) {
+      const wanted = 12 / viewScale();
+      const cap = Math.min(op.w, op.h) * 0.34;
+      return Math.max(3 / viewScale(), Math.min(wanted, cap));
     }
 
-    /** 按到贴图四角的手柄：四角等比缩放，不拉变形 */
+    /** 四角抓取范围：屏幕上至少给 10px 的容错，贴图很小时按短边收，不把整张贴图都判成手柄 */
+    function stickerHandleTolerance(op) {
+      const loose = Math.min(10 / viewScale(), Math.min(op.w, op.h) * 0.35);
+      return Math.max(stickerHandleSize(op), loose);
+    }
+
+    /** 按到贴图四角的手柄：四角等比缩放，不拉变形；贴图再小也保留手柄，不会缩到再也拉不回来 */
     function pickStickerHandle(point) {
       const op = activeSticker();
       if (!op) return '';
-      if (!stickerHandlesVisible(op)) return '';
-      const size = handleSize();
+      const tolerance = stickerHandleTolerance(op);
       for (const id of PATCH_HANDLES) {
         const handle = patchHandlePoint(op, id);
-        if (Math.abs(point.x - handle.x) <= size && Math.abs(point.y - handle.y) <= size) return id;
+        if (Math.abs(point.x - handle.x) <= tolerance && Math.abs(point.y - handle.y) <= tolerance) return id;
       }
       return '';
     }
@@ -922,23 +931,21 @@
     function drawStickerSelection(g) {
       const op = activeSticker();
       if (!op) return;
-      const size = handleSize();
+      const size = stickerHandleSize(op);
       g.save();
       g.strokeStyle = 'rgba(88, 166, 255, 0.95)';
       g.lineWidth = Math.max(1, 1.2 / viewScale());
-      g.setLineDash([size * 0.6, size * 0.5]);
+      g.setLineDash([Math.max(3 / viewScale(), size * 0.6), size * 0.5]);
       g.strokeRect(op.x, op.y, op.w, op.h);
       g.setLineDash([]);
-      if (stickerHandlesVisible(op)) {
-        PATCH_HANDLES.forEach((id) => {
-          const point = patchHandlePoint(op, id);
-          g.fillStyle = '#ffffff';
-          g.fillRect(point.x - size / 2, point.y - size / 2, size, size);
-          g.strokeStyle = 'rgba(88, 166, 255, 0.95)';
-          g.lineWidth = Math.max(1, 1.4 / viewScale());
-          g.strokeRect(point.x - size / 2, point.y - size / 2, size, size);
-        });
-      }
+      PATCH_HANDLES.forEach((id) => {
+        const point = patchHandlePoint(op, id);
+        g.fillStyle = '#ffffff';
+        g.fillRect(point.x - size / 2, point.y - size / 2, size, size);
+        g.strokeStyle = 'rgba(88, 166, 255, 0.95)';
+        g.lineWidth = Math.max(1, 1.4 / viewScale());
+        g.strokeRect(point.x - size / 2, point.y - size / 2, size, size);
+      });
       g.restore();
     }
 
@@ -1083,6 +1090,66 @@
       changed();
     }
 
+    /** 贴图原始像素宽：存档里没记的话，等图片解码后用它的自然宽度兜底 */
+    function stickerNaturalWidth(op) {
+      const stored = Number(op && op.srcW);
+      if (Number.isFinite(stored) && stored > 0) return stored;
+      const img = op && op.img;
+      const natural = img && (img.naturalWidth || img.width);
+      return Number(natural) > 0 ? Number(natural) : 0;
+    }
+
+    /** 浮条上显示当前贴图相对原始尺寸的比例，一眼能看出放大缩小到哪了 */
+    function stickerScaleLabel(op) {
+      const natural = stickerNaturalWidth(op);
+      if (!natural) return '';
+      return `${Math.round((op.w / natural) * 100)}%`;
+    }
+
+    /**
+     * 按比例放大或缩小当前选中的贴图：以中心为锚点，结果始终夹在画布内。
+     * 浮条的放大 / 缩小按钮和键盘 [ ] 都走这里，点一下有明确反馈，不怕拖不准。
+     */
+    function resizeStickerBy(factor) {
+      const op = activeSticker();
+      if (!op || !(factor > 0)) return;
+      const minSide = Math.max(4, Math.min(12, Math.min(width, height) * 0.05));
+      let nextW = op.w * factor;
+      let nextH = op.h * factor;
+      // 先保证整张贴图仍在画布内
+      const fit = Math.min(width / nextW, height / nextH);
+      if (fit < 1) {
+        nextW *= fit;
+        nextH *= fit;
+      }
+      // 再保证不小于最小边长；若与画布上限冲突以能放下为准
+      const smallest = Math.min(nextW, nextH);
+      if (smallest < minSide) {
+        const grow = minSide / smallest;
+        nextW *= grow;
+        nextH *= grow;
+        const fitAgain = Math.min(width / nextW, height / nextH);
+        if (fitAgain < 1) {
+          nextW *= fitAgain;
+          nextH *= fitAgain;
+        }
+      }
+      nextW = Math.max(1, Math.round(nextW));
+      nextH = Math.max(1, Math.round(nextH));
+      if (nextW === Math.round(op.w) && nextH === Math.round(op.h)) {
+        onToast(factor > 1 ? '已经放到最大了' : '已经缩到最小了');
+        return;
+      }
+      const centerX = op.x + op.w / 2;
+      const centerY = op.y + op.h / 2;
+      op.w = nextW;
+      op.h = nextH;
+      op.x = Math.min(Math.max(0, width - nextW), Math.round(centerX - nextW / 2));
+      op.y = Math.min(Math.max(0, height - nextH), Math.round(centerY - nextH / 2));
+      render();
+      changed();
+    }
+
     function readFileAsDataUrl(file) {
       return new Promise((resolve, reject) => {
         const reader = new FileReader();
@@ -1175,6 +1242,8 @@
           w,
           h,
           aspect: naturalWidth / naturalHeight,
+          srcW: naturalWidth,
+          srcH: naturalHeight,
           data,
           img
         };
@@ -1186,7 +1255,7 @@
         selectedSticker = ops.length - 1;
         render();
         changed();
-        onToast('已贴上图片：拖动移位，拉四角等比缩放');
+        onToast('已贴上图片：拖动移位，拉四角或在浮条里缩放');
       } catch (error) {
         onToast(`贴图失败：${error && error.message ? error.message : '图片无法读取'}`);
       }
@@ -1428,6 +1497,7 @@
           } catch {
             /* 不支持指针捕获时按普通拖动处理 */
           }
+          canvas.style.cursor = cursorForHandle(handle);
           render();
           return;
         }
@@ -1448,6 +1518,7 @@
           } catch {
             /* 不支持指针捕获时按普通拖动处理 */
           }
+          canvas.style.cursor = 'grabbing';
           render();
           return;
         }
@@ -1673,6 +1744,7 @@
           op.y = Math.min(Math.max(0, height - h), Math.round(op.y));
         }
         stickerResize = null;
+        canvas.style.cursor = '';
         render();
         changed();
         return;
@@ -1684,6 +1756,7 @@
           op.y = Math.round(op.y);
         }
         stickerDrag = null;
+        canvas.style.cursor = '';
         render();
         changed();
         return;
@@ -2142,6 +2215,8 @@
         const img = new Image();
         img.onload = () => render();
         img.src = data;
+        const srcW = Number(raw.srcW);
+        const srcH = Number(raw.srcH);
         return {
           tool: 'sticker',
           x,
@@ -2149,6 +2224,8 @@
           w,
           h,
           aspect: Number(raw.aspect) > 0 ? Number(raw.aspect) : w / h,
+          srcW: Number.isFinite(srcW) && srcW > 0 ? srcW : 0,
+          srcH: Number.isFinite(srcH) && srcH > 0 ? srcH : 0,
           data,
           img
         };
@@ -2430,7 +2507,7 @@
 
     /* ------------------------------ 片段浮动工具条 ------------------------------ */
 
-    /** 选中抠下来的块时，在它上方浮一条小工具条：复制一份、删掉 */
+    /** 选中抠下来的块或贴图时，在它上方浮一条小工具条：贴图多一组大小调整，复制、删除共用 */
     function buildClipBar() {
       if (clipBar || !rootNode) return;
       clipBar = h('div', {
@@ -2440,6 +2517,9 @@
         'aria-label': '抠图片段',
         hidden: 'true'
       }, [
+        h('button', { type: 'button', class: 'rb-gip-anno-tbtn', 'data-clip': 'smaller', title: '缩小贴图（[）' }, '缩小'),
+        h('span', { class: 'rb-gip-anno-size', 'data-role': 'anno-sticker-size' }),
+        h('button', { type: 'button', class: 'rb-gip-anno-tbtn', 'data-clip': 'larger', title: '放大贴图（]）' }, '放大'),
         h('button', { type: 'button', class: 'rb-gip-anno-tbtn', 'data-clip': 'copy', title: '照着这块再复制一份（Ctrl+D）' }, '复制'),
         h('button', { type: 'button', class: 'rb-gip-anno-tbtn', 'data-clip': 'remove', title: '删掉这块（Delete）' }, '删除')
       ]);
@@ -2459,7 +2539,9 @@
       event.stopPropagation();
       const action = target.getAttribute('data-clip');
       const isSticker = Boolean(activeSticker());
-      if (action === 'copy') {
+      if (action === 'smaller' || action === 'larger') {
+        if (isSticker) resizeStickerBy(action === 'larger' ? 1.1 : 1 / 1.1);
+      } else if (action === 'copy') {
         if (isSticker) duplicateSticker();
         else duplicatePatch();
       } else if (action === 'remove') {
@@ -2478,6 +2560,15 @@
       }
       clipBar.hidden = false;
       clipBar.setAttribute('aria-label', sticker ? '贴图' : '抠图片段');
+      // 大小调整只对贴图有意义，片段选中时收起，别占位置
+      clipBar.querySelectorAll('[data-clip="smaller"], [data-clip="larger"]').forEach((node) => {
+        node.hidden = !sticker;
+      });
+      const sizeLabel = clipBar.querySelector('[data-role="anno-sticker-size"]');
+      if (sizeLabel) {
+        sizeLabel.hidden = !sticker;
+        if (sticker) sizeLabel.textContent = stickerScaleLabel(sticker);
+      }
       const anchor = imageToScreenPoint(op.x + op.w / 2, op.y);
       if (!anchor) return;
       const barRect = clipBar.getBoundingClientRect();
@@ -2683,11 +2774,18 @@
         }
         return false;
       }
-      if ((event.key === '[' || event.key === ']') && !input && selectedText != null) {
-        event.preventDefault();
-        const step = Math.max(2, Math.round((activeTextOp()?.size || 20) * 0.15));
-        changeTextSize(event.key === ']' ? step : -step);
-        return true;
+      if ((event.key === '[' || event.key === ']') && !input) {
+        if (selectedText != null) {
+          event.preventDefault();
+          const step = Math.max(2, Math.round((activeTextOp()?.size || 20) * 0.15));
+          changeTextSize(event.key === ']' ? step : -step);
+          return true;
+        }
+        if (selectedSticker != null) {
+          event.preventDefault();
+          resizeStickerBy(event.key === ']' ? 1.1 : 1 / 1.1);
+          return true;
+        }
       }
       // 选中文字按回车直接改字，不用去双击找位置
       if (event.key === 'Enter' && !input && selectedText != null) {
@@ -2714,12 +2812,40 @@
         changed();
         return true;
       }
-      // 编辑中左右键不再翻图：辛苦画的标注会跟着换图一起丢
-      if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {
+      // 选中对象时方向键微调位置（按住 Shift 一次走 10 像素），没选中时只拦住翻图
+      const arrowStep = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];
+      if (arrowStep) {
+        event.preventDefault();
+        if ((selectedSticker != null || selectedPatch != null || selectedText != null) && !input) {
+          const distance = event.shiftKey ? 10 : 1;
+          nudgeSelected(arrowStep[0] * distance, arrowStep[1] * distance);
+        }
+        return true;
+      }
+      // 编辑中 Home / End 不再翻图：辛苦画的标注会跟着换图一起丢
+      if (['Home', 'End'].includes(event.key)) {
         event.preventDefault();
         return true;
       }
       return false;
+    }
+
+    /** 方向键微调当前选中的贴图、片段或文字，限制在画布内 */
+    function nudgeSelected(dx, dy) {
+      let op = null;
+      if (selectedSticker != null) op = activeSticker();
+      else if (selectedPatch != null) op = activePatch();
+      else if (selectedText != null) op = activeTextOp();
+      if (!op) return;
+      const maxX = op.tool === 'text' ? width : Math.max(0, width - op.w);
+      const maxY = op.tool === 'text' ? height : Math.max(0, height - op.h);
+      const nextX = Math.round(Math.min(maxX, Math.max(0, op.x + dx)));
+      const nextY = Math.round(Math.min(maxY, Math.max(0, op.y + dy)));
+      if (nextX === op.x && nextY === op.y) return;
+      op.x = nextX;
+      op.y = nextY;
+      render();
+      changed();
     }
 
     function destroy() {

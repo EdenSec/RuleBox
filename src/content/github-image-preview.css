@@ -1044,6 +1044,11 @@ html.rb-gip-on .markdown-body img.rb-gip-zoomable {
   color: #ffffff;
 }
 
+#rb-gip-root .rb-gip-anno-tbtn[hidden],
+#rb-gip-root .rb-gip-anno-size[hidden] {
+  display: none !important;
+}
+
 #rb-gip-root .rb-gip-anno-size {
   min-width: 26px;
   text-align: center;
