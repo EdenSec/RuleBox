@@ -44,7 +44,7 @@
 打开一个 PDF 标签页再点翻译，会自动进入扩展内置的对照阅读页：左侧是原页图像，右侧是逐页译文，「显示原文」可以逐段核对术语，← / → 或 PageUp / PageDown 连续翻页。双栏论文按「通栏 → 左栏 → 右栏」顺序重建，公式与表格碎片保留原文。工具栏的「原页译文」可把译文直接覆盖在原页对应段落的位置，保留双栏、标题与插图的原有版式；字号按段落框自动估算并逐级收缩，防止溢出。左侧原页支持画笔、荧光笔、文字、橡皮与框选批注，落笔即存、可撤销重做，缩放和翻页后仍保留。PDF 由随扩展分发的 PDF.js 在本机解析，文档不上传、不落盘。
 
 <p align="center">
-  <img src="assets/feature-reader.svg" alt="PDF 对照阅读与原页批注功能示意" width="720">
+  <img src="assets/feature-reader.png" alt="PDF 对照阅读实际截图：左原页、右译文" width="720">
 </p>
 
 ### 🌐 多引擎翻译与网页整页翻译
@@ -54,7 +54,9 @@
 普通网页标签页点击「翻译整页」即可按需注入内容脚本，在每段原文下方插入译文，工具条支持隐藏 / 显示译文、还原原文、重新翻译、对照与替换切换、收起与拖动；代码块、公式与输入框自动跳过。
 
 <p align="center">
-  <img src="assets/feature-translate.svg" alt="多引擎翻译与网页整页翻译功能示意" width="720">
+  <img src="assets/feature-translate.png" alt="翻译面板实际截图：本地模型即时翻译英文段落" width="720">
+  <br>
+  <img src="assets/feature-page-translate.png" alt="网页整页翻译实际截图：原文下方插入译文与批注工具条" width="720">
 </p>
 
 ### 🧰 加解密工具箱与 Cookie 提取
@@ -64,7 +66,7 @@
 Cookie 提取只读取当前标签页，可搜索、隐藏值，并复制为请求头 / JSON / 逐行 / curl 命令；同时展示最近一次接口请求的 `Authorization`。不读 localStorage、不落盘、不外传。另有公网 IP 查询与内网 IP 查看指引。
 
 <p align="center">
-  <img src="assets/feature-tools.svg" alt="加解密工具箱与 Cookie 提取功能示意" width="720">
+  <img src="assets/feature-tools.png" alt="加解密工具箱实际截图：JWT 解码结果" width="720">
 </p>
 
 ### 🖼️ 图片查看器、离线 OCR 与标注
@@ -74,7 +76,7 @@ Cookie 提取只读取当前标签页，可搜索、隐藏值，并复制为请�
 在 GitHub 的 README、Issue、PR、Wiki 与 Gist 里点击图片即可就地放大，不再跳转到图片地址或 blob 页，界面跟随 GitHub 暗色阅读节奏。识别模型与图片都在本机处理，不上传服务器。
 
 <p align="center">
-  <img src="assets/feature-image.svg" alt="图片查看器、离线 OCR、标注与 GitHub 图片预览功能示意" width="720">
+  <img src="assets/feature-image.png" alt="图片查看器实际截图：离线 OCR 识别图中文字并在右侧面板编辑" width="720">
 </p>
 
 ---
@@ -83,7 +85,7 @@ Cookie 提取只读取当前标签页，可搜索、隐藏值，并复制为请�
 
 ## 🖼️ 界面预览
 
-以下为面板、设置页等既有界面的实际截图（深色主题，默认）。新功能的界面示意见上方 [新功能速览](#whats-new)。
+以下为扩展实际运行时的界面截图与操作 GIF（深色主题，默认）。PDF 对照阅读、翻译、加解密工具箱与图片 OCR 的真实截图见上方 [新功能速览](#whats-new)。
 
 <br>
 
@@ -180,6 +182,16 @@ Cookie 提取只读取当前标签页，可搜索、隐藏值，并复制为请�
 
 <p align="center">
   <img src="assets/screenshot-notebook-dark.png" alt="笔记本 · 阅读模式与笔记列表" width="880">
+</p>
+
+<br>
+
+### PDF 对照阅读
+
+实际运行中的对照阅读页：左侧原页、右侧逐段中文译文；点击「原页译文」后，译文覆盖到原页对应段落位置，保留原有版式。下方 GIF 由真实界面在两种模式间切换录制。
+
+<p align="center">
+  <img src="assets/demo-reader.gif" alt="PDF 对照阅读 · 双语对照与原页译文切换" width="880">
 </p>
 
 <br>
@@ -281,16 +293,16 @@ Cookie 提取只读取当前标签页，可搜索、隐藏值，并复制为请�
 
 ```bash
 # GitHub
-git clone https://github.com/AliceSec/RuleBox.git
+git clone https://github.com/EdenSec/RuleBox.git
 
 # GitCode 镜像（国内访问更快）
-git clone https://gitcode.com/AliceSec/RuleBox.git
+git clone https://gitcode.com/EdenSec/RuleBox.git
 ```
 
 也可以直接下载仓库 ZIP 后解压。
 
-- GitHub：https://github.com/AliceSec/RuleBox
-- GitCode：https://gitcode.com/AliceSec/RuleBox
+- GitHub：https://github.com/EdenSec/RuleBox
+- GitCode：https://gitcode.com/EdenSec/RuleBox
 
 ### Chrome
 
