@@ -181,6 +181,8 @@
     let stickerInput = null;
     /** 当前图片的存档键：同一张图重新打开时按它找回标注 */
     let imageKey = '';
+    /** 每次换图自增，异步读图回来时用它判断是不是还在这张图上 */
+    let imageSession = 0;
     /** 选中片段时浮在它上方的小工具条：复制、删除 */
     let clipBar = null;
     /** 正在拖动或缩放文字 */
@@ -1151,6 +1153,7 @@
         onToast('图片太大了，换一张小一点的');
         return;
       }
+      const sessionBefore = imageSession;
       try {
         const raw = await readFileAsDataUrl(file);
         if (!/^data:image\//i.test(raw)) throw new Error('格式不支持');
@@ -1161,7 +1164,7 @@
         const data = shrinkStickerData(source, raw);
         const img = data === raw ? source : await loadStickerImage(data);
         // 读图期间可能已经退出标注或换了图，这时不要再往旧图上贴
-        if (!active || !width || !height) return;
+        if (!active || !width || !height || imageSession !== sessionBefore) return;
         const fitScale = Math.min((width * 0.35) / naturalWidth, (height * 0.35) / naturalHeight, 4);
         const w = Math.max(12, Math.min(width, Math.round(naturalWidth * fitScale)));
         const h = Math.max(12, Math.min(height, Math.round(naturalHeight * fitScale)));
@@ -1224,10 +1227,14 @@
       if (!active || !width) return;
       const files = event.dataTransfer && event.dataTransfer.files;
       if (!files || !files.length) return;
-      const file = Array.from(files).find((item) => String(item.type || '').startsWith('image/'));
-      if (!file) return;
+      // 拖进来的文件一律拦下：哪怕不是图片也不能让浏览器直接跳走，把当前编辑丢掉
       event.preventDefault();
       event.stopPropagation();
+      const file = Array.from(files).find((item) => String(item.type || '').startsWith('image/'));
+      if (!file) {
+        onToast('只支持拖入图片文件');
+        return;
+      }
       void addStickerFile(file);
     }
 
@@ -1657,10 +1664,13 @@
       if (stickerResize) {
         const op = ops[stickerResize.index];
         if (op) {
-          op.x = Math.round(op.x);
-          op.y = Math.round(op.y);
-          op.w = Math.max(1, Math.round(op.w));
-          op.h = Math.max(1, Math.round(op.h));
+          const w = Math.min(width, Math.max(1, Math.round(op.w)));
+          const h = Math.min(height, Math.max(1, Math.round(op.h)));
+          op.w = w;
+          op.h = h;
+          // 四舍五入后可能多出半像素，重新夹回画布范围
+          op.x = Math.min(Math.max(0, width - w), Math.round(op.x));
+          op.y = Math.min(Math.max(0, height - h), Math.round(op.y));
         }
         stickerResize = null;
         render();
@@ -2531,6 +2541,7 @@
 
     function setImage(node, imageWidth, imageHeight) {
       buildLayer();
+      imageSession += 1;
       image = node || null;
       width = Math.max(0, Number(imageWidth) || 0);
       height = Math.max(0, Number(imageHeight) || 0);
