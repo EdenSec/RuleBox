@@ -7,7 +7,7 @@
 ## 一、本轮核验方式与证据来源
 
 1. 仓库身份核实：通过 GitHub API `repos/{owner}/{repo}` 读取 full_name、license、stars、archived、default_branch、pushed_at；许可证以本地克隆的 `LICENSE` 原文再次核对。
-2. 源码获取：使用 `git clone --depth 1` 克隆到临时目录 `本机临时目录`（调研结束后已删除），`PDFMathTranslate` 直连克隆报 `RPC failed; curl 35 Recv failure: Connection was reset`，改用 `https://codeload.github.com/PDFMathTranslate/PDFMathTranslate/zip/refs/heads/main` 下载 zip 解压成功。
+2. 源码获取：使用 `git clone --depth 1` 克隆到本机临时目录（调研结束后已删除），`PDFMathTranslate` 直连克隆报 `RPC failed; curl 35 Recv failure: Connection was reset`，改用 `https://codeload.github.com/PDFMathTranslate/PDFMathTranslate/zip/refs/heads/main` 下载 zip 解压成功。
 3. issue 证据：通过 GitHub API 拉取 6 个核心项目按评论数排序的 issue 列表保存为 JSON，并逐个读取关键 issue 正文与评论。
 4. 发布说明：拉取 BabelDOC、PDFMathTranslate、zotero-pdf-translate 的 releases。
 5. 已知受阻与未覆盖范围：
