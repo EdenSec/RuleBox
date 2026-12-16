@@ -390,3 +390,51 @@
 - retain-pdf：`https://github.com/wxyhgk/retain-pdf`（文件：`backend/README.md`、`backend/pipeline/README.md`、`docs/adr/0002-use-typst-for-overlay-rendering.md`、`docs/api/04-翻译/*.md`、`docs/ops/planning/body-typesetting/*.md`、`docs/ops/planning/translation-agent/*.md`、`docs/ops/planning/reader-redesign/20261128-HTML页照排版结果画-后端需求.md`）
 - 核对过的 issue：BabelDOC #23/#331/#339/#152/#89/#127；PDFMathTranslate #19/#217/#11/#12/#488/#586；zotero-pdf-translate #1196/#401/#928/#705/#230/#1259；kiss-translator #722/#1334/#124/#710/#30/#43；pdfdeal #8/#34/#53/#56/#57；retain-pdf #39/#24/#31/#6/#27。
 - 发布说明：BabelDOC v0.8.2 / v0.8.1；PDFMathTranslate v1.9.11 / v1.9.10；zotero-pdf-translate v2.5.0-beta.2 / v2.5.0-beta.1。
+
+## 十四、划选对照高亮专项：开源调研与落地（2026-12-16）
+
+### 14.1 问题定位
+
+1. 对照阅读时划选右侧中文译文，左侧原页需要高亮对应的英文单词。
+2. 译文与原文没有词级对齐数据，仅靠句子配对与句内字符比例反推，遇到中英词序不同（如“模型性能”对应 “model performance”、“并行化”对应 “parallelization”）会偏到相邻词甚至错误位置。
+3. 词框横向坐标此前按整行均分，实测真实 PDF 页面（arXiv 第 2 页，379 个可配对单词）中心平均误差 2.81pt、最大 12.3pt；改用原始文字块几何区间后平均误差 0.88pt、最大 6.0pt，误差 1em 以内从 98.9% 提升到 100%。
+
+### 14.2 本轮实际调研的开源项目与文档
+
+1. SimAlign（`https://github.com/alshedivat/simalign`，MIT）
+   - 实际阅读：`simalign/simalign.py`、`LICENSE`。未展开其余仓库目录（README、notebook、测试与脚本未逐行阅读）。
+   - 核心做法：先构造词与词之间的相似度矩阵，再用带单调约束的迭代最大似然求解对齐；其中包含位置失真先验（distortion prior），让对齐结果在相似度接近时优先靠近对角位置。
+   - 借鉴点：回译英文与原文做词级对齐时，用单调动态规划约束先后顺序，并用基准选区比例作为位置先验，解决重复词（如多次出现的 model）的消歧。
+   - 许可证边界：MIT，仅借鉴思想并独立实现，未复制代码；已在 `src/core/reader-model.js` 的 `matchBackTranslation` 注释中注明思路来源。
+2. fast_align（`https://github.com/clab/fast_align`，Apache-2.0）
+   - 实际阅读：`README.md`、`LICENSE.txt`。源码目录未逐行展开，BabelDOC 仓库克隆因网络中断未成功，未据此下任何实现结论。
+   - 核心做法：基于 IBM 对齐模型的词对齐工具，通过双向对齐与启发式规则提取短语对；说明词对齐本身是统计问题，短文本可用轻量启发式替代。
+   - 借鉴点：确认对短片段不需要引入完整统计模型，改用可解释的单调匹配加词形容错更合适，避免引入构建依赖与第三方代码。
+   - 许可证边界：Apache-2.0，未复制代码。
+3. Chrome 内置 Translator API 官方文档（`https://developer.chrome.com/docs/ai/translator-api`）
+   - 实际阅读：官方文档中关于 `Translator.availability()`、`Translator.create()`、语言包按需下载、需要用户激活、翻译调用排队与异常处理的说明。
+   - 结论：反向语言对（zh→en）只有在模型已下载时才可用；`downloadable` 状态下不能在拖拽划选期间静默创建，否则会被浏览器拒绝或触发未预期下载。
+
+### 14.3 本轮落地改动（独立实现，未复制第三方代码）
+
+1. `src/core/pdf-text.js`
+   - `toLineObject` 为每行生成 `spans`（每个字符所属原始文字块的 x 区间），`cleanLineText` 返回清洗文本与原始下标映射，`pushParagraphLine` 透传 spans，`mergeParagraphs` 同步记录行在段落中的起止偏移。
+   - 修复 `isTranslatable` 中残留的 `stripDotLeaders` 调用，改为复用 `cleanLineText`。
+2. `src/core/reader-model.js`
+   - 新增并导出 `buildWordsForLine`、`matchBackTranslation`、`refineSelectionByBackTranslation`；新增 `tokenizeLatinWords`、`editDistance`、`stemWord`、`tokenSimilarity` 等内部辅助函数。
+   - `tokenSimilarity`：精确命中 1；词干一致（屈折变化、英美拼写差异）0.92；共享长前缀高分；其余按编辑距离容错；单字母变量只认精确匹配。
+   - `matchBackTranslation`：过滤功能词，按基准区间比例给回译内容词计算期望位置并加权，用单调动态规划做最优匹配；匹配数量或平均分数不达标时返回 null，交给调用方保留基准高亮。
+   - `refineSelectionByBackTranslation`：按基准区间中心定位原句，将句内对齐偏移换算为整段字符偏移。
+3. `src/reader/reader.js`
+   - 划选高亮新增序列号 `highlightSeq` 防止异步结果覆盖新选区；新增回译缓存 `backCache` 与状态缓存 `backStatus`。
+   - `renderWordBoxes` 统一词框渲染、吸附与居中逻辑；`scheduleBackRefinement` 在划选后异步回译中文短片段并校正词框，选区变化、翻页或匹配不可信时放弃。
+   - `warmReverseTranslator`：反向语言对已可用时复用；用户明确点击下载离线模型时允许一并准备反向模型，避免拖拽划选时静默下载。
+4. `tests/reader.test.mjs`
+   - 新增 spans 词框几何测试（含无 spans 回退）、回译对齐测试（词形变化、功能词过滤、重复词位置先验、单字母变量、不可信回退）与句内整段偏移测试。
+   - 验证：`node --check` 通过；`npm test` 共 148 项全部通过（148 pass / 0 fail）。
+
+### 14.4 局限与后续
+
+1. 回译校正依赖 Chrome 内置翻译器反向语言对可用；不可用时自动退回基准映射，不会报错或打断阅读。
+2. 当前单元测试用构造的回译文本验证纯函数，真实浏览器内的反向模型状态与异步渲染仍需实机验证。
+3. 若后续需要进一步提升无反向模型场景的准确率，可考虑在翻译时按句子或短句分块并记录句级对齐，降低句内比例映射误差。

@@ -130,19 +130,53 @@ export function toLines(items) {
  * 这类点号会让字母占比骤降，被误判成公式而整页不翻译，因此在行文本里先收成一个空格。
  * 只处理三个及以上连续点号：小数点、编号（1.2.1.）只有单个点，不受影响。
  */
-function stripDotLeaders(text) {
-  return text
-    .replace(/\s+/g, ' ')
-    .replace(/(?:[.·]\s*){3,}/g, ' ')
-    .replace(/…{2,}/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+function cleanLineText(raw) {
+  const chars = [];
+  const source = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (/\s/.test(ch)) {
+      if (!chars.length || chars[chars.length - 1] === ' ') continue;
+      chars.push(' ');
+      source.push(i);
+      continue;
+    }
+    chars.push(ch);
+    source.push(i);
+  }
+  const collapsed = chars.join('');
+  const out = [];
+  const outSource = [];
+  const pushChar = (ch, index) => {
+    if (ch === ' ' && (!out.length || out[out.length - 1] === ' ')) return;
+    out.push(ch);
+    outSource.push(index);
+  };
+  const pattern = /(?:[.·] ?){3,}|…{2,}/g;
+  let last = 0;
+  let match;
+  while ((match = pattern.exec(collapsed)) !== null) {
+    for (let k = last; k < match.index; k += 1) pushChar(collapsed[k], source[k]);
+    pushChar(' ', source[match.index]);
+    last = match.index + match[0].length;
+  }
+  for (let k = last; k < collapsed.length; k += 1) pushChar(collapsed[k], source[k]);
+  let start = 0;
+  let end = out.length;
+  while (start < end && out[start] === ' ') start += 1;
+  while (end > start && out[end - 1] === ' ') end -= 1;
+  return { text: out.slice(start, end).join(''), map: outSource.slice(start, end) };
 }
 
-/** 行内按 x 拼接，遇到明显间距补空格；连字符换行交给段落合并处理 */
+/**
+ * 行内按 x 拼接，遇到明显间距补空格；连字符换行交给段落合并处理。
+ * 同时保留每个原始文字块的横向区间（spans），供阅读页按真实几何生成单词框，
+ * 不再把整行宽度按字符数均分（PDF.js 的条目通常是一段短语，位置信息更可靠）。
+ */
 function toLineObject(bucket) {
   const chunks = bucket.chunks.slice().sort((a, b) => a.x0 - b.x0);
   let text = '';
+  const ranges = [];
   let cursor = null;
   for (const chunk of chunks) {
     if (cursor !== null) {
@@ -153,16 +187,39 @@ function toLineObject(bucket) {
         && !CJK_PATTERN.test(text.slice(-1) + chunk.text.slice(0, 1));
       if (needsSpace) text += ' ';
     }
+    const start = text.length;
     text += chunk.text;
+    ranges.push({ start, end: text.length, x0: chunk.x0, x1: chunk.x1 });
     cursor = chunk.x1;
   }
-  return {
-    text: stripDotLeaders(text),
+  const cleaned = cleanLineText(text);
+  const line = {
+    text: cleaned.text,
     x0: Math.min(...chunks.map((c) => c.x0)),
     x1: Math.max(...chunks.map((c) => c.x1)),
     y: bucket.y,
     size: bucket.size
   };
+  if (cleaned.text) {
+    const spans = [];
+    let chunkIndex = 0;
+    for (let i = 0; i < cleaned.map.length; i += 1) {
+      const rawIndex = cleaned.map[i];
+      while (chunkIndex < ranges.length && rawIndex >= ranges[chunkIndex].end) chunkIndex += 1;
+      const range = ranges[chunkIndex];
+      if (!range || rawIndex < range.start) continue;
+      const last = spans[spans.length - 1];
+      if (last && last.chunk === chunkIndex) {
+        last.end = i + 1;
+        continue;
+      }
+      spans.push({ start: i, end: i + 1, x0: range.x0, x1: range.x1, chunk: chunkIndex });
+    }
+    if (spans.length) {
+      line.spans = spans.map(({ start, end, x0, x1 }) => ({ start, end, x0, x1 }));
+    }
+  }
+  return line;
 }
 
 /**
@@ -298,7 +355,7 @@ function hasWordContent(text) {
 /** 判断一段文本是否值得翻译：公式、表格碎片、页码直接跳过 */
 export function isTranslatable(text) {
   // 先收掉目录里的连续点号，否则 "1. Introduction...... 4" 会被当成符号行跳过
-  const value = stripDotLeaders(String(text || ''));
+  const value = cleanLineText(String(text || '')).text;
   if (value.length < 3) return false;
   if (/^[\d\s.,;:!?+\-*/=<>()[\]{}|\\^~#$%&@"'`_]+$/.test(value)) return false;
   const compact = value.replace(/\s/g, '');
@@ -369,7 +426,8 @@ function pushParagraphLine(paragraph, line) {
     x0: line.x0,
     x1: line.x1,
     y: line.y,
-    size: line.size
+    size: line.size,
+    ...(Array.isArray(line.spans) && line.spans.length ? { spans: line.spans } : {})
   });
 }
 

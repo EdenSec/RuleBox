@@ -59,7 +59,9 @@ import {
   formatGlossaryText,
   unitsToNoteItems,
   mapSelectionToSource,
+  refineSelectionByBackTranslation,
   pickWordsForRange,
+  buildWordsForLine,
   mergeFigureBoxes,
   estimateOverlayFontSize,
   protectOverlayLineBreaks,
@@ -178,6 +180,11 @@ const state = {
   pageToken: 0,
   /** 划选浮条当前指向的选区快照：{ entry, index, text, isSource, sourceText, translation } */
   selection: null,
+  /** 划选高亮令牌：每次刷新自增，用来丢弃过期的异步回译校正结果 */
+  highlightSeq: 0,
+  /** 短片段回译缓存与可用状态，避免每次拖拽都重复请求本地翻译器 */
+  backCache: new Map(),
+  backStatus: { status: '', checkedAt: 0 },
   /** 底部段落操作条当前目标：{ entry, index } */
   dock: null,
   /** 原页框选模式：active 为开关，drag 保存当前拖动起点与选框节点 */
@@ -1145,30 +1152,12 @@ function buildUnits(blocks) {
 }
 
 /**
- * 把一行文字按词切成定位框：PDF 只给整行坐标，词框按字符占比在行宽内均分。
- * 行内是两端对齐时这一层近似足够用，划选译文时能定位到具体单词。
+ * 把一行文字按词切成定位框。
+ * 几何计算放在 reader-model.js 的纯函数里：优先使用 PDF 原始文字块的真实 x 区间，
+ * 块内按字符宽度插值，避免整行按字符数均分带来的明显偏移。
  */
 function buildLineWords(line, textOffset) {
-  const words = [];
-  const text = String(line?.text || '');
-  const width = Math.max(0, Number(line?.x1) - Number(line?.x0));
-  const size = Number(line?.size) || 10;
-  if (!text || !width) return words;
-  const top = Number(line.y) + size * 0.82;
-  const bottom = Number(line.y) - size * 0.24;
-  const pattern = /\S+/g;
-  let match;
-  while ((match = pattern.exec(text)) !== null) {
-    const x0 = Number(line.x0) + width * (match.index / text.length);
-    const x1 = Number(line.x0) + width * ((match.index + match[0].length) / text.length);
-    if (x1 - x0 <= 0) continue;
-    words.push({
-      start: textOffset + match.index,
-      end: textOffset + match.index + match[0].length,
-      rect: { x0, x1, top, bottom }
-    });
-  }
-  return words;
+  return buildWordsForLine(line, textOffset);
 }
 
 /** 给每个可翻译单元补一份词框，划选译文时用它反查原页上的具体单词 */
@@ -1205,21 +1194,14 @@ function attachUnitWords(units, lines) {
     if (unit.kind === 'cell') {
       const width = Math.max(0, rect.x1 - rect.x0);
       if (!width) continue;
-      const words = [];
-      const pattern = /\S+/g;
-      let match;
-      while ((match = pattern.exec(text)) !== null) {
-        words.push({
-          start: match.index,
-          end: match.index + match[0].length,
-          rect: {
-            x0: rect.x0 + width * (match.index / text.length),
-            x1: rect.x0 + width * ((match.index + match[0].length) / text.length),
-            top: rect.top,
-            bottom: rect.bottom
-          }
-        });
-      }
+      const words = buildWordsForLine({
+        text,
+        x0: rect.x0,
+        x1: rect.x1,
+        top: rect.top,
+        bottom: rect.bottom,
+        size: Number(rect.bottom) - Number(rect.top)
+      }, 0);
       if (words.length) unit.words = words;
     }
   }
@@ -2081,12 +2063,101 @@ function currentSelectionInfo() {
   return { index, host, start, end };
 }
 
+/** 回译缓存上限与参与回译校正的片段最大长度：长选区句内基准已够用，短词最需要词级校正 */
+const BACK_CACHE_MAX = 400;
+const BACK_FRAGMENT_MAX = 28;
+const BACK_STATUS_TTL = 20000;
+
+/**
+ * 检查本地翻译器的反向语言对（译文 → 原文）是否可用。
+ * 只接受 available：downloadable 需要用户手势下载模型，不应在拖拽划选时静默触发。
+ */
+async function reverseLocalTranslatorReady() {
+  const last = state.backStatus;
+  if (last.status && Date.now() - last.checkedAt < BACK_STATUS_TTL) return last.status === 'available';
+  let status = 'unsupported';
+  try {
+    if (hasLocalTranslator()) status = await localAvailability({ source: 'zh', target: 'en' });
+  } catch {
+    status = 'failed';
+  }
+  state.backStatus = { status, checkedAt: Date.now() };
+  return status === 'available';
+}
+
+/** 把选中的中文短片段回译成英文；同一片段命中缓存，翻译器异常时按不可用处理 */
+async function translateBackFragment(fragment) {
+  if (state.backCache.has(fragment)) return state.backCache.get(fragment);
+  if (!(await reverseLocalTranslatorReady())) return '';
+  let result = '';
+  try {
+    const translator = await prewarmLocalTranslator({ source: 'zh', target: 'en' });
+    if (translator?.translate) result = String(await translator.translate(fragment)).trim();
+  } catch {
+    state.backStatus = { status: 'failed', checkedAt: Date.now() };
+    result = '';
+  }
+  if (state.backCache.size >= BACK_CACHE_MAX) {
+    state.backCache.delete(state.backCache.keys().next().value);
+  }
+  state.backCache.set(fragment, result);
+  return result;
+}
+
+/** 画出一组词框并同步显示原文页；返回是否成功画上 */
+function renderWordBoxes(unit, info, range, { center = true } = {}) {
+  const boxes = [];
+  // 映射区间落在词间空格或标点上时就近吸附到最近的一个词，
+  // 绝不能退回到整段高亮：一个字的选区被框成整段会让人完全看不懂对应关系
+  for (const word of pickWordsForRange(unit.words, range.start, range.end)) {
+    const box = pdfRectToNormalized(word.rect, info);
+    if (box) boxes.push(box);
+  }
+  if (!boxes.length) return false;
+  placeBoxes(info.words, boxes, 'rb-reader-words-box');
+  if (isNarrow()) setView('src');
+  if (center) centerOnBoxes(boxes);
+  return true;
+}
+
+/**
+ * 异步用「片段回译 → 原文反查」校正词框：
+ * 中英词序不同（模型性能 ↔ model performance）时，句内比例只能给出大概位置，
+ * 回译成英文后再到原句做带位置先验的单调词对齐，能落到真正对应的单词上。
+ * 回译结果不可信、选区已经变化、或原页已翻页时直接放弃，保留基准高亮。
+ */
+function scheduleBackRefinement(token, { entry, index, unit, selection, translated, range }) {
+  if (!translated || !hasLocalTranslator()) return;
+  if (!state.direction?.source?.startsWith('en') || !state.direction?.target?.startsWith('zh')) return;
+  const fragment = translated.slice(selection.start, selection.end).trim();
+  if (!fragment || fragment.length > BACK_FRAGMENT_MAX) return;
+  if (!/[\u3400-\u4dbf\u4e00-\u9fff]/.test(fragment)) return;
+  const pageNo = state.pageNo;
+  void (async () => {
+    const back = await translateBackFragment(fragment);
+    if (!back || state.highlightSeq !== token || state.pageNo !== pageNo) return;
+    const current = currentSelectionInfo();
+    if (!current || current.index !== index || current.start !== selection.start || current.end !== selection.end) return;
+    const refined = refineSelectionByBackTranslation(unit.text, back, range.start, range.end);
+    if (!refined) return;
+    if (refined.start === range.start && refined.end === range.end) return;
+    const info = state.canvasInfo;
+    if (!info?.words || state.pages.get(pageNo) !== entry) return;
+    if (!renderWordBoxes(unit, info, refined, { center: false })) return;
+    if (state.selection && state.selection.index === index) {
+      state.selection.sourceText = unit.text.slice(refined.start, refined.end);
+    }
+  })();
+}
+
 /**
  * 划选译文 → 在原页上框出对应的原文。
  * 译文与原文没有词级对齐数据，这里先按句子配对、句内按字符比例反推原文区间，
- * 再取与该区间重叠的单词框，做到“划哪个词、原页亮哪个词”的近似定位。
+ * 再取与该区间重叠的单词框，做到“划哪个词、原页亮哪个词”的近似定位；
+ * 随后在后台用本地翻译器回译选中的短片段，按单词匹配把词框校正到更精确的位置。
  */
 function applySelectionHighlight({ center = true } = {}) {
+  const token = ++state.highlightSeq;
   const entry = state.pages.get(state.pageNo);
   const info = state.canvasInfo;
   if (!entry || !info?.words) {
@@ -2116,14 +2187,7 @@ function applySelectionHighlight({ center = true } = {}) {
     hideWordHighlight();
     return;
   }
-  const boxes = [];
-  // 映射区间落在词间空格或标点上时就近吸附到最近的一个词，
-  // 绝不能退回到整段高亮：一个字的选区被框成整段会让人完全看不懂对应关系
-  for (const word of pickWordsForRange(unit.words, range.start, range.end)) {
-    const box = pdfRectToNormalized(word.rect, info);
-    if (box) boxes.push(box);
-  }
-  if (!boxes.length) {
+  if (!renderWordBoxes(unit, info, range, { center })) {
     // 只有整段完全没有词框（例如极少见的一整块无法切词的文本）才退回整段定位
     const fallback = unitNormalizedRects(unit, info);
     placeBoxes(info.words, fallback, 'rb-reader-words-box');
@@ -2133,9 +2197,9 @@ function applySelectionHighlight({ center = true } = {}) {
     }
     return;
   }
-  placeBoxes(info.words, boxes, 'rb-reader-words-box');
-  if (isNarrow()) setView('src');
-  if (center) centerOnBoxes(boxes);
+  if (translated) {
+    scheduleBackRefinement(token, { entry, index: selection.index, unit, selection, translated, range });
+  }
 }
 
 /* ---------------- 划选浮条：问 AI / 存入笔记 / 复制 ---------------- */
@@ -2678,11 +2742,39 @@ async function ensureEngineReady() {
   return 'blocked';
 }
 
+/**
+ * 反向语言对（译文→英文）用于划选回译校正。
+ * 正常翻译前只在反向模型已经可用时复用；用户明确点击下载离线模型时允许一并准备，
+ * 避免拖拽划选文字时静默下载模型。
+ */
+function warmReverseTranslator({ allowDownload = false } = {}) {
+  const dir = state.direction || {};
+  if (!dir.source?.startsWith('en') || !dir.target?.startsWith('zh')) return;
+  if (!hasLocalTranslator()) return;
+  void (async () => {
+    try {
+      const status = await localAvailability({ source: 'zh', target: 'en' });
+      if (status === 'available' || status === 'readily') {
+        await prewarmLocalTranslator({ source: 'zh', target: 'en' });
+        state.backStatus = { status: 'available', checkedAt: Date.now() };
+        return;
+      }
+      if (!allowDownload) return;
+      if (status !== 'downloadable' && status !== 'downloading' && status !== 'after-download') return;
+      await prewarmLocalTranslator({ source: 'zh', target: 'en' });
+      state.backStatus = { status: 'available', checkedAt: Date.now() };
+    } catch {
+      // 反向模型准备失败不影响主翻译，划选时自动退回基准映射
+    }
+  })();
+}
+
 /** 内置模型的下载按钮：必须在这个点击回调里创建翻译器，否则浏览器拒绝下载 */
 function startLocalDownload() {
   if (state.downloading) return;
   state.downloading = true;
   showNotice('正在下载内置翻译模型…');
+  warmReverseTranslator({ allowDownload: true });
   prewarmLocalTranslator(state.direction, {
     onProgress: (loaded) => {
       const percent = Math.round(Math.min(1, Math.max(0, Number(loaded) || 0)) * 100);
@@ -3011,6 +3103,7 @@ function beginPageTranslation(entry, { force = false } = {}) {
   };
   state.controller = controller;
   state.direction = entry.direction;
+  warmReverseTranslator();
 
   let pending = pendingIndexes(entry, task.engine, { all: force });
   entry.missingLabel = '';
@@ -3242,6 +3335,7 @@ async function startDocJob() {
     return;
   }
   const seq = state.docsSeq;
+  warmReverseTranslator();
   stopPageJob();
   hideNotice();
   const readiness = await ensureEngineReady();

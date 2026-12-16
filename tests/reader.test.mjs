@@ -24,6 +24,9 @@ import {
   unitsToNoteItems,
   splitSentences,
   mapSelectionToSource,
+  buildWordsForLine,
+  matchBackTranslation,
+  refineSelectionByBackTranslation,
   wordsInRange,
   pickWordsForRange,
   mergeFigureBoxes,
@@ -33,7 +36,7 @@ import {
   OVERLAY_MIN_READABLE_FONT
 } from '../src/core/reader-model.js';
 import { isAllowedNoteLink, linkifyPlainUrl } from '../src/core/notebook-export.js';
-import { groupPageBlocks, extractHeadings, mergeParagraphs } from '../src/core/pdf-text.js';
+import { groupPageBlocks, extractHeadings, mergeParagraphs, toLines } from '../src/core/pdf-text.js';
 import {
   ANNOTATION_COLORS,
   ANNOTATION_LIMIT,
@@ -669,4 +672,87 @@ test('原页覆盖模式：整页基准字号取估算中位数并守住下限',
   assert.ok(base <= 18);
   // 空列表返回默认基准，不返回 0 导致调用方无法排版
   assert.equal(resolveOverlayBaseFont([]), 10);
+});
+
+test('PDF 词框几何：按原始文字块 spans 定位单词，保留词间真实间距', () => {
+  const line = toLines([pdfChunk('Hello', 50, 700, 10), pdfChunk('world', 86, 700, 10)])[0];
+  assert.equal(line.text, 'Hello world');
+  assert.equal(line.spans.length, 2);
+  assert.deepEqual({ x0: line.spans[0].x0, x1: line.spans[0].x1 }, { x0: 50, x1: 75 });
+  assert.deepEqual({ x0: line.spans[1].x0, x1: line.spans[1].x1 }, { x0: 86, x1: 111 });
+
+  const words = buildWordsForLine(line);
+  assert.equal(words.length, 2);
+  assert.deepEqual({ start: words[0].start, end: words[0].end }, { start: 0, end: 5 });
+  assert.deepEqual({ start: words[1].start, end: words[1].end }, { start: 6, end: 11 });
+  assert.ok(Math.abs(words[0].rect.x0 - 50) < 0.01);
+  assert.ok(Math.abs(words[0].rect.x1 - 75) < 0.01);
+  assert.ok(Math.abs(words[1].rect.x0 - 86) < 0.01);
+  assert.ok(Math.abs(words[1].rect.x1 - 111) < 0.01);
+  assert.ok(words[1].rect.top > words[1].rect.bottom);
+  // 词间 11pt 的真实空白不能被均分到整行宽度里
+  assert.ok(words[1].rect.x0 - words[0].rect.x1 > 10);
+
+  // 没有 spans 的旧行对象退回整行加权分配，仍需给出两个词框
+  const fallback = buildWordsForLine({ text: 'Hello world', x0: 0, x1: 100, y: 700, size: 10 });
+  assert.equal(fallback.length, 2);
+  assert.ok(fallback[0].rect.x0 >= 0 && fallback[1].rect.x1 <= 100);
+  assert.ok(fallback[1].rect.x0 > fallback[0].rect.x0);
+});
+
+test('回译校正：把英文回译对齐回原句对应单词', () => {
+  const sentence = 'Model performance depends on computational efficiency.';
+  const exact = matchBackTranslation(sentence, 'computational efficiency');
+  assert.ok(exact);
+  assert.equal(sentence.slice(exact.start, exact.end), 'computational efficiency');
+  assert.ok(exact.score > 0.9);
+
+  // 词形变化与英美拼写差异（parallelization / parallelized、fibres / fiber）应能命中
+  const morphSentence = 'The parallelized pipeline keeps every fibre stable.';
+  const morph = matchBackTranslation(morphSentence, 'parallelization fiber');
+  assert.ok(morph, '词形变化应能对齐');
+  assert.ok(/parallelized/i.test(morphSentence.slice(morph.start, morph.end)));
+
+  // 功能词被过滤：只保留内容词参与匹配
+  const filtered = matchBackTranslation('The state of the model is stable.', 'of the model');
+  assert.ok(filtered);
+  assert.equal('The state of the model is stable.'.slice(filtered.start, filtered.end), 'model');
+  assert.equal(matchBackTranslation('The state of the model is stable.', 'of the and'), null);
+
+  // 多词连续区间覆盖完整短语，首尾不越界
+  const multiSentence = 'Reading the right side had n never begun quickly.';
+  const multi = matchBackTranslation(multiSentence, 'n never begun');
+  assert.ok(multi);
+  assert.equal(multiSentence.slice(multi.start, multi.end), 'n never begun');
+
+  // 单字母变量只认精确匹配，不能把 Map 当成 m
+  const variable = matchBackTranslation('Map m acts on M.', 'm');
+  assert.ok(variable);
+  assert.equal(variable.start, 'Map m acts on M.'.indexOf(' m ') + 1);
+
+  // 重复词按位置先验消歧：选区在句尾时命中第二个 model
+  const repeated = 'We train the model quickly. Then we test the model again.';
+  const picked = matchBackTranslation(repeated, 'model', { priorStart: 0.7, priorEnd: 0.8 });
+  assert.ok(picked);
+  assert.equal(picked.start, repeated.lastIndexOf('model'));
+
+  // 匹配数量或分数不足时返回 null，交由调用方保留基准高亮
+  assert.equal(matchBackTranslation(sentence, 'completely unrelated'), null);
+  assert.equal(matchBackTranslation('Model performance depends on memory.', 'model banana zebra'), null);
+  assert.equal(matchBackTranslation('', 'model'), null);
+  assert.equal(matchBackTranslation(sentence, ''), null);
+});
+
+test('回译校正：按基准区间定位原句并返回整段字符偏移', () => {
+  const source = 'The first sentence is short. Model performance depends on computational efficiency.';
+  const secondStart = source.indexOf('Model');
+  const refined = refineSelectionByBackTranslation(source, 'computational efficiency', secondStart + 10, secondStart + 24);
+  assert.ok(refined);
+  assert.equal(source.slice(refined.start, refined.end), 'computational efficiency');
+  assert.ok(refined.start >= secondStart, `应落在第二句，实际起点 ${refined.start}`);
+
+  // 回译不可信或输入为空时返回 null
+  assert.equal(refineSelectionByBackTranslation(source, 'the of', secondStart + 10, secondStart + 20), null);
+  assert.equal(refineSelectionByBackTranslation(source, 'computational efficiency', 0, 0), null);
+  assert.equal(refineSelectionByBackTranslation('', 'model', 0, 1), null);
 });
