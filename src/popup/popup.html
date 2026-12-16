@@ -277,6 +277,10 @@
           </label>
           <span id="translate-status" class="rb-translate-status" data-state="off"
             role="status" aria-live="polite">检测中…</span>
+          <button id="translate-image" class="rb-btn rb-btn--ghost rb-btn--sm" type="button"
+            title="粘贴截图（Ctrl+V），或点击上传、拖入图片，识别文字后自动翻译">图片翻译</button>
+          <input id="translate-image-input" type="file" hidden
+            accept="image/png,image/jpeg,image/webp,image/gif,image/bmp" aria-hidden="true" tabindex="-1">
           <button id="translate-ai" class="rb-btn rb-btn--ghost rb-btn--sm" type="button"
             title="用已配置的 AI 模型重新翻译，技术术语更准确">AI 精翻</button>
           <button id="translate-clear" class="rb-btn rb-btn--ghost rb-btn--sm" type="button">清空</button>
@@ -302,7 +306,7 @@
               <span id="translate-meta" class="rb-translate-meta">英文 → 中文</span>
             </div>
             <textarea id="translate-input" class="rb-input rb-translate-input" rows="6"
-              placeholder="粘贴请求包、响应包、代码或文档中的英文，自动翻译…"
+              placeholder="粘贴英文或截图（Ctrl+V），也可上传、拖入图片，自动识别文字并翻译…"
               autocomplete="off" spellcheck="false" aria-label="待翻译文本"></textarea>
           </div>
 

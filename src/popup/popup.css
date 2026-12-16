@@ -1559,6 +1559,13 @@ body.is-fluid {
   min-height: 96px;
 }
 
+/* 拖入图片时的落点提示 */
+.rb-translate-pane--in.is-dragover {
+  border-color: var(--rb-accent);
+  box-shadow: inset 0 0 0 1px var(--rb-accent);
+  background: var(--rb-accent-weak);
+}
+
 .rb-translate-pane--out {
   flex: 1 1 auto;
 }

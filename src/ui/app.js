@@ -58,6 +58,7 @@ import {
   getSearchProvider
 } from '../core/search-providers.js';
 import { icon } from './icons.js';
+import { toOcrSource } from './image-viewer.js';
 import { openItemDialog } from './item-dialog.js';
 import { openCsrfGeneratorDialog } from './csrf-dialog.js';
 import { applyTheme, nextTheme, themeMeta } from './theme.js';
@@ -152,7 +153,10 @@ const state = {
     runId: 0,
     // 预热状态：首次下载模型耗时较长，提前在用户操作时触发，避免粘贴后干等
     prewarmed: false,
-    prewarmFailed: false
+    prewarmFailed: false,
+    // 图片文字识别状态：ocrToken 每次开始/取消递增，用来丢弃过期识别结果
+    ocrBusy: false,
+    ocrToken: 0
   },
   tools: {
     // 工具面板当前子工具：codec / hash / crypto / wechat / ip / cookie
@@ -3770,7 +3774,7 @@ function currentTranslateDirection() {
   return detectDirection($('#translate-input')?.value || '');
 }
 
-function setTranslateOutput(text, { pending = false } = {}) {
+function setTranslateOutput(text, { pending = false, pendingText = '正在翻译…' } = {}) {
   const output = $('#translate-output');
   const placeholder = $('#translate-placeholder');
   const copyButton = $('#translate-copy');
@@ -3781,7 +3785,7 @@ function setTranslateOutput(text, { pending = false } = {}) {
   output.classList.toggle('is-pending', pending);
   if (placeholder) {
     placeholder.hidden = Boolean(value);
-    placeholder.textContent = pending ? '正在翻译…' : '译文会显示在这里';
+    placeholder.textContent = pending ? pendingText : '译文会显示在这里';
   }
   if (copyButton) copyButton.disabled = !value.trim();
   if (value) output.scrollTop = output.scrollHeight;
@@ -4196,6 +4200,144 @@ async function runTranslate({ engine: forcedEngine = '' } = {}) {
   }
 }
 
+/* ---------------- 图片识别翻译 ---------------- */
+
+// 只接受安全的位图格式：SVG 可能携带脚本，且 OCR 也解析不了
+const TRANSLATE_IMAGE_TYPES = /^image\/(?:png|jpe?g|webp|gif|bmp)$/i;
+const TRANSLATE_IMAGE_MAX_BYTES = 30 * 1024 * 1024;
+
+/** 取消进行中的图片识别，并让旧识别结果失效 */
+function cancelImageOcr() {
+  if (!state.translate.ocrBusy) return false;
+  state.translate.ocrToken += 1;
+  state.translate.ocrBusy = false;
+  syncTranslateImageUi();
+  return true;
+}
+
+/** 同步“图片翻译”按钮的禁用与文案 */
+function syncTranslateImageUi() {
+  const button = $('#translate-image');
+  if (!button) return;
+  const busy = state.translate.ocrBusy;
+  button.disabled = busy;
+  button.textContent = busy ? '识别中…' : '图片翻译';
+}
+
+/** 从文件列表里挑出第一张支持的图片 */
+function pickTranslateImageFile(files) {
+  if (!files) return null;
+  for (const file of files) {
+    if (file && TRANSLATE_IMAGE_TYPES.test(String(file.type || ''))) return file;
+  }
+  return null;
+}
+
+/** 剪贴板 items 里可能只有图片没有 files，兼容截图工具写入的 DataTransferItem */
+function pickTranslateImageFromItems(items) {
+  if (!items) return null;
+  for (const item of items) {
+    if (!item || item.kind !== 'file' || !TRANSLATE_IMAGE_TYPES.test(String(item.type || ''))) continue;
+    const file = item.getAsFile();
+    if (file) return file;
+  }
+  return null;
+}
+
+/** 把图片文件转成 OCR 可用的 data URL；无论成功失败都释放 Object URL */
+function imageFileToOcrSource(file) {
+  const url = URL.createObjectURL(file);
+  return toOcrSource({ src: url }).finally(() => URL.revokeObjectURL(url));
+}
+
+/** 统一整理 OCR 文本：统一换行、去掉行首尾空白与空行 */
+function normalizeOcrText(response) {
+  let raw = String(response?.text || '');
+  if (!raw && Array.isArray(response?.lines)) {
+    raw = response.lines.map((line) => String(line?.text || '')).join('\n');
+  }
+  return raw
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((line) => line.replace(/[ \t]+/g, ' ').trim())
+    .filter(Boolean)
+    .join('\n');
+}
+
+/**
+ * 识别图片中的文字并立即翻译：
+ * 先校验类型与体积，再转 data URL 交给现有的 rb:ocr-image 能力，
+ * 识别成功把文本填入原文框并走原有翻译链路；空结果不覆盖旧输入。
+ */
+async function translateImageFile(file) {
+  const input = $('#translate-input');
+  if (!file || !input) return;
+
+  if (!TRANSLATE_IMAGE_TYPES.test(String(file.type || ''))) {
+    renderTranslateNotice('只支持 PNG、JPG、WebP、GIF、BMP 格式的图片。');
+    setTranslateStatus('图片格式不支持', 'danger');
+    return;
+  }
+  if (file.size > TRANSLATE_IMAGE_MAX_BYTES) {
+    renderTranslateNotice('图片体积过大（超过 30MB），请裁剪后再试。');
+    setTranslateStatus('图片过大', 'danger');
+    return;
+  }
+  if (!hasChrome || typeof chrome.runtime?.sendMessage !== 'function') {
+    renderTranslateNotice('当前环境不支持图片识别。');
+    setTranslateStatus('图片识别不可用', 'danger');
+    return;
+  }
+
+  const token = (state.translate.ocrToken += 1);
+  cancelTranslate();
+  state.translate.ocrBusy = true;
+  syncTranslateImageUi();
+  renderTranslateNotice('');
+  setTranslateOutput('', { pending: true, pendingText: '正在识别图片文字…' });
+  setTranslateStatus('正在识别图片文字…', 'loading');
+  renderFooter();
+
+  try {
+    const source = await imageFileToOcrSource(file);
+    if (token !== state.translate.ocrToken) return;
+
+    const response = await chrome.runtime.sendMessage({ type: 'rb:ocr-image', source });
+    if (token !== state.translate.ocrToken) return;
+    if (!response?.ok) throw new Error(response?.error || '文字识别失败，请稍后重试');
+
+    const text = normalizeOcrText(response);
+    if (!text) {
+      setTranslateOutput('');
+      renderTranslateNotice('这张图片里没有识别到文字，可换一张清晰的截图再试。');
+      setTranslateStatus('未识别到文字', 'warn');
+      return;
+    }
+
+    input.value = text;
+    updateTranslateMeta();
+    input.focus({ preventScroll: true });
+    // 识别完成后再进入翻译，避免按钮在翻译阶段一直显示“识别中…”
+    if (token === state.translate.ocrToken) {
+      state.translate.ocrBusy = false;
+      syncTranslateImageUi();
+      renderFooter();
+    }
+    await runTranslate();
+  } catch (error) {
+    if (token !== state.translate.ocrToken) return;
+    setTranslateOutput('');
+    renderTranslateNotice(`图片识别失败：${error?.message || '请稍后重试。'}`);
+    setTranslateStatus('图片识别失败', 'danger');
+  } finally {
+    if (token === state.translate.ocrToken) {
+      state.translate.ocrBusy = false;
+      syncTranslateImageUi();
+      renderFooter();
+    }
+  }
+}
+
 function bindTranslate() {
   const input = $('#translate-input');
   const select = $('#translate-engine');
@@ -4214,11 +4356,17 @@ function bindTranslate() {
 
   // 面板内的第一次点击 / 聚焦 / 按键都可能是“接下来要粘贴”的前兆，
   // 在这些手势里预热翻译器，等真正粘贴时模型通常已经就绪
-  $('#panel-translate')?.addEventListener('pointerdown', prewarmTranslate);
+  const panel = $('#panel-translate');
+  panel?.addEventListener('pointerdown', prewarmTranslate);
   input.addEventListener('focus', prewarmTranslate);
 
   input.addEventListener('input', () => {
     updateTranslateMeta();
+    // 识别途中用户自己改内容，放弃这次识别结果，避免稍后被覆盖
+    if (cancelImageOcr()) {
+      cancelTranslate();
+      refreshTranslateStatus();
+    }
     if (!input.value.trim()) {
       cancelTranslate();
       resetTranslateOutput();
@@ -4228,13 +4376,71 @@ function bindTranslate() {
     scheduleTranslate(TRANSLATE_TYPING_DELAY);
   });
 
-  // paste 事件触发时 textarea 的值还没更新，放到下一轮事件循环读取
-  input.addEventListener('paste', () => {
+  // 粘贴：剪贴板里是图片就识别文字并翻译；普通文本仍走原来的延迟翻译
+  panel?.addEventListener('paste', (event) => {
+    const clipboard = event.clipboardData;
+    if (!clipboard) return;
+    const file = pickTranslateImageFile(clipboard.files) || pickTranslateImageFromItems(clipboard.items);
+    if (file) {
+      const plain = clipboard.getData('text/plain');
+      // 在输入框里粘贴带文字的混合剪贴板内容时，优先按普通文本处理
+      if (!(plain && plain.trim() && event.target === input)) {
+        event.preventDefault();
+        void translateImageFile(file);
+        return;
+      }
+    }
+    if (event.target !== input) return;
+    // paste 事件触发时 textarea 的值还没更新，放到下一轮事件循环读取
     setTimeout(() => {
       updateTranslateMeta();
       scheduleTranslate(TRANSLATE_PASTE_DELAY);
     }, 0);
   });
+
+  // 图片翻译按钮：点击选择图片文件
+  const imageButton = $('#translate-image');
+  const imageInput = $('#translate-image-input');
+  if (imageButton && imageInput) {
+    imageButton.addEventListener('click', () => {
+      if (state.translate.ocrBusy) return;
+      imageInput.click();
+    });
+    imageInput.addEventListener('change', () => {
+      const file = imageInput.files?.[0];
+      // 清空 value，保证重复选择同一张图片也能触发 change
+      imageInput.value = '';
+      if (file) void translateImageFile(file);
+    });
+  }
+
+  // 拖入图片到原文区域：同样走 OCR 并自动翻译
+  const inputPane = panel?.querySelector('.rb-translate-pane--in');
+  if (inputPane) {
+    const hasFiles = (event) => Array.from(event.dataTransfer?.types || [])
+      .some((type) => String(type).toLowerCase() === 'files');
+    inputPane.addEventListener('dragover', (event) => {
+      if (!hasFiles(event)) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'copy';
+      inputPane.classList.add('is-dragover');
+    });
+    inputPane.addEventListener('dragleave', (event) => {
+      if (event.relatedTarget && inputPane.contains(event.relatedTarget)) return;
+      inputPane.classList.remove('is-dragover');
+    });
+    inputPane.addEventListener('drop', (event) => {
+      if (!hasFiles(event)) return;
+      event.preventDefault();
+      inputPane.classList.remove('is-dragover');
+      const file = pickTranslateImageFile(event.dataTransfer?.files);
+      if (!file) {
+        renderTranslateNotice('拖入的文件不是支持的图片格式（PNG、JPG、WebP、GIF、BMP）。');
+        return;
+      }
+      void translateImageFile(file);
+    });
+  }
 
   input.addEventListener('keydown', (event) => {
     const mod = event.ctrlKey || event.metaKey;
@@ -4274,6 +4480,7 @@ function bindTranslate() {
   const clearButton = $('#translate-clear');
   if (clearButton) {
     clearButton.addEventListener('click', () => {
+      cancelImageOcr();
       cancelTranslate();
       input.value = '';
       updateTranslateMeta();
@@ -4289,7 +4496,8 @@ function bindTranslate() {
   document.addEventListener('keydown', (event) => {
     // 弹层打开时 Esc 属于弹层，不能顺带取消后台翻译
     if (event.key !== 'Escape' || document.querySelector('.rb-overlay, .rb-note-overlay')) return;
-    if (state.tab !== 'translate' || !state.translate.busy) return;
+    if (state.tab !== 'translate' || (!state.translate.busy && !state.translate.ocrBusy)) return;
+    cancelImageOcr();
     cancelTranslate();
     setTranslateStatus('已取消', 'off');
     renderFooter();
@@ -4333,10 +4541,12 @@ function renderFooter() {
   }
 
   if (state.tab === 'translate') {
-    count.textContent = state.translate.busy
-      ? '正在翻译，结果会边生成边显示…'
-      : '粘贴英文自动翻译 · 本地引擎不上传原文';
-    hint.textContent = state.translate.busy ? 'Esc 取消' : `${SHORTCUT.send} 立即翻译`;
+    count.textContent = state.translate.ocrBusy
+      ? '正在识别图片中的文字…'
+      : state.translate.busy
+        ? '正在翻译，结果会边生成边显示…'
+        : '粘贴英文或截图自动翻译 · 本地引擎不上传原文';
+    hint.textContent = state.translate.ocrBusy || state.translate.busy ? 'Esc 取消' : `${SHORTCUT.send} 立即翻译`;
     return;
   }
 
