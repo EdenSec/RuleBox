@@ -443,6 +443,33 @@ async function translateSegmentsLocally(translator, chunk) {
   return joinMathSegments(parts, translations);
 }
 
+const CJK_RANGE = '\\u3400-\\u4dbf\\u4e00-\\u9fff';
+/** 中英文/公式混排时需要与汉字隔开的字符：拉丁字母、数字、希腊字母、数学字母数字与常见括号 */
+const LATIN_OR_MATH_RANGE = 'A-Za-z0-9\\u0370-\\u03ff\\u1d00-\\u1dbf\\u2070-\\u209f\\u{1d400}-\\u{1d7ff}\\[\\]()';
+const CJK_TO_TOKEN = new RegExp(`([${CJK_RANGE}])([${LATIN_OR_MATH_RANGE}])`, 'gu');
+const TOKEN_TO_CJK = new RegExp(`([${LATIN_OR_MATH_RANGE}])([${CJK_RANGE}])`, 'gu');
+
+/**
+ * 整理中文译文的排版：
+ * 内置模型输出的中文常把公式、变量直接粘在汉字上（“让𝑛在𝑏处打开”），标点也混用半角，
+ * 这里只做低风险的排版修正：中英/公式之间补单空格，中文后的半角标点换成全角，
+ * 不改动符号本身，也不碰 URL、数字、已有空格，方便对照阅读。
+ */
+export function polishChineseTranslation(text) {
+  const value = String(text || '');
+  if (!value) return '';
+  return value
+    .replace(new RegExp(`([${CJK_RANGE}])[ \\t]*,[ \\t]*`, 'g'), '$1，')
+    .replace(new RegExp(`([${CJK_RANGE}])[ \\t]*;[ \\t]*(?=[${CJK_RANGE}])`, 'g'), '$1；')
+    .replace(new RegExp(`([${CJK_RANGE}])[ \\t]*:[ \\t]*`, 'g'), '$1：')
+    .replace(new RegExp(`([${CJK_RANGE}])[ \\t]*\\?[ \\t]*`, 'g'), '$1？')
+    .replace(new RegExp(`([${CJK_RANGE}])[ \\t]*![ \\t]*`, 'g'), '$1！')
+    .replace(new RegExp(`([${CJK_RANGE}])\\.(?=[ \\t\\r\\n]|$)`, 'g'), '$1。')
+    .replace(new RegExp(`([，。！？；：])[ \\t]+(?=[${CJK_RANGE}])`, 'g'), '$1')
+    .replace(CJK_TO_TOKEN, '$1 $2')
+    .replace(TOKEN_TO_CJK, '$1 $2');
+}
+
 /**
  * 本地翻译。
  * onChunk 会在每块完成后回调，便于边翻译边渲染（长文本不必等全部结束）。
@@ -453,14 +480,15 @@ export async function translateLocal(text, { signal, onProgress, onChunk } = {})
   const chunks = splitText(text);
   const translator = await getLocalTranslator(direction, onProgress);
   const parts = [];
+  const polish = (value) => (direction.target === 'zh' ? polishChineseTranslation(value) : value);
 
   for (let index = 0; index < chunks.length; index += 1) {
     if (signal?.aborted) throw abortError();
     parts.push(await translateChunkWithMath(translator, chunks[index]));
-    if (onChunk) onChunk(parts.join('\n'), index + 1, chunks.length);
+    if (onChunk) onChunk(polish(parts.join('\n')), index + 1, chunks.length);
   }
 
-  return { text: parts.join('\n'), direction };
+  return { text: polish(parts.join('\n')), direction };
 }
 
 /** 统一的取消错误：UI 按 name 判断，不依赖具体运行时实现 */

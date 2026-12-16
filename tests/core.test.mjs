@@ -35,7 +35,7 @@ import {
   planTextBatches, AI_BATCH_CHARS, BATCH_SEPARATOR, buildBatchTranslateSystemPrompt, mathDensity,
   splitMathSegments, joinMathSegments, placeholdersIntact, hasTranslatableLetters,
   protectGlossary, restoreGlossary, looksUntranslated, resolveBatchPart, prewarmLocalTranslator,
-  protectMath, restoreMath, translateLocal
+  protectMath, restoreMath, translateLocal, polishChineseTranslation
 } from '../src/core/translate.js';
 
 /* ------------------------------------------------------------------ */
@@ -875,6 +875,21 @@ test('本地翻译：内置模型写坏括号占位符时不再逐片段退化�
     if (original === undefined) delete globalThis.Translator;
     else globalThis.Translator = original;
   }
+});
+
+test('本地翻译排版：汉字与公式/英文之间补空格并统一中文标点', () => {
+  const raw = '复精确度。让𝑛在𝑏处打开,让𝑢 ≥ 𝑏位于其中,并设𝑡1 < ⋯ < 𝑡𝑙是[𝑏, 𝑢)中作用纤维不是𝑛的.';
+  assert.equal(
+    polishChineseTranslation(raw),
+    '复精确度。让 𝑛 在 𝑏 处打开，让 𝑢 ≥ 𝑏 位于其中，并设 𝑡1 < ⋯ < 𝑡𝑙 是 [𝑏, 𝑢) 中作用纤维不是 𝑛 的。'
+  );
+  assert.equal(polishChineseTranslation('使用pdf.js解析'), '使用 pdf.js 解析');
+  // 不误伤 URL、数字、已有空格，也不吞掉换行
+  assert.equal(
+    polishChineseTranslation('访问 https://example.com/a?b=1, 2.5 版本\n第二行'),
+    '访问 https://example.com/a?b=1, 2.5 版本\n第二行'
+  );
+  assert.equal(polishChineseTranslation('第一行.\n让𝑛打开'), '第一行。\n让 𝑛 打开');
 });
 
 test('本地翻译器缓存：限制容量，超出后淘汰最早的方向', async () => {
