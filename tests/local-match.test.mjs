@@ -6,8 +6,9 @@ import { parseProviderResponse } from '../src/core/search-providers.js';
 import { getCyberSession, setCyberSession } from '../src/core/storage.js';
 import {
   availableFields, cleanDigests, filterRows, indexShodanSamples, inventoryRows,
-  matchList, matchSample, normalizeIconHash, parseList, readLocalFile
+  matchList, matchSample, normalizeIconHash, normalizeIconMmh3, parseList, readLocalFile
 } from '../src/core/local-match.js';
+import { faviconHash, murmur3_32 } from '../src/core/mmh3.js';
 
 const hash = (data, algorithm = 'sha256') => createHash(algorithm).update(data).digest('hex');
 const png = await readFile(new URL('../icons/icon16.png', import.meta.url));
@@ -94,6 +95,61 @@ test('图标哈希统一为小写 MD5，拒绝 SHA-256 和非法值', () => {
   assert.deepEqual(cleanDigests({ icon_hash: md5 }), { iconMd5: md5 });
   assert.deepEqual(cleanDigests({ iconMd5: md5, iconHash: 'f'.repeat(32) }), { iconMd5: md5 });
   assert.deepEqual(cleanDigests({ icon: hash(png), iconHash: 'bad' }), { icon: hash(png) });
+});
+
+test('图标 MurmurHash3 指纹可归一化并与本地图片比对', async () => {
+  const mmh3 = faviconHash(png);
+  assert.equal(murmur3_32('foo'), -156908512);
+  assert.equal(mmh3, '182438644');
+  assert.equal(normalizeIconMmh3(` ${mmh3} `), mmh3);
+  assert.equal(normalizeIconMmh3(4294967296 - 156908512), '-156908512');
+  assert.equal(normalizeIconMmh3('not-a-hash'), '');
+  assert.equal(normalizeIconMmh3('2147483648.5'), '');
+  assert.equal(normalizeIconMmh3(4294967296), '');
+  assert.deepEqual(cleanDigests({ iconHash: Number(mmh3) }), { iconMmh3: mmh3 });
+  assert.deepEqual(cleanDigests({ icon_hash: mmh3 }), { iconMmh3: mmh3 });
+  assert.deepEqual(cleanDigests({ iconHash: '-247388890', iconMd5: hash(png, 'md5') }), {
+    iconMd5: hash(png, 'md5'), iconMmh3: '-247388890'
+  });
+});
+
+test('FOFA 整数 icon_hash 可参与本地图片筛选', async () => {
+  const mmh3 = faviconHash(png);
+  const { items } = parseProviderResponse('fofa', {
+    results: [
+      ['https://match.example.test', '192.0.2.1', '443', 'https', 'match.example.test', '匹配站点', 'nginx',
+        'https://match.example.test', Number(mmh3)],
+      ['https://other.example.test', '192.0.2.2', '443', 'https', 'other.example.test', '其他站点', 'nginx',
+        'https://other.example.test', -247388890]
+    ],
+    total: 2
+  });
+  assert.deepEqual(items[0].digests, { iconMmh3: mmh3 });
+  assert.deepEqual(items[1].digests, { iconMmh3: '-247388890' });
+  const rows = inventoryRows(items);
+  const sample = await readLocalFile(new Blob([png]), 'image');
+  assert.equal(sample.mmh3, mmh3);
+  const matched = matchSample(rows, 'image', sample);
+  assert.equal(matched.available, 2);
+  assert.deepEqual(matched.matches.map(row => row.title), ['匹配站点']);
+  assert.equal(matched.matches[0].reason, '图标 (MMH3)');
+  const excluded = matchSample(rows, 'image', sample, true);
+  assert.deepEqual(excluded.matches.map(row => row.title), ['其他站点']);
+  assert.equal((await readLocalFile(new Blob([png]), 'file')).mmh3, '');
+});
+
+test('Shodan 整数图标指纹与文件摘要共存', async () => {
+  const data = png.toString('base64');
+  const mmh3 = faviconHash(png);
+  const md5 = hash(png, 'md5');
+  const raw = { matches: [{ ip_str: '192.0.2.5', http: { favicon: { data, hash: Number(mmh3), md5 } } }] };
+  const { items } = parseProviderResponse('shodan', raw);
+  await indexShodanSamples(items, raw.matches);
+  assert.deepEqual(items[0].digests, { iconMd5: md5, iconMmh3: mmh3, icon: hash(png) });
+  const sample = await readLocalFile(new Blob([png]), 'image');
+  const result = matchSample(inventoryRows(items), 'image', sample);
+  assert.equal(result.available, 1);
+  assert.equal(result.matches[0].reason, '图标');
 });
 
 test('FOFA 解析与查询快照保留合法 icon_hash，不保留额外私有字段', async t => {

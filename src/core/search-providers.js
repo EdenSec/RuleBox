@@ -681,8 +681,12 @@ function parseShodan(json) {
       location: joinLocation(location.country_name, location.city),
       updatedAt: row.timestamp,
       status: http.status,
-      // 整数指纹与文件 MD5 不同源，cleanDigests 会丢弃
-      iconHash: http.favicon?.md5 ?? http.favicon?.hash ?? http.favicon
+      // md5 与 MurmurHash3 整数指纹不同源，分别保留以便本地图片比对
+      digests: cleanDigests({
+        iconMd5: http.favicon?.md5,
+        iconMmh3: http.favicon?.hash,
+        iconHash: typeof http.favicon === 'string' ? http.favicon : undefined
+      })
     });
   });
 

@@ -1,11 +1,15 @@
 /** 只比对已有记录。文件、输入清单和比对结果均不写入查询语法。 */
 import { bytesToHex, utf8Encode } from './codec.js';
 import { md5Hex } from './md5.js';
+import { faviconHash } from './mmh3.js';
 
 const MAX_BYTES = 4 * 1024 * 1024;
-const FIELDS = {
-  icon: '图标', iconMd5: '图标 (MD5)', screenshot: '截图',
+const HEX_DIGESTS = {
+  icon: '图标', screenshot: '截图',
   robots: 'robots.txt', security: 'security.txt', file: '文件'
+};
+const FIELDS = {
+  ...HEX_DIGESTS, iconMd5: '图标 (MD5)', iconMmh3: '图标 (MMH3)'
 };
 
 export function normalizeIconHash(value) {
@@ -14,17 +18,28 @@ export function normalizeIconHash(value) {
   return /^[a-f0-9]{32}$/.test(clean) ? clean : '';
 }
 
+/** 图标 MurmurHash3 指纹统一为有符号 32 位整数，兼容无符号输入 */
+export function normalizeIconMmh3(value) {
+  const raw = typeof value === 'number' ? String(value) : typeof value === 'string' ? value.trim() : '';
+  if (!/^-?\d{1,10}$/.test(raw)) return '';
+  const num = Number(raw);
+  if (!Number.isInteger(num) || num < -2147483648 || num > 4294967295) return '';
+  return String(num > 2147483647 ? num - 4294967296 : num);
+}
+
 export function cleanDigests(raw) {
   const result = {};
-  for (const key of Object.keys(FIELDS)) {
+  for (const key of Object.keys(HEX_DIGESTS)) {
     const value = raw?.[key];
-    if (typeof value === 'string' && value.length === (key === 'iconMd5' ? 32 : 64)
-        && /^[a-f0-9]+$/i.test(value)) result[key] = value.toLowerCase();
+    if (typeof value === 'string' && value.length === 64 && /^[a-f0-9]+$/i.test(value)) {
+      result[key] = value.toLowerCase();
+    }
   }
-  if (!result.iconMd5) {
-    const iconMd5 = normalizeIconHash(raw?.iconHash ?? raw?.icon_hash);
-    if (iconMd5) result.iconMd5 = iconMd5;
-  }
+  const legacy = raw?.iconHash ?? raw?.icon_hash;
+  const iconMd5 = normalizeIconHash(raw?.iconMd5) || normalizeIconHash(legacy);
+  if (iconMd5) result.iconMd5 = iconMd5;
+  const iconMmh3 = normalizeIconMmh3(raw?.iconMmh3) || normalizeIconMmh3(legacy);
+  if (iconMmh3) result.iconMmh3 = iconMmh3;
   return Object.keys(result).length ? result : null;
 }
 
@@ -53,7 +68,9 @@ export async function indexShodanSamples(items, rows) {
         if (bytes.length && bytes.length <= MAX_BYTES) hashes[key] = await sha256(bytes);
       } catch { /* 单个附件异常不影响其他字段和原查询 */ }
     }
-    if (Object.keys(hashes).length) items[i].digests = hashes;
+    if (Object.keys(hashes).length) {
+      items[i].digests = cleanDigests({ ...(items[i].digests || {}), ...hashes });
+    }
   }
 }
 
@@ -82,7 +99,11 @@ export async function readLocalFile(file, mode) {
       (starts(82, 73, 70, 70) && String.fromCharCode(...bytes.slice(8, 12)) === 'WEBP');
     if (!supported) throw new Error('请使用 ICO、PNG、JPG 或 WebP 图片');
   }
-  return { sha256: await sha256(bytes), md5: mode === 'image' ? md5Hex(bytes) : '' };
+  return {
+    sha256: await sha256(bytes),
+    md5: mode === 'image' ? md5Hex(bytes) : '',
+    mmh3: mode === 'image' ? faviconHash(bytes) : ''
+  };
 }
 
 /** 导入只投影可显示的文本字段和定长摘要，绝不将 JSON 写回查询会话。 */
@@ -108,8 +129,8 @@ export function inventoryRows(data, { keepSource = false } = {}) {
       const rawDigests = item?.digests && typeof item.digests === 'object' ? item.digests : {};
       row.digests = cleanDigests({
         ...rawDigests,
-        ...(item?.iconHash ? { iconHash: item.iconHash } : {}),
-        ...(item?.icon_hash ? { icon_hash: item.icon_hash } : {})
+        ...(item?.iconHash !== undefined ? { iconHash: item.iconHash } : {}),
+        ...(item?.icon_hash !== undefined ? { icon_hash: item.icon_hash } : {})
       });
       if (keepSource) row.source = item;
       rows.push(row);
@@ -140,7 +161,7 @@ export function matchList(rows, terms) {
 }
 
 export function matchSample(rows, mode, sample, exclude = false) {
-  const keys = mode === 'image' ? ['icon', 'iconMd5', 'screenshot'] : ['robots', 'security', 'file'];
+  const keys = mode === 'image' ? ['icon', 'iconMd5', 'iconMmh3', 'screenshot'] : ['robots', 'security', 'file'];
   let available = 0;
   const matches = [];
   for (const row of rows) {
@@ -150,7 +171,8 @@ export function matchSample(rows, mode, sample, exclude = false) {
       continue;
     }
     available++;
-    const key = keys.find(k => hashes[k] && hashes[k] === (k === 'iconMd5' ? sample?.md5 : sample?.sha256));
+    const expected = key => (key === 'iconMd5' ? sample?.md5 : key === 'iconMmh3' ? sample?.mmh3 : sample?.sha256);
+    const key = keys.find(k => hashes[k] && hashes[k] === expected(k));
     if (exclude && sample) {
       if (!key) matches.push(row);
     } else if (key) matches.push({ ...row, reason: FIELDS[key] });
@@ -166,7 +188,7 @@ export const FILTER_FIELDS = {
 };
 
 function fieldValue(row, key) {
-  if (key === 'icon') return row.digests?.icon || row.digests?.iconMd5;
+  if (key === 'icon') return row.digests?.icon || row.digests?.iconMd5 || row.digests?.iconMmh3;
   if (key === 'screenshot') return row.digests?.screenshot;
   if (key === 'file') return row.digests?.robots || row.digests?.security || row.digests?.file;
   return row[key];

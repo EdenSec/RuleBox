@@ -14,7 +14,7 @@ const MODES = {
   fields: ['按条件筛选当前页', '选择字段与条件 · 同时满足所有条件 · 仅筛选当前页', ''],
   list: ['选择或拖入 TXT 清单', 'UTF-8 · 每行一条 · 自动去重', '.txt'],
   file: ['选择或拖入文件', 'robots.txt、security.txt 等 · 原文比对 · ≤ 4 MiB', ''],
-  image: ['选择、粘贴或拖入图片', 'ICO、PNG、JPG、WebP · 原文件精确比对 · ≤ 4 MiB', '.ico,.png,.jpg,.jpeg,.webp']
+  image: ['选择、粘贴或拖入图片', 'ICO、PNG、JPG、WebP · 按原文件与图标指纹比对 · ≤ 4 MiB', '.ico,.png,.jpg,.jpeg,.webp']
 };
 
 const OPS = [

@@ -220,8 +220,8 @@ function normalizeCyberItem(raw) {
   const rawDigests = raw.digests && typeof raw.digests === 'object' ? raw.digests : {};
   const digests = cleanDigests({
     ...rawDigests,
-    ...(raw.iconHash ? { iconHash: raw.iconHash } : {}),
-    ...(raw.icon_hash ? { icon_hash: raw.icon_hash } : {})
+    ...(raw.iconHash !== undefined ? { iconHash: raw.iconHash } : {}),
+    ...(raw.icon_hash !== undefined ? { icon_hash: raw.icon_hash } : {})
   });
   if (digests) item.digests = digests;
   return item.title || item.url || item.ip || item.domain ? item : null;
