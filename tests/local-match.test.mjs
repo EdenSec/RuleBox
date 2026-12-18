@@ -2,16 +2,54 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
 import { parseProviderResponse } from '../src/core/search-providers.js';
 import { getCyberSession, setCyberSession } from '../src/core/storage.js';
 import {
   availableFields, cleanDigests, filterRows, imageDigests, indexQuakeSamples, indexShodanSamples, inventoryRows,
-  matchList, matchSample, normalizeIconHash, normalizeIconMmh3, parseList, readLocalFile
+  matchList, matchSample, normalizeIconHash, normalizeIconMmh3, parseList, readLocalFile, retainedRows
 } from '../src/core/local-match.js';
 import { faviconHash, murmur3_32 } from '../src/core/mmh3.js';
 
 const hash = (data, algorithm = 'sha256') => createHash(algorithm).update(data).digest('hex');
 const png = await readFile(new URL('../icons/icon16.png', import.meta.url));
+
+test('同名条目按来源分别筛选，预览所用记录能直接映射回原始分组', () => {
+  const items = [{ title: '同名', port: 80 }, { title: '同名', port: 8080 }, { title: '同名', port: 80 }];
+  const results = [
+    { provider: 'fofa', ok: true, items: items.slice(0, 2) },
+    { provider: 'hunter', ok: true, items: items.slice(2) },
+    { provider: 'shodan', ok: false, items: [items[0]] }
+  ];
+  const rows = inventoryRows({ results }, { keepSource: true });
+  const matches = filterRows(rows, [
+    { field: 'provider', op: 'equals', value: 'fofa' },
+    { field: 'port', op: 'equals', value: '80' }
+  ]);
+  assert.equal(retainedRows(rows, matches, 'keep')[0].source, items[0]);
+  const rest = retainedRows(rows, matches, 'exclude');
+  assert.equal(rest.length, 2);
+  assert.equal(rest[1].source, items[2]);
+  assert.equal(results[0].items.length, 2);
+});
+
+test('区分有图标信息与图标匹配，导入和当前页排除时均保留信息不足的记录', () => {
+  const data = [
+    { title: '相同', digests: { icon: hash(png) } },
+    { title: '不同', digests: { icon: hash('other') } },
+    { title: '未提供' }
+  ];
+  for (const keepSource of [true, false]) {
+    const rows = inventoryRows(data, { keepSource });
+    const present = filterRows(rows, [{ field: 'icon', op: 'present' }]);
+    assert.equal(present.length, 2);
+    const { available, matches } = matchSample(rows, 'image', { sha256: hash(png) });
+    assert.equal(available, 2);
+    assert.equal(matches.length, 1);
+    assert.deepEqual(retainedRows(rows, matches, 'exclude'), rows.slice(1));
+    assert.doesNotThrow(() => JSON.stringify(matches));
+  }
+});
 
 test('本地清单忽略 BOM、重复项和空行，精确区分相似 IP、域名', async () => {
   const rows = inventoryRows([
@@ -287,6 +325,18 @@ test('字段选项统计出现次数与可选值，图标哈希兼容顶层字�
   assert.deepEqual(matched.matches.map(row => row.reason), ['图标 (MD5)', '图标 (MD5)']);
   assert.deepEqual(filterRows(rows, [{ field: 'file', op: 'missing' }]), rows);
   assert.deepEqual(filterRows(rows, [{ field: 'icon', op: 'contains', value: md5.slice(0, 8) }]), [rows[0], rows[1]]);
+});
+
+test('缺少图标摘要时仍保留选图入口，并自动补算当前页站点图标', () => {
+  const source = readFileSync(new URL('../src/ui/local-match.js', import.meta.url), 'utf8');
+  assert.match(source, /drop\.hidden = mode === 'fields' \|\| !rows\.length/);
+  assert.doesNotMatch(source, /kind === 'image' \|\| kind === 'file'\) && !matchSample/);
+  assert.match(source, /ensureIconDigests\(\)/);
+  assert.match(source, /loadIconDigests\(batch\.map/);
+  assert.match(source, /正在获取当前页站点图标并计算指纹/);
+  const app = readFileSync(new URL('../src/ui/app.js', import.meta.url), 'utf8');
+  assert.match(app, /rb:favicon-digests/);
+  assert.match(app, /onDigestsUpdated/);
 });
 
 test('拒绝空文件、伪图片、损坏的文本和超限文件', async () => {

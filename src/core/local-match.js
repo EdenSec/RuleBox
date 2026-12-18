@@ -198,16 +198,21 @@ export function matchList(rows, terms) {
   });
 }
 
+/** 预览与应用共用同一批记录。排除时保留缺少比对信息的记录。 */
+export function retainedRows(rows, matches, action) {
+  if (action !== 'exclude') return matches;
+  const identity = row => row.source ?? row;
+  const excluded = new Set(matches.map(identity));
+  return rows.filter(row => !excluded.has(identity(row)));
+}
+
 export function matchSample(rows, mode, sample, exclude = false) {
   const keys = mode === 'image' ? ['icon', 'iconMd5', 'iconMmh3', 'screenshot'] : ['robots', 'security', 'file'];
   let available = 0;
   const matches = [];
   for (const row of rows) {
     const hashes = row.digests;
-    if (!keys.some(key => hashes?.[key])) {
-      if (exclude && sample) matches.push(row);
-      continue;
-    }
+    if (!keys.some(key => hashes?.[key])) continue;
     available++;
     const expected = key => (key === 'iconMd5' ? sample?.md5 : key === 'iconMmh3' ? sample?.mmh3 : sample?.sha256);
     const key = keys.find(k => {
@@ -216,11 +221,9 @@ export function matchSample(rows, mode, sample, exclude = false) {
       if (!value || !target) return false;
       return Array.isArray(value) ? value.includes(target) : value === target;
     });
-    if (exclude && sample) {
-      if (!key) matches.push(row);
-    } else if (key) matches.push({ ...row, reason: FIELDS[key] });
+    if (key) matches.push({ ...row, source: row.source ?? row, reason: FIELDS[key] });
   }
-  return { available, matches };
+  return { available, matches: exclude && sample ? retainedRows(rows, matches, 'exclude') : matches };
 }
 
 // 按当前响应生成选项。缺失值不算命中，排除时只移除明确命中的记录。

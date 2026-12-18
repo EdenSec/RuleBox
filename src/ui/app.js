@@ -1945,6 +1945,9 @@ function bindCyber() {
   if (!form || !input || !pickerButton) return;
   refreshLocalMatch = bindLocalMatch(() => state.cyber.results, {
     onApply: applyCyberFilter,
+    getRules: () => state.cyber.filter?.rules
+      ? { rules: state.cyber.filter.rules, action: state.cyber.filter.mode }
+      : null,
     loadIconDigests: urls => sendRuntimeMessage({ type: 'rb:favicon-digests', urls }),
     onDigestsUpdated: () => { void saveCyberSession(); }
   });
@@ -2444,6 +2447,11 @@ function updateCyberActions() {
   const holder = $('#cyber-actions');
   if (!holder) return;
   holder.hidden = !cyberHasItems();
+  const filtered = Boolean(state.cyber.filter);
+  const copy = $('#cyber-copy-all');
+  copy.textContent = filtered ? '复制所示' : '复制全部';
+  copy.title = filtered ? '只复制筛选后显示的地址' : '复制当前页全部资产地址，每行一条';
+  $('#cyber-export').title = filtered ? '只导出筛选后显示的结果' : '按所选格式导出当前页结果';
 }
 
 /** 当前结果里成功平台的全部条目（未去重、忽略本地筛选） */
@@ -2474,32 +2482,17 @@ function cyberHasItems() {
   return collectCyberItems().length > 0;
 }
 
-/** 预留筛选条件：keep 只保留命中项，exclude 排除命中项 */
-function applyCyberFilter(matched, action) {
+/** 仅保存当前页的可见记录和可编辑字段条件，不保留用户提供的文件或清单。 */
+function applyCyberFilter(visible, action, rules) {
   const all = allCyberItems();
   if (!all.length) {
     toast('当前页没有可筛选的条目', 'warn');
     return;
   }
-  const hits = matched instanceof Set ? matched : new Set(matched || []);
-  const visible = new Set();
-  let excluded = 0;
-  for (const item of all) {
-    const hit = hits.has(item);
-    if (action === 'exclude') {
-      if (hit) excluded++;
-      else visible.add(item);
-    } else if (hit) {
-      visible.add(item);
-    }
-  }
-  state.cyber.filter = {
-    visible,
-    mode: action === 'exclude' ? 'exclude' : 'keep',
-    matched: action === 'exclude' ? excluded : visible.size,
-    total: all.length
-  };
+  const excluded = all.length - visible.size;
+  state.cyber.filter = { visible, rules, mode: action };
   renderCyber();
+  $('#cyber-results').scrollTop = 0;
   toast(
     action === 'exclude' ? `已排除 ${excluded} 条，保留 ${visible.size} 条` : `已筛选，保留 ${visible.size} 条`,
     'success',
@@ -2514,21 +2507,23 @@ function clearCyberFilter() {
   toast('已清除筛选，恢复当前页全部结果', 'info', 2200);
 }
 
-/** 状态栏里的筛选计数与清除按钮：无筛选时不占位置 */
+/** 当前页计数和平台报告的总量分开显示。 */
 function updateCyberMatchBar() {
   const count = $('#match-count');
   const reset = $('#match-reset');
   if (!count || !reset) return;
   const filter = state.cyber.filter;
   const data = state.cyber.results;
+  const total = allCyberItems().length;
+  $('#match-open').classList.toggle('is-active', Boolean(filter));
   if (!filter || !data || data.error) {
-    count.textContent = '';
-    count.hidden = true;
+    count.textContent = total ? `本页 ${total} 条` : '';
+    count.hidden = !total;
     reset.hidden = true;
     return;
   }
   count.hidden = false;
-  count.textContent = `筛选后 ${formatCyberCount(collectCyberItems().length)} / ${formatCyberCount(allCyberItems().length)} 条`;
+  count.textContent = `本页 ${filter.visible.size} / ${total} 条`;
   reset.hidden = false;
 }
 
@@ -2545,7 +2540,7 @@ function visibleCyberGroups(groups) {
       continue;
     }
     const items = group.items.filter((item) => item && filter.visible.has(item));
-    if (items.length) visible.push({ ...group, items });
+    if (items.length) visible.push({ ...group, pageCount: group.items.length, items });
   }
   return visible;
 }
@@ -2852,10 +2847,10 @@ function renderCyberResults() {
     const nodes = [emptyState({
       iconName: 'search',
       title: '筛选后没有匹配条目',
-      desc: '点击状态栏的「清除」恢复当前页全部结果，或重新打开本地筛选调整条件。'
+      desc: '点「清除」恢复本页全部结果，或点「筛选结果」调整条件。'
     })];
     // 失败组仍要保留，方便直接重试或去配置
-    nodes.push(...visibleGroups.filter((group) => !group.ok));
+    nodes.push(...visibleGroups.filter((group) => !group.ok).map(cyberGroupNode));
     holder.replaceChildren(...nodes);
     return;
   }
@@ -2874,7 +2869,7 @@ function cyberGroupNode(group) {
       ? el('span', {
         className: 'rb-cyber-group-total',
         text: state.cyber.filter
-          ? `筛选后 ${formatCyberCount(group.items?.length || 0)} / 共 ${formatCyberCount(group.total)} 条`
+          ? `本页保留 ${group.items.length} / ${group.pageCount} 条`
           : `共 ${formatCyberCount(group.total)} 条`
       })
       : el('span', { className: 'rb-cyber-group-total', text: '(失败)' }),
