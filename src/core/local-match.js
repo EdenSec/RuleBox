@@ -27,6 +27,14 @@ export function normalizeIconMmh3(value) {
   return String(num > 2147483647 ? num - 4294967296 : num);
 }
 
+/** 图标 MD5 可能是单值或列表（如 0.zone 返回多个 icon），统一去重后保存 */
+function normalizeIconHashField(value) {
+  if (!Array.isArray(value)) return normalizeIconHash(value);
+  const unique = [...new Set(value.map(normalizeIconHash).filter(Boolean))];
+  if (!unique.length) return '';
+  return unique.length === 1 ? unique[0] : unique;
+}
+
 export function cleanDigests(raw) {
   const result = {};
   for (const key of Object.keys(HEX_DIGESTS)) {
@@ -36,7 +44,7 @@ export function cleanDigests(raw) {
     }
   }
   const legacy = raw?.iconHash ?? raw?.icon_hash;
-  const iconMd5 = normalizeIconHash(raw?.iconMd5) || normalizeIconHash(legacy);
+  const iconMd5 = normalizeIconHashField(raw?.iconMd5) || normalizeIconHash(legacy);
   if (iconMd5) result.iconMd5 = iconMd5;
   const iconMmh3 = normalizeIconMmh3(raw?.iconMmh3) || normalizeIconMmh3(legacy);
   if (iconMmh3) result.iconMmh3 = iconMmh3;
@@ -81,6 +89,25 @@ export async function indexShodanSamples(items, rows) {
     if (Object.keys(hashes).length) {
       items[i].digests = cleanDigests({ ...(items[i].digests || {}), ...hashes });
     }
+  }
+}
+
+/**
+ * Quake 的 service.http.favicon.data 是图标内容的 base64，
+ * 解码后补齐 SHA-256 / MD5 / MMH3 三种摘要，便于本地图片精确比对。
+ */
+export async function indexQuakeSamples(items, rows) {
+  for (let i = 0; i < Math.min(items.length, 50); i++) {
+    const value = rows[i]?.service?.http?.favicon?.data;
+    if (typeof value !== 'string' || !value || value.length > MAX_BYTES * 1.5) continue;
+    try {
+      const payload = value.replace(/^data:[^,]*,/, '').replace(/\s+/g, '');
+      const binary = atob(payload);
+      const bytes = new Uint8Array(binary.length);
+      for (let j = 0; j < bytes.length; j++) bytes[j] = binary.charCodeAt(j);
+      const digests = await imageDigests(bytes);
+      if (digests) items[i].digests = cleanDigests({ ...(items[i].digests || {}), ...digests });
+    } catch { /* 单个图标异常不影响其他字段和原查询 */ }
   }
 }
 
@@ -183,7 +210,12 @@ export function matchSample(rows, mode, sample, exclude = false) {
     }
     available++;
     const expected = key => (key === 'iconMd5' ? sample?.md5 : key === 'iconMmh3' ? sample?.mmh3 : sample?.sha256);
-    const key = keys.find(k => hashes[k] && hashes[k] === expected(k));
+    const key = keys.find(k => {
+      const value = hashes[k];
+      const target = expected(k);
+      if (!value || !target) return false;
+      return Array.isArray(value) ? value.includes(target) : value === target;
+    });
     if (exclude && sample) {
       if (!key) matches.push(row);
     } else if (key) matches.push({ ...row, reason: FIELDS[key] });
@@ -199,7 +231,10 @@ export const FILTER_FIELDS = {
 };
 
 function fieldValue(row, key) {
-  if (key === 'icon') return row.digests?.icon || row.digests?.iconMd5 || row.digests?.iconMmh3;
+  if (key === 'icon') {
+    const value = row.digests?.icon || row.digests?.iconMd5 || row.digests?.iconMmh3;
+    return Array.isArray(value) ? value.join(', ') : value;
+  }
   if (key === 'screenshot') return row.digests?.screenshot;
   if (key === 'file') return row.digests?.robots || row.digests?.security || row.digests?.file;
   return row[key];

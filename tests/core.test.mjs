@@ -12,7 +12,7 @@ import {
 } from '../src/core/update-check.js';
 import {
   normalizeQuery, clampPage, normalizePageSize, sanitizeSearchError, describeHttpStatus,
-  buildProviderRequest, parseProviderResponse, providerPageSize, SEARCH_QUERY_MAX
+  buildProviderRequest, parseProviderResponse, providerPageSize, base64UrlUtf8, SEARCH_QUERY_MAX
 } from '../src/core/search-providers.js';
 import { normalizeLookupHashes, sortLookupResults, getLookupProvider } from '../src/core/hash-lookup.js';
 import {
@@ -118,6 +118,109 @@ test('FOFA 响应解析保持字段顺序对应', () => {
   assert.equal(parsed.total, 2);
   assert.equal(parsed.items.length, 1);
   assert.equal(parsed.items[0].ip, '192.0.2.10');
+});
+
+test('Hunter 查询语句使用 Base64URL 并保留填充', () => {
+  assert.equal(base64UrlUtf8('???'), 'Pz8_');
+  assert.equal(base64UrlUtf8('~~~'), 'fn5-');
+  assert.equal(base64UrlUtf8('a'), 'YQ==');
+
+  const query = 'web.title="测试???"';
+  const request = buildProviderRequest('hunter', { query, page: 2, size: 10, apiKey: 'K-HUNTER' });
+  const params = new URL(request.url).searchParams;
+  assert.equal(params.get('search'), base64UrlUtf8(query));
+  assert.equal(params.get('search').includes('+'), false);
+  assert.equal(params.get('search').includes('/'), false);
+  assert.equal(params.get('page'), '2');
+  assert.equal(params.get('page_size'), '10');
+  assert.equal(params.get('api-key'), 'K-HUNTER');
+});
+
+test('Quake 请求不再携带受限 include 字段', () => {
+  const request = buildProviderRequest('quake', { query: 'title:"后台"', page: 2, size: 20, apiKey: 'K-QUAKE' });
+  const body = JSON.parse(request.body);
+  assert.equal(body.query, 'title:"后台"');
+  assert.equal(body.start, 20);
+  assert.equal(body.size, 20);
+  assert.equal(body.include, undefined);
+  assert.equal(request.headers['X-QuakeToken'], 'K-QUAKE');
+});
+
+test('ZoomEye 请求显式声明可用返回字段', () => {
+  const request = buildProviderRequest('zoomeye', { query: 'title="cisco"', page: 1, size: 20, apiKey: 'K-ZOOM' });
+  const body = JSON.parse(request.body);
+  assert.equal(body.sub_type, 'all');
+  assert.equal(body.page, 1);
+  assert.equal(body.pagesize, 20);
+  const fields = body.fields.split(',');
+  for (const field of ['ip', 'port', 'domain', 'url', 'title', 'service', 'product', 'hostname', 'header.server.name', 'country.name', 'province.name', 'city.name', 'update_time']) {
+    assert.ok(fields.includes(field), `缺少返回字段 ${field}`);
+  }
+  // 专业版字段不放进请求，避免低权限账号整次查询失败
+  assert.equal(fields.includes('iconhash_md5'), false);
+});
+
+test('ZoomEye 响应解析兼容扁平地区字段与标题数组', () => {
+  const parsed = parseProviderResponse('zoomeye', {
+    code: 60000,
+    total: 1,
+    data: [{
+      ip: '192.0.2.20',
+      port: 443,
+      url: 'https://z.example',
+      title: ['示例站点'],
+      service: 'https',
+      product: 'nginx',
+      'header.server.name': 'nginx/1.24',
+      'country.name': '中国',
+      'province.name': '浙江',
+      'city.name': '杭州',
+      update_time: '2026-01-02T03:04:05',
+      iconhash_md5: 'A'.repeat(32)
+    }]
+  });
+  assert.equal(parsed.items.length, 1);
+  assert.equal(parsed.items[0].title, '示例站点');
+  assert.equal(parsed.items[0].server, 'nginx');
+  assert.equal(parsed.items[0].location, '中国 · 浙江 · 杭州');
+  assert.equal(parsed.items[0].digests.iconMd5, 'a'.repeat(32));
+});
+
+test('DayDayMap 与 0.zone 响应解析原生图标 MD5', () => {
+  const daydaymap = parseProviderResponse('daydaymap', {
+    code: 200,
+    data: { total: 1, list: [{ title: '地图站点', url: 'https://d.example', icon_md5: 'B'.repeat(32), time_stamp: '2026-01-02' }] }
+  });
+  assert.equal(daydaymap.items[0].digests.iconMd5, 'b'.repeat(32));
+
+  const zerozone = parseProviderResponse('zerozone', {
+    code: 0,
+    total: 1,
+    data: [{
+      title: '零零示例',
+      url: 'https://z.example',
+      icon_md5_base64: [
+        { md5: 'C'.repeat(32), base64: 'https://img.example/icon.png' },
+        { md5: '', base64: 'https://img.example/' + 'd'.repeat(32) + '.ico' }
+      ]
+    }]
+  });
+  assert.equal(zerozone.items[0].digests.iconMd5.length, 2);
+  assert.ok(zerozone.items[0].digests.iconMd5.includes('c'.repeat(32)));
+  assert.ok(zerozone.items[0].digests.iconMd5.includes('d'.repeat(32)));
+});
+
+test('0.zone 查询类型识别覆盖 app 与 code 官方语法', () => {
+  const typeOf = query => {
+    const request = buildProviderRequest('zerozone', { query, page: 1, size: 10, apiKey: 'K-ZONE' });
+    return JSON.parse(request.body).query_type;
+  };
+  assert.equal(typeOf('type==微信公众号'), 'app');
+  assert.equal(typeOf('msg.iconUrl==https://img.example/a.png'), 'app');
+  assert.equal(typeOf('tags=配置文件'), 'code');
+  assert.equal(typeOf('email==@example.com'), 'email');
+  assert.equal(typeOf('root_domain==example.com'), 'domain');
+  assert.equal(typeOf('零零信安'), 'site');
 });
 
 /* ------------------------------------------------------------------ */

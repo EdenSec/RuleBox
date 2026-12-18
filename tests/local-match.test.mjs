@@ -5,7 +5,7 @@ import { readFile } from 'node:fs/promises';
 import { parseProviderResponse } from '../src/core/search-providers.js';
 import { getCyberSession, setCyberSession } from '../src/core/storage.js';
 import {
-  availableFields, cleanDigests, filterRows, imageDigests, indexShodanSamples, inventoryRows,
+  availableFields, cleanDigests, filterRows, imageDigests, indexQuakeSamples, indexShodanSamples, inventoryRows,
   matchList, matchSample, normalizeIconHash, normalizeIconMmh3, parseList, readLocalFile
 } from '../src/core/local-match.js';
 import { faviconHash, murmur3_32 } from '../src/core/mmh3.js';
@@ -159,6 +159,48 @@ test('Shodan 整数图标指纹与文件摘要共存', async () => {
   const result = matchSample(inventoryRows(items), 'image', sample);
   assert.equal(result.available, 1);
   assert.equal(result.matches[0].reason, '图标');
+});
+
+test('Quake favicon.data 可补齐图标三种摘要并参与本地图片比对', async () => {
+  const data = png.toString('base64');
+  const raw = { data: [{ service: { http: { favicon: { data, hash: hash(png, 'md5') } } } }] };
+  const { items } = parseProviderResponse('quake', {
+    meta: { pagination: { total: 1 } },
+    data: raw.data
+  });
+  assert.deepEqual(items[0].digests, { iconMd5: hash(png, 'md5') });
+  await indexQuakeSamples(items, raw.data);
+  assert.deepEqual(items[0].digests, {
+    icon: hash(png), iconMd5: hash(png, 'md5'), iconMmh3: faviconHash(png)
+  });
+  assert.ok(!JSON.stringify(items).includes(data));
+  const sample = await readLocalFile(new Blob([png]), 'image');
+  const result = matchSample(inventoryRows(items), 'image', sample);
+  assert.equal(result.available, 1);
+  assert.equal(result.matches[0].reason, '图标');
+});
+
+test('0.zone 多图标 MD5 可与本地图片任一命中', async () => {
+  const md5 = hash(png, 'md5');
+  const { items } = parseProviderResponse('zerozone', {
+    code: 0,
+    total: 2,
+    data: [
+      { title: '多图标站点', url: 'https://multi.example.test', icon_md5_base64: [
+        { md5: 'e'.repeat(32), base64: 'https://img.example.test/a.png' },
+        { md5, base64: 'https://img.example.test/b.png' }
+      ] },
+      { title: '其他站点', url: 'https://other.example.test', icon_md5_base64: [{ md5: 'e'.repeat(32) }] }
+    ]
+  });
+  assert.deepEqual(items[0].digests, { iconMd5: ['e'.repeat(32), md5] });
+  assert.deepEqual(items[1].digests, { iconMd5: 'e'.repeat(32) });
+  const rows = inventoryRows(items);
+  const sample = await readLocalFile(new Blob([png]), 'image');
+  const result = matchSample(rows, 'image', sample);
+  assert.equal(result.available, 2);
+  assert.deepEqual(result.matches.map(row => row.title), ['多图标站点']);
+  assert.ok(availableFields(rows).some(field => field.key === 'icon' && field.count === 2));
 });
 
 test('FOFA 解析与查询快照保留合法 icon_hash，不保留额外私有字段', async t => {

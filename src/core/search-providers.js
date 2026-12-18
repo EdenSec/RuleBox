@@ -156,14 +156,22 @@ export function normalizeQuery(value) {
 }
 
 /**
- * UTF-8 字符串转 Base64。
- * FOFA / Hunter / ZoomEye 都要求 qbase64 形式，直接 btoa 会在中文语句上抛错。
+ * UTF-8 字符串转标准 Base64。
+ * FOFA、ZoomEye、DayDayMap 的查询语句使用标准 Base64，直接 btoa 会在中文语句上抛错。
  */
 export function base64Utf8(value) {
   const bytes = new TextEncoder().encode(String(value ?? ''));
   let binary = '';
   for (const byte of bytes) binary += String.fromCharCode(byte);
   return btoa(binary);
+}
+
+/**
+ * UTF-8 字符串转 Base64URL（RFC 4648）。
+ * Hunter 的 search 参数要求 base64url，把标准 Base64 里的 + 与 / 换成 - 与 _，保留 = 填充。
+ */
+export function base64UrlUtf8(value) {
+  return base64Utf8(value).replace(/\+/g, '-').replace(/\//g, '_');
 }
 
 /* ------------------------------------------------------------------ */
@@ -336,10 +344,12 @@ export function describeHttpStatus(status) {
  */
 function detectZerozoneQueryType(query) {
   const rules = [
-    { type: 'code', pattern: /\b(?:code_detail|related_company|timestamp_update|suffix|keyword)\b|\b(?:repository|detail_parsing)\./i },
     { type: 'email', pattern: /\b(?:email|email_domain|email_type|leakage_num)\b|\bmsg\.tags\b/i },
+    // 代码/文档模块官方示例的高级字段是 tags=值；其余字段仅作返回字段兜底识别
+    { type: 'code', pattern: /\b(?:code_detail|related_company|keyword)\b|\b(?:repository|detail_parsing)\.|(?:^|[\s(])tags\s*==?/i },
     { type: 'domain', pattern: /\b(?:root_domain|toplv_domain|level|domain)\b/i },
-    { type: 'app', pattern: /\b(?:domain_list|description)\b/i }
+    // 移动端应用模块用 type 枚举值或 msg.* 消息字段区分，避免误判 site/email
+    { type: 'app', pattern: /\btype\s*==?\s*["']?(?:微信公众号|微信小程序|安卓APK|iOS)(?![A-Za-z0-9_])|\bmsg\.(?:app_id|wechat_fakeid|wechat_id|iconUrl|introduction|service_type|app_url)\b/i }
   ];
   const matched = rules.find((rule) => rule.pattern.test(String(query || '')));
   return matched ? matched.type : 'site';
@@ -389,7 +399,7 @@ export function buildProviderRequest(providerId, { query, page, size, apiKey }) 
     case 'hunter': {
       const params = new URLSearchParams({
         'api-key': key,
-        search: base64Utf8(q),
+        search: base64UrlUtf8(q),
         page: String(currentPage),
         page_size: String(pageSize),
         is_web: '3'
@@ -408,12 +418,13 @@ export function buildProviderRequest(providerId, { query, page, size, apiKey }) 
           'X-QuakeToken': key,
           'Content-Type': 'application/json'
         },
+        // 不传 include：官方可过滤字段清单里没有 location/service 这类前缀字段，
+        // 且 time、service.http.favicon.* 等字段对基础会员不可用，传入会导致查询报错
         body: JSON.stringify({
           query: q,
           start: (currentPage - 1) * pageSize,
           size: pageSize,
-          ignore_cache: false,
-          include: ['ip', 'port', 'hostname', 'transport', 'time', 'location', 'service']
+          ignore_cache: false
         })
       };
     }
@@ -427,6 +438,8 @@ export function buildProviderRequest(providerId, { query, page, size, apiKey }) 
         },
         body: JSON.stringify({
           qbase64: base64Utf8(q),
+          // 不指定 fields 时接口默认只返回 ip、port、domain、update_time，无法展示标题与图标
+          fields: 'ip,port,domain,url,title,service,product,hostname,header.server.name,country.name,province.name,city.name,update_time',
           page: currentPage,
           pagesize: pageSize,
           sub_type: 'all'
@@ -647,8 +660,13 @@ function parseZoomEye(json) {
       port: row.port || portinfo.port,
       protocol: nameOf(row.service) || nameOf(portinfo.app),
       domain: nameOf(row.domain) || nameOf(row.hostname),
-      server: nameOf(row.product) || nameOf(http.header?.server?.name) || nameOf(http.server),
-      location: joinLocation(row.geoinfo?.country?.names?.en, row.geoinfo?.province?.names?.en, row.geoinfo?.city?.names?.en),
+      server: nameOf(row.product) || nameOf(row['header.server.name']) || nameOf(http.header?.server?.name) || nameOf(http.server),
+      // v2 接口返回的是扁平的 "country.name" 等键，同时兼容旧版 geoinfo 嵌套结构
+      location: joinLocation(
+        row['country.name'] || row.geoinfo?.country?.names?.en || row.geoinfo?.country?.name,
+        row['province.name'] || row.geoinfo?.province?.names?.en || row.geoinfo?.province?.name,
+        row['city.name'] || row.geoinfo?.city?.names?.en || row.geoinfo?.city?.name
+      ),
       updatedAt: row.update_time,
       status: row.http?.status_code || http.status_code,
       iconHash: row.icon_hash || row.iconHash || row.icon || row.favicon
@@ -707,16 +725,17 @@ function parseZerozone(json) {
     ? payload
     : (Array.isArray(payload?.list) ? payload.list : []);
   const items = rows.map((row) => buildItem({
-    title: row.title || row.url || row.ip,
+    title: row.title || row.name || row.email || row.url || row.domain || row.ip,
     url: row.url,
     ip: row.ip,
     port: row.port,
     protocol: row.service,
-    domain: '',
+    domain: nameOf(row.domain),
     server: row.component || row.cms,
     location: joinLocation(row.country, row.province, row.city),
-    updatedAt: row.timestamp,
+    updatedAt: row.timestamp || row.timestamp_update,
     status: row.status_code,
+    digests: cleanDigests({ iconMd5: zerozoneIconMd5s(row) }),
     iconHash: row.icon_hash || row.iconHash || row.icon || row.favicon
   }));
 
@@ -724,6 +743,26 @@ function parseZerozone(json) {
     total: toNumber(json.total) || items.length,
     items
   };
+}
+
+/** 0.zone 的 icon_md5_base64 是网站 icon 列表，逐项提取 MD5 供本地图片比对 */
+function zerozoneIconMd5s(row) {
+  const values = [];
+  if (Array.isArray(row.icon_md5_base64)) {
+    for (const entry of row.icon_md5_base64) {
+      if (typeof entry === 'string') {
+        values.push(entry);
+      } else if (entry && typeof entry === 'object') {
+        if (entry.md5) values.push(entry.md5);
+        else if (typeof entry.base64 === 'string') {
+          const matched = entry.base64.match(/(?:^|\/)([a-f0-9]{32})(?:\.[a-z0-9]+)?(?:[?#]|$)/i);
+          if (matched) values.push(matched[1]);
+        }
+      }
+    }
+  }
+  if (row.icon_md5 || row.iconMd5) values.push(row.icon_md5 || row.iconMd5);
+  return values;
 }
 
 function parseDaydaymap(json) {
@@ -738,7 +777,7 @@ function parseDaydaymap(json) {
     ? payload
     : (Array.isArray(payload?.list) ? payload.list : []);
   const items = rows.map((row) => buildItem({
-    title: row.title || row.domain || row.ip,
+    title: row.title || row['web.title'] || row.domain || row.ip,
     url: row.url,
     ip: row.ip,
     port: row.port,
@@ -748,6 +787,7 @@ function parseDaydaymap(json) {
     location: joinLocation(row.country, row.province, row.city),
     updatedAt: row.time_stamp || row.timestamp,
     status: row.status_code,
+    digests: cleanDigests({ iconMd5: row.icon_md5 || row.iconMd5 }),
     iconHash: row.icon_hash || row.iconHash || row.icon || row.favicon
   }));
 

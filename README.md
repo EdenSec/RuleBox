@@ -2,7 +2,7 @@
 
 <div align="center">
 
-![Version](https://img.shields.io/badge/version-2.11.13-blue) ![Chrome](https://img.shields.io/badge/Chrome-116%2B-green) ![Edge](https://img.shields.io/badge/Edge-116%2B-green) ![Manifest](https://img.shields.io/badge/Manifest-V3-3fb950) ![License](https://img.shields.io/badge/license-MIT-3fb950) ![Build](https://img.shields.io/badge/build-none-3fb950) ![Backend](https://img.shields.io/badge/backend-none-3fb950) ![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)
+![Version](https://img.shields.io/badge/version-2.11.14-blue) ![Chrome](https://img.shields.io/badge/Chrome-116%2B-green) ![Edge](https://img.shields.io/badge/Edge-116%2B-green) ![Manifest](https://img.shields.io/badge/Manifest-V3-3fb950) ![License](https://img.shields.io/badge/license-MIT-3fb950) ![Build](https://img.shields.io/badge/build-none-3fb950) ![Backend](https://img.shields.io/badge/backend-none-3fb950) ![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)
 
 **面向网络安全工程师的浏览器速取面板** — 测绘语法、安全测试 Payload、聚合查询、AI 助手、中英翻译与 PDF 对照阅读、加解密工具箱、笔记本、图片 OCR 标注与 GitHub 图片预览，收进一个面板，一键复制。
 
@@ -434,8 +434,8 @@ RuleBox 以源码方式分发，没有应用商店的自动更新，拉到新代
   - **批量筛选**支持粘贴或拖入 UTF-8 TXT，每行一个 IP、域名、网址或关键词，去重后最多 1000 条。地址完整匹配，普通关键词可部分匹配。
   - **文件**按原始内容比对，换行或编码变化会影响匹配。拖到主搜索框的 `robots.txt` 和 `security.txt` 会进入文件模式，其他 TXT 默认按清单读取。
   - **图标 / 图片**支持拖入、选择或粘贴 ICO、PNG、JPEG 和 WebP，通过原文件摘要匹配。裁剪、缩放或重新压缩后的图片可能无法匹配。
-  - 文件和图片检索会显示可比对条数。只有原响应带有相应数据时，RuleBox 才会保留 Shodan 图标、截图、文本文件的摘要或 ZoomEye 图标的 MD5。旧结果或没有这些字段的结果仍能按清单筛选。
-  - **导入 JSON**支持 RuleBox 的查询结果导出文件，也可以读取本地资产数组。每条记录至少提供 `title`、`domain`、`ip`、`url` 之一。可选的 `digests` 对象中，`icon`、`screenshot`、`robots`、`security` 和 `file` 使用十六进制 SHA-256，`iconMd5` 使用十六进制 MD5。单文件上限 4 MiB，最多导入 5000 条。关闭检索面板后清除导入内容。
+  - 文件和图片检索会显示可比对条数。RuleBox 会保留平台响应中的图标哈希与文件摘要：Shodan 的图标、截图与文本文件，Quake 的 `favicon` 数据，ZoomEye 的图标 MD5，0.zone 的多个图标 MD5，以及 DayDayMap、Shodan 的图标哈希；七平台结果缺少图标摘要时，选图后可按结果页地址自动补算站点图标摘要。旧结果或没有这些字段的结果仍能按清单筛选。
+  - **导入 JSON**支持 RuleBox 的查询结果导出文件，也可以读取本地资产数组。每条记录至少提供 `title`、`domain`、`ip`、`url` 之一。可选的 `digests` 对象中，`icon`、`screenshot`、`robots`、`security` 和 `file` 使用十六进制 SHA-256，`iconMd5` 使用十六进制 MD5（可为单个字符串或数组），`iconMmh3` 使用有符号 32 位整数。单文件上限 4 MiB，最多导入 5000 条。关闭检索面板后清除导入内容。
 - **平台选择**：默认是单选下拉，选一个平台直接查；需要同时查多个平台时点旁边的「多选」切换成复选面板
 - **记住上次选择**：下次打开自动恢复上次用的平台；没有历史记录时优先选中已配置 Key 的平台，不会强行回到 FOFA
 - **保留上次结果**：查询结果会存一份本地快照，点开结果跳转后重新打开面板仍能看到同一批结果（状态栏标注「上次查询」），不必为了复查再消耗一次额度
@@ -663,6 +663,16 @@ PDF 对照阅读功能使用 [PDF.js](https://github.com/mozilla/pdf.js)（Mozil
 ## 📝 更新日志
 
 > 按版本倒序排列，最新记录在最上面。
+
+### v2.11.14 优化：按空间测绘语法规范复核七平台接入
+
+- **Hunter 编码与默认时间范围**：`search` 参数改用 Base64URL（RFC 4648）编码，避免 `+`、`/` 在查询串中丢失导致检索失败；平台卡片补充默认只查最近一个月、`page_size` 仅 10 / 20 / 50 / 100、返回标题字段为 `web_title` 等说明
+- **Quake 请求精简与图标摘要补算**：移除基础会员不可用的 `include` 参数，只保留明文 `query`、分页与 `ignore_cache`；解析 `service.http.favicon.data` 后补算 SHA-256、MD5、MMH3 摘要，无需请求受限字段也能做本地图片筛选
+- **ZoomEye 返回字段与地区解析**：查询请求显式声明 `fields`（不包含需专业版的 `iconhash_md5`），标题兼容数组形式，地区优先读取扁平的 `country.name` / `province.name` / `city.name`；平台卡片补充默认字段、`after` / `before` 限制与 `sub_type` 取值
+- **0.zone 返回图标与查询类型**：解析 `icon_md5_base64` 数组并提取其中的 MD5 或图标地址里的 MD5，支持单条记录多个图标摘要参与本地比对；优化 `query_type` 识别（app / domain / email / code / site），补充 `query` 长度 500、`page` 与 `next` 互斥、高级语法不加引号等说明
+- **DayDayMap 图标哈希**：`icon_md5` 归一化后进入本地图片摘要；平台卡片补充 `keyword` 需 Base64、`page_size` 与总量上限 10000 等说明
+- **平台卡片与文档**：补全七个平台的 API 编码、分页、权限与字段说明，其中 FOFA 补充 `qbase64`、默认近一年与 `full=true`、`size` 上限及 `icon_hash` 返回权限；Shodan 补充每页固定 100 条与翻页额度规则
+- **验证**：单元测试覆盖 Base64URL、Quake 无 `include` 请求与 `favicon.data` 摘要、ZoomEye 扁平地区与字段声明、0.zone 多图标 MD5 与查询类型、DayDayMap 图标哈希
 
 ### v2.11.13 修复：真实 FOFA 结果图片筛选不可用
 

@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated": "2026-11-28",
+  "updated": "2026-12-19",
   "notice": "字段与运算符依据各平台公开文档与公开技术资料整理，平台会员等级会影响可用字段，实际以官方控制台为准。",
   "platforms": [
     {
@@ -57,7 +57,7 @@
         { "key": "js_md5", "desc": "JS 源码 MD5" },
         { "key": "cname", "desc": "别名记录" },
         { "key": "cname_domain", "desc": "别名记录解析的主域名" },
-        { "key": "icon_hash", "desc": "网站图标哈希" },
+        { "key": "icon_hash", "desc": "网站图标哈希（MMH3 整数，可作为查询条件；作为返回字段需商业版及以上）" },
         { "key": "status_code", "desc": "HTTP 状态码" },
         { "key": "icp", "desc": "正文包含的 ICP 备案号" },
         { "key": "sdk_hash", "desc": "网站嵌入第三方代码哈希（商业版及以上）" },
@@ -103,7 +103,10 @@
         "查询表达式有多个与或关系时，尽量在外面用（）包含起来。",
         "会员等级影响字段可用性：banner/header/body/cert 需注册用户及以上；banner_hash、header_hash、body_hash、cert.is_*、cert.not_*、after/before 需个人版及以上；product.version、sdk_hash 及独立 IP 语法（ip_filter、port_size 等）需商业版及以上；is_fraud、is_honeypot 需专业版及以上。",
         "独立 IP 语法（ip_filter、ip_exclude、port_size、ip_ports、ip_country 等）需在同一条查询中配合 ip_filter 或 ip_exclude 组合使用。",
-        "关于建站软件的搜索语法可参考 FOFA 官方组件列表。"
+        "关于建站软件的搜索语法可参考 FOFA 官方组件列表。",
+        "API 调用时整条查询语句需做标准 Base64 编码后传入 qbase64；默认只搜一年内的数据，需要全量需显式传 full=true。",
+        "查询语句含 cert、banner 时返回条数 size 最大 2000，含 body 时最大 500。",
+        "icon_hash 作为返回字段需商业版及以上，低权限账号请求该字段可能报错；插件默认不主动请求，仅解析响应中已有的图标哈希。"
       ]
     },
     {
@@ -207,7 +210,10 @@
         "语法分 hot 热门 / new 新上 / char 特色三类，ip.tag、web.tag 的枚举值可在平台语法抽屉查看。",
         "domain.suffix 锁定主域；web.similar / web.similar_icon / web.similar_id 用于同源资产扩展，web.similar 值需带端口（如 example.com:443）。",
         "whois 相关字段（domain.registrant_email、domain.creation_date 等）适合发现同一注册人名下的资产。",
-        "组件可用 app 全名模糊查询（官方示例 app=\"Hikvision 海康威视 Firmware 5.0+\" && ip.ports=\"8000\"），或用 app.name / app.type / app.vendor / app.version 分字段筛选。"
+        "组件可用 app 全名模糊查询（官方示例 app=\"Hikvision 海康威视 Firmware 5.0+\" && ip.ports=\"8000\"），或用 app.name / app.type / app.vendor / app.version 分字段筛选。",
+        "API 的 search 参数必须做 base64url（RFC 4648）编码；不传 start_time 时默认只查最近一个月的数据，需要更早数据需显式传 start_time / end_time。",
+        "page_size 常用可用值为 10 / 20 / 50 / 100；语法检索即使 0 条结果也会扣次数，建议先小页验证语法。",
+        "API 返回的标题字段为 web_title，且不返回图标哈希。"
       ]
     },
     {
@@ -298,7 +304,10 @@
         "AND 与 OR 混用必须用 () 明确优先级，否则会按默认顺序解析得到非预期结果。",
         "搜索框优先使用短字段名（ip / port / domain / title / headers / status_code / favicon / icp / country / province / city / isp 等）；API 文档里的 service.http.*、location.*、components.* 多为接口筛选字段，除本表标注的协议私有字段外不要直接写进搜索框。",
         "favicon 适合做同源系统发现，cert / tls_subject_CN 适合按证书维度圈定资产，icp_keywords 可按备案主体名称扩展。",
-        "exists 类写法在官方 FAQ 与帮助表中的形式不一致（_exists_: 与 exists:），为避免误用本插件不收录。"
+        "exists 类写法在官方 FAQ 与帮助表中的形式不一致（_exists_: 与 exists:），为避免误用本插件不收录。",
+        "API 使用 POST /api/v3/search/quake_service，Header 传 X-QuakeToken，请求体 query 为明文 JSON；基础会员默认仅查近一年数据。",
+        "include / exclude 只能使用可筛选字段接口（/api/v3/filterable/field/quake_service）返回的 36 个字段路径；time、domain、service.http.favicon.*、service.http.status_code 等字段基础会员不可传。",
+        "返回的 service.http.favicon 为 {hash, data}，插件会用其中的 data 补算图标摘要，无需依赖 include 取字段。"
       ]
     },
     {
@@ -380,7 +389,11 @@
         "搜索字符串必须用双引号或单引号包裹；内含引号或括号时用反斜杠转义。",
         "旧版 site:/app: 等冒号语法已改版，推荐使用 domain=\"\"/app=\"\" 等号形式；port 与 asn 数字不加引号。",
         "after/before 时间过滤器需与其他过滤器组合使用，格式如 2020-01-01。",
-        "值末尾加 * 可做前缀模糊，如 title=\"google*\"。"
+        "值末尾加 * 可做前缀模糊，如 title=\"google*\"。",
+        "API 使用 POST /v2/search，Header 传 API-KEY，qbase64 为标准 Base64；默认仅返回 ip、port、domain、update_time，需要额外字段要在 fields 中显式声明。",
+        "title 返回为数组；地区字段为扁平的 country.name / province.name / city.name。",
+        "iconhash_md5 是返回字段且需专业版及以上，低权限账号不要主动请求；iconhash 查询支持 MMH3 整数与 MD5 两种形式。",
+        "sub_type 支持 v4 / v6 / web / all；after / before 不能单独使用。"
       ]
     },
     {
@@ -494,7 +507,9 @@
         "空格=AND、逗号=OR（同过滤器多值）、减号=排除，直接拼接即可：ssh -port:22、port:22,3333。",
         "tag / vuln / has_vuln 属受限过滤器，通常需要较高 API 等级或会员权限。",
         "geo 支持三参数（纬,经,半径公里）与四参数（左上/右下包围盒），半径范围以官方说明为准。",
-        "hash 类字段（favicon/server/robots/dom 等）为 MurmurHash3 哈希值，非明文内容。"
+        "hash 类字段（favicon/server/robots/dom 等）为 MurmurHash3 哈希值，非明文内容。",
+        "API 每页固定 100 条、没有 size 参数；第 1 页之后每翻 100 条会额外扣 1 credit；minify 默认 true。",
+        "http.favicon 返回 {hash, mmd5, data}，插件会用其中的 data 补算图标摘要。"
       ]
     },
     {
@@ -787,7 +802,10 @@
         "= 模糊 / == 精确；不支持模糊匹配的语法中 = 等同 ==。",
         "ip.port、cert.startdate、cert.enddate、time 支持 >、>=、<、<= 与区间组合，如 ip.port>\"80\" && ip.port<\"1024\"。",
         "官方兼容其他平台部分语法：ip、port、domain、country、region、city、district、cert 等简写可直接使用。",
-        "ip.tag 官方枚举 50+ 个、ip.industry 20+ 个，完整取值见官方帮助文档枚举表。"
+        "ip.tag 官方枚举 50+ 个、ip.industry 20+ 个，完整取值见官方帮助文档枚举表。",
+        "API 使用 POST /api/v1/raymap/search/all，Header 传 api-key，keyword 必须传搜索语法的 Base64 编码。",
+        "page_size 最大 10000，且无论怎么翻页最多只能查看前 10000 条。",
+        "返回字段含 title、icon_md5、time_stamp；web.icon 查询语法使用图标 MD5。"
       ]
     },
     {
@@ -837,7 +855,7 @@
         { "key": "cms", "desc": "CMS 指纹（信息系统）" },
         { "key": "cdn", "desc": "CDN 标记，cdn=1 只取 CDN 资产、cdn=0 排除（信息系统）" },
         { "key": "icp", "desc": "ICP 备案号（信息系统 / 移动端应用 / 域名模块语义略有差异）" },
-        { "key": "icon", "desc": "网站 favicon 的 MD5（信息系统）" },
+        { "key": "icon", "desc": "网站 favicon 的 MD5（信息系统）；返回字段 icon_md5_base64 为 md5 与图标地址组成的数组" },
         { "key": "ssl_info.subject_cn", "desc": "证书 Subject CN（信息系统）" },
         { "key": "ssl_info.issuer_cn", "desc": "证书 Issuer CN（信息系统）" },
         { "key": "ssl_info.subject_org", "desc": "证书 Subject Organization（信息系统）" },
@@ -880,7 +898,11 @@
         "&& 与 || 内部不能有空格，多条件混用务必用 () 明确优先级。",
         "数值类字段（如 leakage_num）官方示例使用 = 完全相等，不要直接套用 > 比较。",
         "各模块字段互不串用：信息系统查 ip/title，域名模块查 root_domain/level，移动端查 name/type。",
-        "部分模块（邮箱、代码与文档）与高级字段需要对应会员等级，结果以平台实际返回为准。"
+        "部分模块（邮箱、代码与文档）与高级字段需要对应会员等级，结果以平台实际返回为准。",
+        "API 请求体为 {query, query_type, page, pagesize, zone_key_id}；query_type 固定小写，取 site / app / domain / email / code，旧版 apk 已废弃。",
+        "pagesize 最大 100；page 与 next 二选一不能同时使用；query 长度不能超过 500 个字符。",
+        "普通语法为关键词；高级语法写法为 字段==值 或 字段=值，值不加引号，如 ssl_info.detail==example.com、type==微信公众号。",
+        "site 返回的 icon_md5_base64 是数组，每项含 md5 与图标地址，插件会全部提取用于本地图片比对。"
       ]
     },
     {

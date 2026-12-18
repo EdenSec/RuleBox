@@ -12,7 +12,7 @@
  */
 
 import { STORAGE_KEYS } from '../core/defaults.js';
-import { indexShodanSamples, imageDigests } from '../core/local-match.js';
+import { indexQuakeSamples, indexShodanSamples, imageDigests } from '../core/local-match.js';
 import { extractHtmlIconUrls, looksLikeImageBytes } from '../core/favicon.js';
 import { getSettings, patchSettings, getItems, setItems } from '../core/storage.js';
 import { translateAIBatch } from '../core/translate.js';
@@ -305,6 +305,7 @@ async function searchOneProvider(providerId, { query, page, size }, apiKey) {
   const data = await fetchProviderJson(buildProviderRequest(providerId, { query, page, size, apiKey }));
   const result = parseProviderResponse(providerId, data);
   if (providerId === 'shodan') await indexShodanSamples(result.items, data.matches);
+  if (providerId === 'quake') await indexQuakeSamples(result.items, Array.isArray(data.data) ? data.data : []);
   return result;
 }
 
