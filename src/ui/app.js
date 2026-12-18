@@ -60,6 +60,7 @@ import {
   getSearchProvider
 } from '../core/search-providers.js';
 import { icon } from './icons.js';
+import { bindLocalMatch } from './local-match.js';
 import { toOcrSource } from './image-viewer.js';
 import { openItemDialog } from './item-dialog.js';
 import { openCsrfGeneratorDialog } from './csrf-dialog.js';
@@ -829,7 +830,7 @@ function bindTabs() {
   document.addEventListener('keydown', (event) => {
     // 弹窗/抽屉/笔记本面板打开时（条目编辑、CSRF、AI 档案表单、笔记本等）不响应全局切换快捷键，
     // 否则会在遮罩后面切换标签并夺走弹窗内的焦点。
-    if (document.querySelector('.rb-overlay, .rb-note-overlay')) return;
+    if (document.querySelector('.rb-overlay, .rb-note-overlay, #cyber-match[open]')) return;
     const mod = event.ctrlKey || event.metaKey;
     if (mod && event.key.toLowerCase() === 'k') {
       event.preventDefault();
@@ -1925,11 +1926,14 @@ function sendRuntimeMessage(message) {
   });
 }
 
+let refreshLocalMatch;
+
 function bindCyber() {
   const form = $('#cyber-form');
   const input = $('#cyber-query');
   const pickerButton = $('#cyber-providers-btn');
   if (!form || !input || !pickerButton) return;
+  refreshLocalMatch = bindLocalMatch(() => state.cyber.results);
 
   form.addEventListener('submit', (event) => {
     event.preventDefault();
@@ -2332,6 +2336,7 @@ async function runCyberSearch({ page = 1, providers: onlyProviders = null, query
   } finally {
     state.cyber.loading = false;
     renderCyber();
+    refreshLocalMatch?.();
     const holder = $('#cyber-results');
     if (holder) holder.scrollTop = 0;
   }

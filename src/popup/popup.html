@@ -195,9 +195,59 @@
           </div>
         </form>
 
+        <dialog id="cyber-match" class="rb-match" aria-labelledby="match-heading" aria-describedby="match-intro">
+          <header>
+            <strong id="match-heading">筛选结果</strong>
+            <button type="button" class="rb-btn rb-btn--ghost rb-btn--icon" id="match-close" aria-label="关闭筛选">×</button>
+          </header>
+          <span id="match-intro">只筛选当前页，翻页或重新查询会清除筛选。文件不会上传。</span>
+          <div class="rb-match-source">
+            <span id="match-scope"></span>
+            <button type="button" id="match-restore" hidden>返回当前页</button>
+            <button type="button" id="match-import" title="选择 RuleBox 导出的 JSON 或本地资产数组">导入 JSON</button>
+            <input id="match-json" type="file" accept=".json" hidden>
+          </div>
+          <div class="rb-match-modes" role="group" aria-label="筛选方式">
+            <button type="button" data-match="fields">按条件</button>
+            <button type="button" data-match="list">按清单</button>
+            <button type="button" data-match="file">按文件</button>
+            <button type="button" data-match="image">图标 / 图片</button>
+          </div>
+          <div id="match-fields">
+            <div id="match-rules"></div>
+            <button id="match-add" type="button" class="rb-btn rb-btn--sm">＋ 添加条件</button>
+            <span>同时满足所有条件</span>
+          </div>
+          <div id="match-info"></div>
+          <div id="match-action">
+            <label><input type="radio" name="match-action" value="keep" checked>保留匹配项</label>
+            <label><input type="radio" name="match-action" value="exclude">排除匹配项</label>
+          </div>
+          <button type="button" id="match-drop">
+            <img alt="已选图片" id="match-preview" hidden>
+            <strong id="match-name"></strong>
+            <span id="match-help"></span>
+          </button>
+          <input id="match-input" type="file" hidden>
+          <textarea id="match-terms" class="rb-input rb-textarea" rows="4" spellcheck="false"
+            aria-label="批量筛选清单" placeholder="每行一个 IP、域名、网址或关键词，最多 1000 条"></textarea>
+          <div id="match-results"></div>
+          <div class="rb-match-summary">
+            <span id="match-status" role="status"></span>
+            <button type="button" id="match-clear">重置</button>
+            <button type="button" class="rb-btn rb-btn--primary rb-btn--sm" id="match-apply">应用筛选</button>
+          </div>
+        </dialog>
+
         <div id="cyber-notice" class="rb-cyber-notice" hidden></div>
         <div class="rb-cyber-statusbar">
           <div id="cyber-status" class="rb-cyber-status" role="status" aria-live="polite"></div>
+          <button type="button" id="match-open" class="rb-btn rb-btn--sm" aria-haspopup="dialog" aria-controls="cyber-match">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><path d="M1 2h14L9.5 8v5l-3 1V8z"/></svg>
+            筛选结果
+          </button>
+          <span id="match-count" role="status"></span>
+          <button id="match-reset" type="button" hidden>清除</button>
           <div id="cyber-actions" class="rb-cyber-actions" hidden>
             <button id="cyber-copy-all" class="rb-btn rb-btn--ghost rb-btn--sm" type="button"
               title="复制当前页全部资产地址，每行一条">复制全部</button>

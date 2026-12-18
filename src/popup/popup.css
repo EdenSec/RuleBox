@@ -1,4 +1,4 @@
-﻿/* RuleBox 主界面（popup / 侧边栏）样式
+﻿﻿/* RuleBox 主界面（popup / 侧边栏）样式
  * 风格：深色终端、直角感、单一绿色强调；不使用渐变。
  * 尺寸：popup 默认 420×580，侧边栏按可视宽度自适应。
  */
@@ -760,13 +760,104 @@ body.is-fluid {
 }
 
 .rb-cyber-form .rb-textarea {
+  display: block;
   min-height: 52px;
   max-height: 120px;
-  padding: 7px 9px;
+  padding: 7px 89px 7px 9px;
   resize: none;
   font-size: 11.5px;
   line-height: 1.6;
 }
+
+.rb-match-bar { position: relative; }
+
+.rb-match-tools {
+  display: flex;
+  position: absolute;
+  top: 50%;
+  right: 7px;
+  transform: translateY(-50%);
+}
+
+.rb-match-tools button {
+  display: grid;
+  place-items: center;
+  width: 25px;
+  height: 28px;
+  padding: 0;
+  color: var(--rb-fg-muted);
+  border-radius: var(--rb-radius-sm);
+}
+
+.rb-match-tools svg {
+  width: 17px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.rb-match {
+  width: min(440px, 95vw);
+  max-width: none;
+  max-height: 94vh;
+  padding: 12px;
+  background: var(--rb-bg-elev);
+  color: var(--rb-fg);
+  border: 1px solid var(--rb-border-strong);
+  border-radius: var(--rb-radius-lg);
+  box-shadow: var(--rb-shadow);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.rb-match::backdrop { background: rgba(0, 0, 0, .5); }
+.rb-match[open] { display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr); }
+.rb-match [hidden] { display: none; }
+.rb-match header, .rb-match-source, .rb-match-summary, .rb-match-modes {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.rb-match header strong { font-size: 14px; }
+#match-close { margin-left: auto; font-size: 18px; padding: 2px 6px; }
+.rb-match span { color: var(--rb-fg-muted); font-size: 11px; }
+.rb-match-modes { padding: 3px; background: var(--rb-bg-input); border-radius: var(--rb-radius); }
+.rb-match-modes button { flex: 1; padding: 5px 0; border-radius: var(--rb-radius-sm); }
+.rb-match-source button, .rb-match-summary button, #match-results button {
+  flex: none;
+  padding: 3px;
+  color: var(--rb-accent);
+  font-size: 11px;
+}
+
+#match-scope { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#match-scope, #match-status { margin-right: auto; }
+#match-status.is-error { color: var(--rb-danger); }
+#match-drop {
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  padding: 14px 8px;
+  border-radius: var(--rb-radius);
+  border: 1px dashed var(--rb-border-strong);
+  background: var(--rb-bg);
+}
+
+#match-preview { width: 54px; height: 54px; object-fit: contain; }
+#match-terms { font-size: 12px; max-height: 28vh; }
+.rb-match-tools button:hover, .rb-match-modes button:hover, .rb-match-modes [aria-pressed="true"],
+#match-drop:hover, .rb-match.is-dragging #match-drop, .rb-cyber-form.is-dragging #cyber-query {
+  background: var(--rb-accent-weak);
+  color: var(--rb-accent);
+  border-color: var(--rb-accent);
+}
+
+#match-results { max-height: 34vh; overflow-y: auto; }
+#match-results:empty { display: none; }
+.rb-match-row { display: grid; padding: 7px 0; border-top: 1px solid var(--rb-border); }
 
 .rb-cyber-form-foot {
   display: flex;

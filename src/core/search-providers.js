@@ -10,6 +10,8 @@
  * - 本模块不保存、不打印 API Key，错误信息返回前会剔除 Key。
  */
 
+import { cleanDigests } from './local-match.js';
+
 export const SEARCH_PAGE_SIZES = [10, 20, 50];
 export const SEARCH_QUERY_MAX = 512;
 
@@ -271,6 +273,7 @@ function buildItem(input) {
     updatedAt: text(input.updatedAt, 40),
     status: toNumber(input.status)
   };
+  if (input.digests) item.digests = input.digests;
   if (!item.title) item.title = item.domain || item.ip || item.url || '未命名资产';
   return item;
 }
@@ -614,6 +617,7 @@ function parseZoomEye(json) {
     const portinfo = row.portinfo || {};
     const http = row.http || {};
     return buildItem({
+      digests: cleanDigests({ iconMd5: row.iconhash_md5 }),
       title: nameOf(row.title) || nameOf(portinfo.title) || nameOf(http.title),
       url: row.url || row.domain || row.hostname,
       ip: row.ip,

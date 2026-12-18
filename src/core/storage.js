@@ -6,6 +6,7 @@
 
 import { STORAGE_KEYS, DEFAULT_SETTINGS, DEFAULT_CUSTOM, DEFAULT_USAGE, mergeSettings } from './defaults.js';
 import { SEARCH_PAGE_SIZES } from './search-providers.js';
+import { cleanDigests } from './local-match.js';
 import { localDateKey } from './utils.js';
 
 const hasChromeStorage = typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local;
@@ -199,7 +200,7 @@ const CYBER_SESSION_MAX_QUERY = 2000;
 const CYBER_SESSION_MAX_GROUPS = 7;
 const CYBER_SESSION_MAX_ITEMS = 50;
 
-/** 结果条目只保留展示需要的字段，并限制长度，避免快照无限膨胀 */
+/** 快照只保留有长度限制的展示字段和本地比对所需的定长摘要 */
 function normalizeCyberItem(raw) {
   if (!raw || typeof raw !== 'object') return null;
   const text = (value, limit = 300) => (typeof value === 'string' ? value.slice(0, limit) : '');
@@ -216,6 +217,8 @@ function normalizeCyberItem(raw) {
     location: text(raw.location, 200),
     updatedAt: text(raw.updatedAt, 40)
   };
+  const digests = cleanDigests(raw.digests);
+  if (digests) item.digests = digests;
   return item.title || item.url || item.ip || item.domain ? item : null;
 }
 

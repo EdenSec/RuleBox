@@ -12,6 +12,7 @@
  */
 
 import { STORAGE_KEYS } from '../core/defaults.js';
+import { indexShodanSamples } from '../core/local-match.js';
 import { getSettings, patchSettings, getItems, setItems } from '../core/storage.js';
 import { translateAIBatch } from '../core/translate.js';
 import { looksLikePdf, isPdfContentType } from '../core/pdf-detect.js';
@@ -264,7 +265,9 @@ async function searchOneProvider(providerId, { query, page, size }, apiKey) {
   if (!apiKey) throw new Error(`${provider.name} 未配置 API Key`);
 
   const data = await fetchProviderJson(buildProviderRequest(providerId, { query, page, size, apiKey }));
-  return parseProviderResponse(providerId, data);
+  const result = parseProviderResponse(providerId, data);
+  if (providerId === 'shodan') await indexShodanSamples(result.items, data.matches);
+  return result;
 }
 
 /** 发起平台请求并解析 JSON；统一处理超时、非 2xx 与错误信息 */
