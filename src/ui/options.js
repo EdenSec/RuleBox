@@ -32,7 +32,7 @@ import { PROVIDERS, getProvider, getProviderModels } from '../core/providers.js'
 import { SEARCH_PROVIDERS, SEARCH_PAGE_SIZES } from '../core/search-providers.js';
 import { LOOKUP_PROVIDERS } from '../core/hash-lookup.js';
 import { resolveUpdateState } from '../core/update-check.js';
-import { testConnection, hasEndpointPermission, DEFAULT_SYSTEM_PROMPT } from '../core/ai-client.js';
+import { testConnection, hasEndpointPermission, DEFAULT_SYSTEM_PROMPT, endpointOrigin, isOfficialEndpoint, needsEndpointConfirmation } from '../core/ai-client.js';
 import { loadAll, invalidateCache } from '../core/data.js';
 import { applyTheme, nextTheme, themeMeta } from './theme.js';
 import { toast, confirmDialog, badge, itemKey } from './components.js';
@@ -326,20 +326,46 @@ function changeKeyVisibility(show) {
   button.textContent = show ? '隐藏' : '显示';
 }
 
+/** 非内置域名时显示“端点确认”，地址改动后需要重新勾选 */
+function updateEndpointField() {
+  const field = $('#opt-ai-endpoint-field');
+  const check = $('#opt-ai-endpoint-confirm');
+  const hint = $('#opt-ai-endpoint-hint');
+  if (!field || !check || !hint) return;
+
+  const providerId = $('#opt-ai-provider').value || 'custom';
+  const baseUrl = trimTrailingSlash(String($('#opt-ai-baseurl').value || '').trim());
+  const origin = endpointOrigin(baseUrl);
+  // 官方域名（含 Ollama 默认地址）无需确认；地址为空时也不打扰用户
+  if (!origin || isOfficialEndpoint(baseUrl, providerId)) {
+    field.hidden = true;
+    check.checked = false;
+    return;
+  }
+
+  field.hidden = false;
+  hint.textContent = `该地址不是内置供应商域名，提问、平台上下文与整页翻译正文都会发送到 ${origin}，请确认这是你信任的服务。`;
+}
+
 /** 把表单当前值收集为档案对象 */
 function collectProfileForm(current) {
+  const baseUrl = trimTrailingSlash(String($('#opt-ai-baseurl').value || '').trim());
+  const providerId = $('#opt-ai-provider').value || 'custom';
+  const confirmed = Boolean($('#opt-ai-endpoint-confirm')?.checked);
   return {
     id: current?.id || uid('profile'),
     name: String($('#opt-ai-name').value || '').trim() || '未命名档案',
-    providerId: $('#opt-ai-provider').value || 'custom',
-    baseUrl: trimTrailingSlash(String($('#opt-ai-baseurl').value || '').trim()),
+    providerId,
+    baseUrl,
     model: String($('#opt-ai-model').value || '').trim(),
     apiKey: String($('#opt-ai-key').value || ''),
     temperature: Math.round(clamp(numberOr($('#opt-ai-temperature').value, 0.2), 0, 2) * 10) / 10,
     maxTokens: Math.round(clamp(numberOr($('#opt-ai-max-tokens').value, DEFAULT_SETTINGS.ai.profiles[0].maxTokens), 128, 8192)),
     timeoutMs: Math.round(clamp(numberOr($('#opt-ai-timeout').value, 60000), 5000, 180000)),
     thinking: String($('#opt-ai-thinking')?.value || ''),
-    extraBody: String($('#opt-ai-extra-body').value || '').trim()
+    extraBody: String($('#opt-ai-extra-body').value || '').trim(),
+    // 官方域名不需要确认；自定义 / 代理地址只有在勾选后才记录 origin
+    endpointConfirmed: !isOfficialEndpoint(baseUrl, providerId) && confirmed ? endpointOrigin(baseUrl) : ''
   };
 }
 
@@ -368,6 +394,9 @@ function validateProfile(profile, { requireKey = true } = {}) {
   }
   if (!parseExtraBody(profile.extraBody).ok) {
     return '额外请求参数必须是合法的 JSON 对象，例如 {"top_p": 0.9}';
+  }
+  if (needsEndpointConfirmation(profile)) {
+    return '该 Base URL 不是内置供应商域名，请先勾选「确认向该地址发送对话内容」';
   }
   return '';
 }
@@ -439,6 +468,11 @@ function fillProfileForm() {
   providerSelect.value = providerId;
   providerSelect.dataset.previous = providerId;
   $('#opt-ai-baseurl').value = profile.baseUrl || '';
+  const confirmBox = $('#opt-ai-endpoint-confirm');
+  if (confirmBox) {
+    const origin = endpointOrigin(profile.baseUrl || '');
+    confirmBox.checked = Boolean(origin && profile.endpointConfirmed === origin);
+  }
   $('#opt-ai-model').value = profile.model || '';
   $('#opt-ai-key').value = profile.apiKey || '';
   $('#opt-ai-temperature').value = String(profile.temperature ?? 0.2);
@@ -448,6 +482,7 @@ function fillProfileForm() {
   renderModels(providerId);
   renderProviderLinks(providerId);
   renderThinking(providerId, profile.thinking || '');
+  updateEndpointField();
   changeKeyVisibility(false);
   showTestResult('', '');
 }
@@ -521,7 +556,8 @@ async function addProfile() {
       maxTokens: DEFAULT_SETTINGS.ai.profiles[0].maxTokens,
       timeoutMs: 60000,
       thinking: '',
-      extraBody: ''
+      extraBody: '',
+      endpointConfirmed: ''
     });
     draft.ai.activeProfileId = id;
   });
@@ -1336,13 +1372,15 @@ function openShortcutsDialog() {
   const list = el('div', { className: 'rb-shortcut-list' });
   const rows = [
     [`${modKey} + Shift + Y`, '打开 / 收起 RuleBox 面板'],
-    [`${modKey} + K`, '聚焦搜索框'],
-    [`${modKey} + 1`, '切换到语法库'],
-    [`${modKey} + 2`, '切换到 Payload'],
-    [`${modKey} + 3`, '切换到聚合查询'],
-    [`${modKey} + 4`, '切换到 AI 助手'],
-    [`${modKey} + 5`, '切换到翻译'],
-    [`${modKey} + 6`, '切换到工具'],
+    // 面板内的切换快捷键统一用 Alt：Ctrl/Cmd+数字与 Ctrl/Cmd+K 被浏览器
+    // 用于切标签页和聚焦地址栏，页面收不到这些按键，写了也不会生效
+    ['Alt + K', '聚焦搜索框'],
+    ['Alt + 1', '切换到语法库'],
+    ['Alt + 2', '切换到 Payload'],
+    ['Alt + 3', '切换到聚合查询'],
+    ['Alt + 4', '切换到 AI 助手'],
+    ['Alt + 5', '切换到翻译'],
+    ['Alt + 6', '切换到工具'],
     [`${modKey} + Enter`, '在 AI 输入框中发送消息'],
     ['Esc', '关闭弹窗 / 清空搜索框']
   ];
@@ -1940,12 +1978,18 @@ function bindAi() {
   $('#btn-ai-profile-add').addEventListener('click', () => { void addProfile(); });
   $('#btn-ai-profile-del').addEventListener('click', () => { void deleteProfile(); });
 
-  $('#opt-ai-provider').addEventListener('change', () => applyProviderPreset($('#opt-ai-provider').value));
+  $('#opt-ai-provider').addEventListener('change', () => {
+    applyProviderPreset($('#opt-ai-provider').value);
+    updateEndpointField();
+  });
 
   for (const selector of ['#opt-ai-name', '#opt-ai-baseurl', '#opt-ai-model', '#opt-ai-key',
     '#opt-ai-temperature', '#opt-ai-max-tokens', '#opt-ai-timeout', '#opt-ai-extra-body']) {
     $(selector).addEventListener('input', scheduleProfileSave);
   }
+  // Base URL 改动会改变是否需要端点确认，先刷新提示再走防抖保存
+  $('#opt-ai-baseurl').addEventListener('input', updateEndpointField);
+  $('#opt-ai-endpoint-confirm').addEventListener('change', scheduleProfileSave);
   $('#opt-ai-thinking').addEventListener('change', scheduleProfileSave);
 
   // API Key 只靠 700ms 防抖保存时，用户填完立刻关页 / 切窗口容易丢：

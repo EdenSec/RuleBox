@@ -53,6 +53,7 @@ test('AI 客户端：错误响应与私有接口地址不进入历史提示或�
     const marker = 'private-example';
     const settings = testSettings();
     settings.ai.profiles[0].baseUrl = 'https://api.example.test/' + marker;
+    settings.ai.profiles[0].endpointConfirmed = 'https://api.example.test';
     await withFetch(async () => jsonTextResponse(marker, 400), async () => {
       await assert.rejects(
         () => requestAI({ settings, question: marker }),
@@ -80,6 +81,7 @@ function testSettings(overrides = {}) {
           name: '测试档案',
           providerId: 'deepseek',
           baseUrl: 'https://api.example.test/v1',
+          endpointConfirmed: 'https://api.example.test',
           model: 'test-model',
           apiKey: 'test-key',
           temperature: 0.2,

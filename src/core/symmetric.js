@@ -52,7 +52,7 @@ export function parseBytes(text, format = 'utf8') {
 }
 
 /** 把字节按指定格式输出为文本 */
-export function formatBytes(bytes, format = 'base64') {
+export function encodeBytes(bytes, format = 'base64') {
   switch (format) {
     case 'hex':
       return bytesToHex(bytes);
@@ -261,7 +261,7 @@ export async function runSymmetricTransform({
     if (keyBytes.length === 0) throw new Error('请输入密钥');
     const dataBytes = parseBytes(input, inputFormat);
     const result = algorithm === 'rc4' ? rc4(keyBytes, dataBytes) : xorBytes(keyBytes, dataBytes);
-    return formatBytes(result, outputFormat || (encrypting ? 'base64' : 'utf8'));
+    return encodeBytes(result, outputFormat || (encrypting ? 'base64' : 'utf8'));
   }
 
   const dataBytes = parseBytes(input, inputFormat);
@@ -275,10 +275,10 @@ export async function runSymmetricTransform({
       const saltBytes = saltText ? parseBytes(saltText, saltFormat) : randomBytes(8);
       if (saltBytes.length !== 8) throw new Error('OpenSSL Salted 的盐必须是 8 字节');
       const result = await encryptOpenSslSalted(dataBytes, password, saltBytes);
-      return formatBytes(result, targetFormat === 'utf8' ? 'base64' : targetFormat);
+      return encodeBytes(result, targetFormat === 'utf8' ? 'base64' : targetFormat);
     }
     const result = await decryptOpenSslSalted(dataBytes, password);
-    return formatBytes(result, targetFormat);
+    return encodeBytes(result, targetFormat);
   }
 
   let keyBytes;
@@ -302,5 +302,5 @@ export async function runSymmetricTransform({
   const result = encrypting
     ? await aesEncrypt(cipher.mode, dataBytes, keyBytes, ivBytes)
     : await aesDecrypt(cipher.mode, dataBytes, keyBytes, ivBytes);
-  return formatBytes(result, targetFormat);
+  return encodeBytes(result, targetFormat);
 }

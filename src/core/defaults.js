@@ -90,7 +90,9 @@ export const DEFAULT_SETTINGS = {
         // 思考模式选项值（不同供应商取值不同，空字符串表示不设置）
         thinking: '',
         // 供应商专有参数（JSON 文本），如 top_p、top_k
-        extraBody: ''
+        extraBody: '',
+        // 已确认可以接收对话内容的自定义端点 origin（官方域名留空）
+        endpointConfirmed: ''
       }
     ],
     // 基础系统提示词；空字符串表示使用内置默认（设置页“恢复默认”即写回空）
@@ -283,7 +285,11 @@ export function mergeSettings(input) {
         maxTokens: Number.isFinite(profile.maxTokens) ? profile.maxTokens : 4096,
         timeoutMs: Number.isFinite(profile.timeoutMs) ? profile.timeoutMs : 60000,
         thinking: typeof profile.thinking === 'string' ? profile.thinking : '',
-        extraBody: sanitizeExtraBody(profile.extraBody)
+        extraBody: sanitizeExtraBody(profile.extraBody),
+        // 只认可字符串形式的 origin；地址改动后由 ai-client 的校验要求重新确认
+        endpointConfirmed: typeof profile.endpointConfirmed === 'string'
+          ? profile.endpointConfirmed.trim().slice(0, 200)
+          : ''
       };
     });
   }

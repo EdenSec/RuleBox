@@ -16,15 +16,15 @@ export function $$(selector, root = document) {
 /**
  * 创建 DOM 元素
  * 统一使用 textContent 写入文本，避免 innerHTML 带来的 XSS 风险。
+ * 这里刻意不提供 html 选项：静态 SVG 图标由 icons.js 自己写 innerHTML，
+ * 其余位置一旦需要富文本，就会把用户 / AI / 平台返回值带进 HTML 解析。
  */
 export function el(tag, options = {}, children = []) {
   const node = document.createElement(tag);
-  const { className, text, html, attrs, dataset, style } = options;
+  const { className, text, attrs, dataset, style } = options;
 
   if (className) node.className = className;
   if (text !== undefined && text !== null) node.textContent = String(text);
-  // html 仅用于内部可信的静态 SVG 图标，禁止传入用户或 AI 内容
-  if (html !== undefined) node.innerHTML = html;
 
   if (attrs) {
     for (const [key, value] of Object.entries(attrs)) {
@@ -76,9 +76,21 @@ export function debounce(fn, delay = 200) {
   return debounced;
 }
 
-/** 生成短 ID */
+/**
+ * 生成短 ID
+ * 用密码学随机数而不是 Math.random：条目、笔记与档案 ID 会被写入存储并参与去重，
+ * 可预测的 ID 在导入 / 合并时更容易撞车。
+ */
 export function uid(prefix = 'id') {
-  const random = Math.random().toString(36).slice(2, 8);
+  let random = '';
+  try {
+    const bytes = new Uint8Array(6);
+    crypto.getRandomValues(bytes);
+    random = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+  } catch {
+    // 极少数环境没有 Web Crypto，退回时间戳 + 随机串，至少保证不抛错
+    random = Math.random().toString(36).slice(2, 8);
+  }
   return `${prefix}_${Date.now().toString(36)}_${random}`;
 }
 
@@ -174,8 +186,11 @@ export async function copyText(text) {
     await navigator.clipboard.writeText(value);
     return true;
   } catch {
-    // 回退到临时 textarea 方案
+    // 异步剪贴板 API 在文档失焦（侧边栏切走、弹窗刚关闭）时会 reject，
+    // 此时只剩同步兜底可用。execCommand 虽已标记为废弃，但 Chromium 仍完整支持，
+    // 且不存在权限更小的替代方案（ClipboardItem 只能写图片，且要同样的焦点条件）。
     try {
+      if (typeof document.execCommand !== 'function') return false;
       const textarea = document.createElement('textarea');
       textarea.value = value;
       textarea.setAttribute('readonly', 'readonly');

@@ -367,12 +367,37 @@ export async function getUsage() {
   return { date: value.date || '', count: Number(value.count) || 0 };
 }
 
-export async function bumpUsage() {
-  const today = localDateKey();
-  const current = await getUsage();
-  const next = current.date === today ? { date: today, count: current.count + 1 } : { date: today, count: 1 };
-  await setItems({ [STORAGE_KEYS.usage]: next });
-  return next;
+/**
+ * 每日用量 +1。
+ * 面板、阅读页与后台可能同时发请求，读-改-写并发会少记次数（两边都读到 9，各写 10）；
+ * 本页内用串行队列保证不丢，跨页面（阅读页 + 面板）靠 Web Locks 串行化。
+ */
+const USAGE_LOCK_NAME = 'rb.usage.write';
+
+function withUsageLock(task) {
+  const locks = typeof navigator !== 'undefined' ? navigator.locks : null;
+  if (locks && typeof locks.request === 'function') {
+    return locks.request(USAGE_LOCK_NAME, task);
+  }
+  return task();
+}
+
+let usageWriteQueue = Promise.resolve();
+
+export function bumpUsage() {
+  const run = () => withUsageLock(async () => {
+    const today = localDateKey();
+    const current = await getUsage();
+    const next = current.date === today ? { date: today, count: current.count + 1 } : { date: today, count: 1 };
+    await setItems({ [STORAGE_KEYS.usage]: next });
+    return next;
+  });
+  const result = usageWriteQueue.then(run, run);
+  usageWriteQueue = result.then(
+    () => undefined,
+    () => undefined
+  );
+  return result;
 }
 
 /** 监听设置变化（同一浏览器内多页面同步） */
@@ -420,6 +445,8 @@ function transferSettings(settings) {
   safe.translate.libreUrl = transferEndpoint(safe.translate.libreUrl);
   for (const profile of safe.ai.profiles) {
     profile.baseUrl = transferEndpoint(profile.baseUrl);
+    // 端点确认属于本机用户当场同意，导入到另一台设备后必须重新确认
+    profile.endpointConfirmed = '';
     if (profile.extraBody) {
       const extra = JSON.parse(profile.extraBody, (name, value) =>
         isCredentialName(name) || name.toLowerCase() === 'key' ? undefined : value);
