@@ -361,6 +361,10 @@ git clone https://gitcode.com/EdenSec/RuleBox.git
 
 也可以直接下载仓库 ZIP 后解压。
 
+浏览器需要的是包含 `manifest.json` 的完整目录。源码 ZIP 解压后可能多一层目录，请选择内层项目根目录。保留 `src`、`skills`、`vendor` 和 `icons` 的相对位置。单独的 Skill 压缩包无法作为浏览器扩展加载。
+
+内置资料使用扩展包中的 JSON，无需数据库、Node.js、原作者的桌面文件或本地开发工具。收到完整发布包的用户也无需运行打包脚本。在线模型和平台服务须由使用者自行配置。可选的桌面 MCP 服务单独安装，浏览器聊天不会自动连接它。
+
 - GitHub：https://github.com/EdenSec/RuleBox
 - GitCode：https://gitcode.com/EdenSec/RuleBox
 

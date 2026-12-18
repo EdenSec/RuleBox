@@ -61,6 +61,7 @@ const VENDOR = [
 const REQUIRED = ['manifest.json', 'LICENSE', ...VENDOR, 'icons/icon16.png', 'icons/icon32.png',
   'icons/icon48.png', 'icons/icon128.png', 'src/options/options.html', 'src/reader/reader.html',
   'src/popup/popup.html', 'src/offscreen/ocr.html', 'src/background/service-worker.js', 'src/data/index.json',
+  'src/data/platforms.json', 'src/data/prompts.json',
   'skills/rulebox-platform-guide/references/catalog.json'];
 
 export function isRuntimeFile(path) {
@@ -101,6 +102,21 @@ function checkReferences(path, text, release, errors) {
   }
 }
 
+// 扩展清单和 JSON 数据索引不是 ES 模块。按发布清单精确匹配，避免本机文件系统
+// 忽略大小写，或者未跟踪的数据只在源码目录可见。错误不回显外部路径。
+export function checkPackageEntries(path, doc, release) {
+  const refs = [];
+  if (path === 'manifest.json') {
+    refs.push(doc.action.default_popup, doc.options_ui.page, doc.side_panel.default_path,
+      doc.background.service_worker, ...Object.values(doc.icons), ...Object.values(doc.action.default_icon));
+    for (const script of doc.content_scripts || []) refs.push(...(script.js || []), ...(script.css || []));
+  } else if (path === 'src/data/index.json') {
+    for (const item of [...doc.snippets, ...doc.payloads]) refs.push('src/data/' + item.path);
+  }
+  return refs.flatMap((ref, index) => release.includes(ref)
+    ? [] : [path + ' 的第 ' + (index + 1) + ' 处资源未打包或大小写不符']);
+}
+
 function run(runtime) {
   const files = projectFiles(runtime);
   const release = files.filter(isRuntimeFile);
@@ -125,8 +141,10 @@ function run(runtime) {
     const text = bytes.toString('utf8');
     if (path.startsWith('src/') && /\.(?:html|js)$/.test(path)) checkReferences(path, text, release, errors);
     if (path.endsWith('.json')) {
-      try { JSON.parse(text.replace(/^\uFEFF/, '')); }
-      catch { errors.push(path + ' JSON 解析失败'); }
+      try {
+        const doc = JSON.parse(text.replace(/^\uFEFF/, ''));
+        errors.push(...checkPackageEntries(path, doc, release));
+      } catch { errors.push(path + ' JSON 解析失败或清单结构无效'); }
     }
     for (const hit of inspectText(text, process.env.RULEBOX_PRIVATE_MARKERS, path)) {
       errors.push(path + ':' + hit.line + ' ' + hit.label);

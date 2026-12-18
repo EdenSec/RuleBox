@@ -1,6 +1,36 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { inspectText, isRuntimeFile } from '../scripts/privacy-scan.mjs';
+import { readFileSync } from 'node:fs';
+import { checkPackageEntries, inspectText, isRuntimeFile } from '../scripts/privacy-scan.mjs';
+
+test('打包脚本只保留一个 UTF-8 BOM，兼容 Windows PowerShell 5.1', () => {
+  const script = readFileSync(new URL('../scripts/pack-extension.ps1', import.meta.url), 'utf8');
+  assert.match(script, /^\uFEFF(?!\uFEFF)/);
+});
+
+test('检查数据索引中的文件名大小写和漏包，不回显意外路径', () => {
+  const path = 'src/data/index.json';
+  const release = ['src/data/snippets/one.json', 'src/data/payloads/two.json'];
+  const doc = { snippets: [{ path: 'snippets/one.json' }], payloads: [{ path: 'payloads/two.json' }] };
+  assert.deepEqual(checkPackageEntries(path, doc, release), []);
+  doc.snippets[0].path = 'snippets/One.json';
+  doc.payloads[0].path = '../hidden.json';
+  const errors = checkPackageEntries(path, doc, release);
+  assert.equal(errors.length, 2);
+  assert.ok(errors.every((error) => !error.includes('hidden')));
+});
+
+test('浏览器清单引用的页面、脚本、样式和图标必须在发布清单内', () => {
+  const path = 'manifest.json';
+  const doc = JSON.parse(readFileSync(new URL('../manifest.json', import.meta.url), 'utf8'));
+  const release = [doc.action.default_popup, doc.options_ui.page, doc.side_panel.default_path,
+    doc.background.service_worker, ...Object.values(doc.icons), ...Object.values(doc.action.default_icon),
+    ...doc.content_scripts.flatMap((script) => [...script.js, ...script.css])];
+  assert.deepEqual(checkPackageEntries(path, doc, release), []);
+  for (const missing of new Set(release)) {
+    assert.ok(checkPackageEntries(path, doc, release.filter((file) => file !== missing)).length, missing);
+  }
+});
 
 test('发布检查仅报告位置与类型，不输出命中原文', () => {
   const marker = 'place.holder+private';

@@ -1,4 +1,4 @@
-﻿﻿﻿# 将已跟踪的运行文件打包，包含 PDF 与离线 OCR 依赖。需要 Git、Node.js 和 PowerShell 5.1+。
+﻿# 将已跟踪的运行文件打包，包含 PDF 与离线 OCR 依赖。需要 Git、Node.js 和 PowerShell 5.1+。
 # 用法：powershell -NoProfile -File scripts\pack-extension.ps1
 param()
 
