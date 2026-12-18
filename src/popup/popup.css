@@ -292,19 +292,27 @@ body.is-fluid {
 
 .rb-tabs {
   display: grid;
-  grid-template-columns: repeat(6, 1fr);
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  height: 36px;
   border-bottom: 1px solid var(--rb-border);
   background: var(--rb-bg);
   flex: 0 0 auto;
 }
 
+/* 高度固定、内容居中且不换行：切换标签时导航栏不会因文字或搜索栏显隐上下跳动 */
 .rb-tab {
   position: relative;
-  padding: 9px 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  padding: 0 4px;
   border-bottom: 2px solid transparent;
   color: var(--rb-fg-muted);
   font-size: 12px;
   font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
   transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
 }
 
@@ -1984,6 +1992,7 @@ body.is-fluid {
 .rb-tool-nav {
   display: grid;
   grid-template-columns: repeat(6, minmax(0, 1fr));
+  height: 30px;
   flex: 0 0 auto;
   border-bottom: 1px solid var(--rb-border);
   background: var(--rb-bg-elev);
@@ -1991,12 +2000,16 @@ body.is-fluid {
 
 .rb-tool-tab {
   position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   min-width: 0;
-  padding: 7px 2px;
+  padding: 0 2px;
   border-bottom: 2px solid transparent;
   color: var(--rb-fg-muted);
   font-size: 11px;
   font-weight: 500;
+  line-height: 1;
   white-space: nowrap;
   transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
 }
@@ -3371,7 +3384,7 @@ body.is-fluid {
 
   .rb-tab {
     font-size: 11px;
-    padding: 8px 2px;
+    padding: 0 2px;
   }
 
   /* 工具分类较多，极窄屏放不下，改为可横向滑动的单行，避免文字挤压穿模 */

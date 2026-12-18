@@ -70,7 +70,23 @@
         title="忽略此版本，出现更高版本时会再次提醒" aria-label="忽略此版本">忽略</button>
     </div>
 
-    <!-- 搜索栏：语法库与 Payload 共用 -->
+    <!-- 标签切换：固定在顶部栏下方，不随搜索栏显隐移动 -->
+    <nav class="rb-tabs" role="tablist" aria-label="功能切换">
+      <button id="tab-snippets" class="rb-tab is-active" type="button" role="tab" data-tab="snippets"
+        aria-selected="true" aria-controls="panel-snippets">语法库</button>
+      <button id="tab-payloads" class="rb-tab" type="button" role="tab" data-tab="payloads"
+        aria-selected="false" aria-controls="panel-payloads">Payload</button>
+      <button id="tab-cyber" class="rb-tab" type="button" role="tab" data-tab="cyber"
+        aria-selected="false" aria-controls="panel-cyber">聚合查询</button>
+      <button id="tab-ai" class="rb-tab" type="button" role="tab" data-tab="ai"
+        aria-selected="false" aria-controls="panel-ai">AI 助手</button>
+      <button id="tab-translate" class="rb-tab" type="button" role="tab" data-tab="translate"
+        aria-selected="false" aria-controls="panel-translate">翻译</button>
+      <button id="tab-tools" class="rb-tab" type="button" role="tab" data-tab="tools"
+        aria-selected="false" aria-controls="panel-tools">工具</button>
+    </nav>
+
+    <!-- 搜索栏：语法库与 Payload 共用，固定在标签栏下方 -->
     <div id="searchbar" class="rb-searchbar">
       <div class="rb-search">
         <svg class="rb-search-icon" viewBox="0 0 24 24" width="15" height="15" fill="none"
@@ -92,22 +108,6 @@
         <kbd class="rb-kbd">Alt K</kbd>
       </div>
     </div>
-
-    <!-- 标签切换 -->
-    <nav class="rb-tabs" role="tablist" aria-label="功能切换">
-      <button id="tab-snippets" class="rb-tab is-active" type="button" role="tab" data-tab="snippets"
-        aria-selected="true" aria-controls="panel-snippets">语法库</button>
-      <button id="tab-payloads" class="rb-tab" type="button" role="tab" data-tab="payloads"
-        aria-selected="false" aria-controls="panel-payloads">Payload</button>
-      <button id="tab-cyber" class="rb-tab" type="button" role="tab" data-tab="cyber"
-        aria-selected="false" aria-controls="panel-cyber">聚合查询</button>
-      <button id="tab-ai" class="rb-tab" type="button" role="tab" data-tab="ai"
-        aria-selected="false" aria-controls="panel-ai">AI 助手</button>
-      <button id="tab-translate" class="rb-tab" type="button" role="tab" data-tab="translate"
-        aria-selected="false" aria-controls="panel-translate">翻译</button>
-      <button id="tab-tools" class="rb-tab" type="button" role="tab" data-tab="tools"
-        aria-selected="false" aria-controls="panel-tools">工具</button>
-    </nav>
 
     <!-- 内容区 -->
     <main class="rb-content">
