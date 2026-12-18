@@ -145,3 +145,57 @@ test('非法或非 http 输入返回明确错误', () => {
   assert.equal(analyzeUrl('javascript:alert(1)').ok, false);
   assert.equal(analyzeUrl('ftp://example.test/').ok, false);
 });
+
+test('回归：普通 www 与泛词子域不误报品牌或 fake-www', () => {
+  const official = analyzeUrl('https://www.wps.cn/download/');
+  assert.equal(official.hits.some((hit) => hit.id === 'fake-www'), false);
+  assert.ok(official.score < 30);
+  for (const host of ['company.example.test', 'meeting.example.test', 'edge.example.test', 'pan.example.test']) {
+    const result = analyzeUrl(`https://${host}/`);
+    assert.equal(result.ok, true);
+    assert.equal(result.brands.length, 0, `${host} 不应命中品牌`);
+    assert.ok(result.score < 12, `${host} 不应达到低风险阈值`);
+  }
+});
+
+test('回归：弱品牌上下文与拼接域名识别', () => {
+  const joined = analyzeUrl('https://wpscn.example.test/');
+  assert.equal(joined.level, 'suspicious');
+  assert.ok(joined.hits.some((hit) => hit.id === 'brand-wps'));
+  const second = analyzeUrl('https://wpsdownload.example.test/');
+  assert.ok(second.hits.some((hit) => hit.id === 'brand-wps'));
+  const typo = analyzeUrl('https://chr0me-update.example.test/');
+  assert.ok(typo.hits.some((hit) => hit.id === 'typo-chrome'));
+  const sf = analyzeUrl('https://sf-express.example.test/');
+  assert.ok(sf.hits.some((hit) => hit.id === 'brand-sf'));
+  const userinfo = analyzeUrl('https://www.wps.cn@evil.example.test/');
+  assert.ok(userinfo.score >= 30);
+  assert.ok(userinfo.hits.some((hit) => hit.id === 'userinfo'));
+});
+
+test('回归：畸形跳转与未知参数解包保持健壮', () => {
+  const encoded = Buffer.from('https://', 'utf8').toString('base64url');
+  const malformed = `https://www.bing.com/ck/a?u=a1${encoded}&ntb=1`;
+  assert.equal(extractBingTarget(malformed), '');
+  assert.equal(extractBingTarget('https://www.bing.com/ck/a?u=' + Buffer.from('https://', 'utf8').toString('base64url')), '');
+  assert.doesNotThrow(() => analyzeUrl(malformed));
+  const result = analyzeUrl(malformed);
+  assert.equal(result.ok, true);
+  assert.equal(
+    unwrapNestedUrl('https://jump.example.test/go?x=https%3A%2F%2Fevil.example.test%2F'),
+    'https://evil.example.test/'
+  );
+});
+
+test('回归：页面特征不因普通英文词误报品牌', () => {
+  const benign = analyzePageFeatures({
+    url: 'https://blog.example.test/post/1',
+    title: 'Company profile and office tips',
+    text: 'We have 360 employees and study browser edge cases and JD adjust tools.',
+    links: [{ href: 'https://blog.example.test/files/handbook.zip', text: 'handbook' }],
+    scripts: [],
+    metaRefresh: []
+  });
+  assert.equal(benign.hits.some((hit) => hit.id === 'page-brand'), false);
+  assert.ok(benign.score < 30);
+});

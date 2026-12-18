@@ -386,7 +386,7 @@ export function createSecurityPanel({ root, activeSection = 'phish', onChange = 
     } else {
       const vtBtn = button('查询 VirusTotal', 'rb-btn rb-btn--sm rb-btn--ghost');
       vtBtn.addEventListener('click', () => {
-        void queryPhishVt(entry, vtContainer, cardHint);
+        void queryPhishVt(entry, vtContainer, cardHint, vtBtn);
       });
       actions.append(vtBtn);
     }
@@ -456,18 +456,20 @@ export function createSecurityPanel({ root, activeSection = 'phish', onChange = 
     setHint(phishHint, `真实地址已展开：当前共高度可疑 ${sum.high} 条、可疑 ${sum.suspicious} 条`, sum.high + sum.suspicious > 0 ? 'warn' : 'ok');
   }
 
-  async function queryPhishVt(entry, vtContainer, cardHint) {
+  async function queryPhishVt(entry, vtContainer, cardHint, vtBtn) {
     if (!state.hasVtKey) {
       setHint(cardHint, '请先在设置页填写 VirusTotal API Key 后再查询', 'warn');
       return;
     }
     const target = entry.url || entry.originalHref;
     if (!target) return;
+    if (vtBtn) vtBtn.disabled = true;
     vtContainer.hidden = false;
     vtContainer.textContent = '';
     vtContainer.append(el('div', { className: 'rb-tool-hint', text: '正在查询 VirusTotal 网址信誉（会把待查网址发送给 VirusTotal）…' }));
     setHint(cardHint, '', '');
     const result = await sendBg({ type: 'rb:vt-url', url: target }, 25000);
+    if (vtBtn?.isConnected) vtBtn.disabled = false;
     if (!vtContainer.isConnected) return;
     if (!result.ok) {
       renderVtError(vtContainer, result);
@@ -845,7 +847,7 @@ export function createSecurityPanel({ root, activeSection = 'phish', onChange = 
       });
     });
     vtBtn.addEventListener('click', () => {
-      void queryFileVt(record, vtContainer, cardHint);
+      void queryFileVt(record, vtContainer, cardHint, { card, badge, vtBtn });
     });
 
     card.append(actions, cardHint, vtContainer);
@@ -880,16 +882,18 @@ export function createSecurityPanel({ root, activeSection = 'phish', onChange = 
     return lines.join('\n');
   }
 
-  async function queryFileVt(record, vtContainer, cardHint) {
+  async function queryFileVt(record, vtContainer, cardHint, ui = {}) {
     if (!state.hasVtKey) {
       setHint(cardHint, '请先在设置页填写 VirusTotal API Key 后再查询', 'warn');
       return;
     }
+    if (ui.vtBtn) ui.vtBtn.disabled = true;
     vtContainer.hidden = false;
     vtContainer.textContent = '';
     vtContainer.append(el('div', { className: 'rb-tool-hint', text: '正在按 SHA-256 查询 VirusTotal（不会上传文件）…' }));
     setHint(cardHint, '', '');
     const result = await sendBg({ type: 'rb:vt-file-hash', hash: record.result.hashes.sha256 }, 25000);
+    if (ui.vtBtn?.isConnected) ui.vtBtn.disabled = false;
     if (!vtContainer.isConnected) return;
     if (!result.ok) {
       renderVtError(vtContainer, result);
@@ -898,6 +902,11 @@ export function createSecurityPanel({ root, activeSection = 'phish', onChange = 
     vtContainer.textContent = '';
     if (result.found) {
       const risk = classifyFileRisk(record.result.score, result.stats);
+      if (ui.badge?.isConnected) {
+        ui.badge.textContent = `${risk.levelLabel} · ${record.result.score} 分`;
+        if (risk.tone === 'danger' || risk.tone === 'warn') ui.badge.dataset.tone = risk.tone;
+      }
+      if (ui.card?.isConnected) ui.card.dataset.tone = risk.tone || 'muted';
       vtContainer.append(el('div', {
         className: 'rb-sec-sub',
         text: `结合本地特征与 VirusTotal 结果：${risk.levelLabel}`

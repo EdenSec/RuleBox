@@ -95,7 +95,7 @@ const STRING_RULES = [
     detail: '写入 Run 注册表、注册服务或创建计划任务，常被用于让程序长期驻留',
     terms: [
       'currentversion\\run', 'currentversion\\runonce', 'schtasks /create', 'schtasks.exe',
-      'sc create', 'new-service', 'reg add', 'wscript.shell', 'startup folder',
+      'sc create', 'new-service', 'reg add', 'startup folder',
       'appdata\\roaming', 'programdata'
     ]
   },
@@ -214,7 +214,14 @@ export function detectFileType(bytes, filename = '') {
     kind = 'macho';
   } else if (hasBytes(data, 0, [0x25, 0x50, 0x44, 0x46, 0x2d])) {
     kind = 'pdf';
-  } else if (head.length >= 4 && head[0] === 0x50 && head[1] === 0x4b && [0x03, 0x05, 0x07].includes(head[2])) {
+  } else if (
+    head.length >= 4 &&
+    head[0] === 0x50 &&
+    head[1] === 0x4b &&
+    ((head[2] === 0x03 && head[3] === 0x04) ||
+      (head[2] === 0x05 && head[3] === 0x06) ||
+      (head[2] === 0x07 && head[3] === 0x08))
+  ) {
     kind = 'zip';
   } else if (hasBytes(data, 0, [0x52, 0x61, 0x72, 0x21, 0x1a, 0x07])) {
     kind = 'rar';
@@ -232,23 +239,29 @@ export function detectFileType(bytes, filename = '') {
     kind = 'image';
   } else if (head.length >= 3 && head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff) {
     kind = 'image';
-  } else if (head.length >= 3 && head[0] === 0x47 && head[1] === 0x49 && head[2] === 0x46) {
+  } else if (
+    head.length >= 6 &&
+    head[0] === 0x47 && head[1] === 0x49 && head[2] === 0x46 &&
+    head[3] === 0x38 && (head[4] === 0x37 || head[4] === 0x39) && head[5] === 0x61
+  ) {
     kind = 'image';
   } else if (head.length >= 12 && head[0] === 0x52 && head[1] === 0x49 && head[2] === 0x46 && head[3] === 0x46 && head[8] === 0x57 && head[9] === 0x45 && head[10] === 0x42 && head[11] === 0x50) {
     kind = 'image';
-  } else if (head.length >= 2 && head[0] === 0x42 && head[1] === 0x4d) {
+  } else if (isBmpHeader(head, data)) {
     kind = 'image';
   }
 
   if (kind === 'unknown') {
-    if (SCRIPT_EXTS.includes(ext)) {
+    if ((ext === 'svg' || !ext) && looksLikeSvg(data)) {
+      kind = 'image';
+    } else if (SCRIPT_EXTS.includes(ext)) {
       kind = 'script';
     } else if (ext === 'lnk') {
       kind = 'lnk';
     } else if (DOCUMENT_EXTS.includes(ext) || IMAGE_EXTS.includes(ext)) {
-      // 纯文本或无法识别的文本按文本处理，不把损坏文件误判为脚本
-      const sample = head.toString('latin1');
-      if (!sample.includes('\u0000')) kind = kind || (ext === 'pdf' ? 'pdf' : 'text');
+      // 无 NUL 字节的文档/图片扩展名按文本处理，不把伪造的 PDF 直接当成 PDF
+      const sample = latin1Sample(data, 512);
+      if (!sample.includes('\u0000')) kind = 'text';
     } else if (looksLikeText(data)) {
       kind = 'text';
     }
@@ -263,8 +276,7 @@ export function detectFileType(bytes, filename = '') {
         : ext === 'pdf' ? ['pdf']
           : DOCUMENT_EXTS.includes(ext) ? ['zip', 'ole', 'pdf', 'text', 'unknown']
             : IMAGE_EXTS.includes(ext) ? ['image']
-              : ext === 'msi' ? ['ole']
-                : null;
+              : null;
   const executableKind = ['pe', 'elf', 'macho'].includes(kind);
   let mismatch = false;
   if (expects && kind !== 'unknown') {
@@ -279,7 +291,7 @@ export function detectFileType(bytes, filename = '') {
     kind,
     label,
     ext,
-    executable: executableKind || kind === 'ole' && EXECUTABLE_EXTS.includes(ext) || (kind === 'ole' && ext === 'msi'),
+    executable: executableKind || (kind === 'ole' && EXECUTABLE_EXTS.includes(ext)),
     mismatch: Boolean(mismatch),
     mimeHint: mimeFor(kind, ext)
   };
@@ -296,10 +308,38 @@ function mimeFor(kind, ext) {
     case 'pdf': return 'application/pdf';
     case 'ole': return ext === 'msi' ? 'application/x-msi' : 'application/x-ole-storage';
     case 'lnk': return 'application/x-ms-shortcut';
-    case 'image': return 'image/*';
+    case 'image': return ext === 'svg' ? 'image/svg+xml' : 'image/*';
+    case 'script': return 'text/plain';
     case 'text': return 'text/plain';
     default: return 'application/octet-stream';
   }
+}
+
+function latin1Sample(bytes, limit = 512) {
+  const end = Math.min(bytes.length, limit);
+  let out = '';
+  for (let i = 0; i < end; i += 1) out += String.fromCharCode(bytes[i]);
+  return out;
+}
+
+function isBmpHeader(head, data) {
+  if (head.length < 18 || head[0] !== 0x42 || head[1] !== 0x4d) return false;
+  // 保留字段必须为 0，避免把以 "BM" 开头的普通文本误判为位图
+  if (head[6] !== 0 || head[7] !== 0 || head[8] !== 0 || head[9] !== 0) return false;
+  const dataOffset = readU32(head, 10);
+  const dibSize = readU32(head, 14);
+  if (![12, 40, 52, 56, 64, 108, 124].includes(dibSize)) return false;
+  if (dataOffset < 14 + dibSize) return false;
+  const fileSize = readU32(head, 2);
+  if (fileSize > 0 && data && fileSize > data.length + 1024 * 1024) return false;
+  return true;
+}
+
+function looksLikeSvg(data) {
+  const sample = latin1Sample(data, 1024).replace(/^\ufeff/, '').trimStart().toLowerCase();
+  if (sample.startsWith('<svg')) return true;
+  if (sample.startsWith('<?xml')) return sample.includes('<svg');
+  return false;
 }
 
 function looksLikeText(bytes) {
@@ -405,6 +445,40 @@ function readU16LE(bytes, offset) {
   return bytes[offset] | (bytes[offset + 1] << 8);
 }
 
+function readU64LE(bytes, offset) {
+  if (offset + 8 > bytes.length) return 0;
+  const low = readU32(bytes, offset);
+  const high = readU32(bytes, offset + 4);
+  const value = low + high * 0x100000000;
+  if (!Number.isSafeInteger(value)) return Infinity;
+  return value;
+}
+
+/** 解析中央目录条目的 ZIP64 扩展字段（0x0001），替换 0xffffffff 占位值 */
+function resolveZip64Extra(extra, entry) {
+  let pos = 0;
+  while (pos + 4 <= extra.length) {
+    const id = readU16LE(extra, pos);
+    const size = readU16LE(extra, pos + 2);
+    pos += 4;
+    if (pos + size > extra.length) break;
+    if (id === 0x0001) {
+      let cursor = pos;
+      const end = pos + size;
+      if (entry.uncompressedSize === 0xffffffff && cursor + 8 <= end) {
+        entry.uncompressedSize = readU64LE(extra, cursor);
+        cursor += 8;
+      }
+      if (entry.compressedSize === 0xffffffff && cursor + 8 <= end) {
+        entry.compressedSize = readU64LE(extra, cursor);
+        cursor += 8;
+      }
+      return;
+    }
+    pos += size;
+  }
+}
+
 function decodeZipName(bytes) {
   try {
     return new TextDecoder('utf-8').decode(bytes);
@@ -426,9 +500,26 @@ export function inspectZip(bytes) {
     }
   }
   if (eocd < 0) return { isZip: false, entries: [] };
-  const totalEntries = readU16LE(data, eocd + 10);
-  const cdSize = readU32LE(data, eocd + 12);
-  const cdOffset = readU32LE(data, eocd + 16);
+  let totalEntries = readU16LE(data, eocd + 10);
+  let cdSize = readU32LE(data, eocd + 12);
+  let cdOffset = readU32LE(data, eocd + 16);
+
+  // ZIP64：EOCD 字段为 0xffff/0xffffffff 时从 ZIP64 EOCD 读取真实值
+  if (totalEntries === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) {
+    const locator = eocd - 20;
+    if (locator >= 0 && hasBytes(data, locator, [0x50, 0x4b, 0x06, 0x07])) {
+      const z64Offset = readU64LE(data, locator + 8);
+      if (Number.isFinite(z64Offset) && z64Offset + 56 <= data.length && hasBytes(data, z64Offset, [0x50, 0x4b, 0x06, 0x06])) {
+        const z64Entries = readU64LE(data, z64Offset + 32);
+        const z64CdSize = readU64LE(data, z64Offset + 40);
+        const z64CdOffset = readU64LE(data, z64Offset + 48);
+        if (Number.isFinite(z64Entries)) totalEntries = Math.min(z64Entries, 0x7fffffff);
+        if (Number.isFinite(z64CdSize)) cdSize = z64CdSize;
+        if (Number.isFinite(z64CdOffset)) cdOffset = z64CdOffset;
+      }
+    }
+  }
+
   if (cdOffset >= data.length || cdOffset + cdSize > data.length + 22) {
     return { isZip: true, entries: [], truncated: true };
   }
@@ -440,8 +531,6 @@ export function inspectZip(bytes) {
     if (!hasBytes(data, offset, [0x50, 0x4b, 0x01, 0x02])) break;
     const flags = readU16LE(data, offset + 8);
     const method = readU16LE(data, offset + 10);
-    const compressedSize = readU32(data, offset + 20);
-    const uncompressedSize = readU32(data, offset + 24);
     const nameLength = readU16LE(data, offset + 28);
     const extraLength = readU16LE(data, offset + 30);
     const commentLength = readU16LE(data, offset + 32);
@@ -449,15 +538,22 @@ export function inspectZip(bytes) {
     const nameStart = offset + 46;
     if (nameStart + nameLength > data.length) break;
     const name = decodeZipName(data.subarray(nameStart, nameStart + nameLength));
-    entries.push({
+    const entry = {
       name,
       flags,
       method,
-      compressedSize,
-      uncompressedSize,
+      compressedSize: readU32(data, offset + 20),
+      uncompressedSize: readU32(data, offset + 24),
       encrypted: Boolean(flags & 1),
       externalAttrs
-    });
+    };
+    const extraStart = nameStart + nameLength;
+    if (extraLength > 0 && extraStart + extraLength <= data.length) {
+      if (entry.compressedSize === 0xffffffff || entry.uncompressedSize === 0xffffffff) {
+        resolveZip64Extra(data.subarray(extraStart, extraStart + extraLength), entry);
+      }
+    }
+    entries.push(entry);
     offset = nameStart + nameLength + extraLength + commentLength;
   }
   return { isZip: true, entries };
@@ -503,12 +599,31 @@ export function extractStrings(bytes, limit = MAX_STRINGS) {
 function analyzeStrings(strings) {
   const hits = [];
   if (!strings.length) return hits;
-  const lower = strings.map((item) => item.toLowerCase());
+  // 合并成一段小写文本后按词查找，避免数万条字符串反复执行回调
+  const haystack = strings.join('\n').toLowerCase();
+  const termFound = new Map();
+  const containsTerm = (term) => {
+    let found = termFound.get(term);
+    if (found === undefined) {
+      found = haystack.includes(term);
+      termFound.set(term, found);
+    }
+    return found;
+  };
 
   for (const rule of STRING_RULES) {
-    const matched = rule.terms.filter((term) => lower.some((line) => line.includes(term)));
-    if (matched.length < (rule.minHits || 1)) continue;
-    const weight = rule.weight + Math.min(6, Math.max(0, matched.length - (rule.minHits || 1)) * 2);
+    const minHits = rule.minHits || 1;
+    // 权重加成最多到 minHits + 3，命中足够多后不必继续扫描该规则其余词
+    const matchCap = minHits + 3;
+    const matched = [];
+    for (const term of rule.terms) {
+      if (containsTerm(term)) {
+        matched.push(term);
+        if (matched.length >= matchCap) break;
+      }
+    }
+    if (matched.length < minHits) continue;
+    const weight = rule.weight + Math.min(6, Math.max(0, matched.length - minHits) * 2);
     hits.push({
       id: rule.id,
       title: rule.title,
@@ -573,8 +688,8 @@ function analyzeZipEntries(zipInfo) {
   if (nested.length) {
     hits.push({ id: 'zip-nested', title: '压缩包内嵌套压缩包', weight: 10, detail: `发现 ${nested.length} 个嵌套压缩包，可能用于层层解压绕过检测`, category: 'archive' });
   }
-  if (names.some((name) => /(^|[\\/])\.\.([\\/]|$)/.test(name) || /^[\\/]/.test(name))) {
-    hits.push({ id: 'zip-traversal', title: '压缩包路径存在目录穿越', weight: 16, detail: '条目名包含 ../ 或绝对路径，解压时可能覆盖其他目录文件', category: 'archive' });
+  if (names.some((name) => /(^|[\\/])\.\.([\\/]|$)/.test(name) || /^[\\/]/.test(name) || /^[a-zA-Z]:[\\/]/.test(name))) {
+    hits.push({ id: 'zip-traversal', title: '压缩包路径存在目录穿越', weight: 16, detail: '条目名包含 ../、盘符绝对路径或 UNC 路径，解压时可能覆盖其他目录文件', category: 'archive' });
   }
   if (entries.some((entry) => entry.encrypted)) {
     hits.push({ id: 'zip-encrypted', title: '压缩包包含加密条目', weight: 6, detail: '加密压缩包常被用来绕过静态查杀，需密码才能查看内容', category: 'archive' });
@@ -584,7 +699,7 @@ function analyzeZipEntries(zipInfo) {
     if (entry.compressedSize < 1024) return false;
     return entry.uncompressedSize / entry.compressedSize > 120 && entry.uncompressedSize > 10 * 1024 * 1024;
   });
-  const hugeEntry = entries.find((entry) => entry.uncompressedSize > 500 * 1024 * 1024);
+  const hugeEntry = entries.find((entry) => entry.uncompressedSize > 500 * 1024 * 1024 && entry.uncompressedSize < 0xffffffff);
   if (suspiciousRatio || hugeEntry) {
     hits.push({ id: 'zip-bomb', title: '压缩比异常（疑似压缩炸弹）', weight: 20, detail: '解压后体积远大于压缩体积，解压前请谨慎', category: 'archive' });
   }
@@ -609,10 +724,10 @@ function analyzeFileName(name) {
 function classifyFileLevel(score, external = {}) {
   const malicious = Number(external.malicious) || 0;
   const suspicious = Number(external.suspicious) || 0;
-  if (malicious >= 2) return LEVEL_META.high;
-  if (malicious === 1 && score < 50) return LEVEL_META.suspicious;
-  if (malicious + suspicious >= 2 && score >= 25) return LEVEL_META.high;
   const value = Number(score) || 0;
+  if (malicious >= 2) return LEVEL_META.high;
+  if (malicious === 1) return value >= 50 ? LEVEL_META.high : LEVEL_META.suspicious;
+  if (suspicious >= 2) return value >= 25 ? LEVEL_META.high : LEVEL_META.suspicious;
   if (value >= 50) return LEVEL_META.high;
   if (value >= 25) return LEVEL_META.suspicious;
   if (value >= 10) return LEVEL_META.low;
@@ -708,10 +823,13 @@ export async function analyzeFile({ name = '', bytes } = {}) {
     for (const hit of analyzePdfText(pdfText)) addHit(hit.id, hit.title, hit.weight, hit.detail, hit.category);
   }
 
-  // 字符串扫描：脚本与二进制都扫，脚本额外做文本规则
+  // 字符串特征只扫描可能被执行的脚本与二进制内容；普通文本/图片里的说明文字不做行为定性
   const scanBytes = data.subarray(0, Math.min(data.length, MAX_STRING_SCAN_BYTES));
-  const strings = extractStrings(scanBytes);
-  for (const hit of analyzeStrings(strings)) addHit(hit.id, hit.title, hit.weight, hit.detail, hit.category);
+  const skipBehaviorStrings = type.kind === 'text' || type.kind === 'image';
+  if (!skipBehaviorStrings) {
+    const strings = extractStrings(scanBytes);
+    for (const hit of analyzeStrings(strings)) addHit(hit.id, hit.title, hit.weight, hit.detail, hit.category);
+  }
 
   let scriptAnalyzed = false;
   if (type.kind === 'script' || (type.kind === 'text' && SCRIPT_EXTS.includes(type.ext))) {

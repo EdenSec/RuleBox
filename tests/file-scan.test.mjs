@@ -225,3 +225,57 @@ test('空文件返回明确错误', async () => {
   const result = await analyzeFile({ name: 'empty.bin', bytes: new Uint8Array(0) });
   assert.equal(result.ok, false);
 });
+
+test('回归：文件头识别边界（SVG、BM 文本、伪造 PDF、假 ZIP 头）', () => {
+  const svg = detectFileType(encoder.encode('<svg xmlns="http://www.w3.org/2000/svg"></svg>'), 'logo.svg');
+  assert.equal(svg.kind, 'image');
+  assert.equal(svg.mimeHint, 'image/svg+xml');
+
+  const bmText = detectFileType(encoder.encode('BMW is a German car brand.'), 'note.txt');
+  assert.equal(bmText.kind, 'text');
+
+  const fakePdf = detectFileType(encoder.encode('just plain text'), 'fake.pdf');
+  assert.equal(fakePdf.kind, 'text');
+  assert.equal(fakePdf.mismatch, true);
+
+  const fakePk = detectFileType(new Uint8Array([0x50, 0x4b, 0x03, 0x05, 0, 0, 0, 0]), 'data.bin');
+  assert.notEqual(fakePk.kind, 'zip');
+});
+
+test('回归：ZIP64 占位大小、盘符路径与普通压缩包不误报', async () => {
+  const zip64 = buildZip([{ name: 'large.dat', compressedSize: 0xffffffff, uncompressedSize: 0xffffffff }]);
+  const sentinel = await analyzeFile({ name: 'big.zip', bytes: zip64 });
+  assert.equal(sentinel.ok, true);
+  assert.equal(sentinel.findings.some((item) => item.id === 'zip-bomb'), false);
+
+  const drivePath = buildZip([{ name: 'C:\\Windows\\startup.bat', uncompressedSize: 100 }]);
+  const traversal = await analyzeFile({ name: 'drive.zip', bytes: drivePath });
+  assert.ok(traversal.findings.some((item) => item.id === 'zip-traversal'));
+
+  const safe = await analyzeFile({ name: 'plain.zip', bytes: buildZip([{ name: 'readme.txt', uncompressedSize: 20 }]) });
+  assert.equal(safe.findings.length, 0);
+});
+
+test('回归：安全文档与普通 VBS 不产生高危误报', async () => {
+  const doc = await analyzeFile({
+    name: 'security-notes.md',
+    bytes: encoder.encode('本文介绍常见 API 名称，例如 VirtualAllocEx、CreateRemoteThread、powershell -enc 与 iex 下载执行。')
+  });
+  assert.ok(doc.score < 10);
+  assert.notEqual(doc.level, 'high');
+  assert.notEqual(doc.level, 'suspicious');
+
+  const vbs = await analyzeFile({
+    name: 'maintain.vbs',
+    bytes: encoder.encode('Set shell = CreateObject("WScript.Shell")\r\nshell.Run "notepad.exe", 1, False\r\n')
+  });
+  assert.notEqual(vbs.level, 'suspicious');
+  assert.notEqual(vbs.level, 'high');
+});
+
+test('回归：外部可疑命中可提升风险等级', () => {
+  const upgraded = classifyFileRisk(0, { malicious: 0, suspicious: 3 });
+  assert.equal(upgraded.level, 'suspicious');
+  const severe = classifyFileRisk(0, { malicious: 2 });
+  assert.equal(severe.level, 'high');
+});

@@ -5,34 +5,38 @@
  * 规则只做风险提示，不能替代拦截或杀毒软件；外部情报（如 VirusTotal）由界面层单独合并展示。
  */
 
-/** 常见被仿冒的软件 / 服务品牌。keywords 只匹配主机的独立 token，避免随机子串误报 */
+/**
+ * 常见被仿冒的软件 / 服务品牌。
+ * keywords 是强品牌词，只匹配主机的独立 token；weakKeywords 是通用英文词，
+ * 需要下载路径/可执行文件/可疑后缀等上下文佐证后才计入品牌命中，避免误报。
+ */
 export const BRANDS = [
   { id: 'wps', name: 'WPS Office', official: ['wps.cn', 'wps.com', 'kingsoft.com'], keywords: ['wps', 'kingsoft'] },
   { id: 'chrome', name: 'Google Chrome', official: ['google.com', 'chrome.com'], keywords: ['chrome', 'chromium'] },
-  { id: 'edge', name: 'Microsoft Edge', official: ['microsoft.com'], keywords: ['edge', 'microsoft'] },
+  { id: 'edge', name: 'Microsoft Edge', official: ['microsoft.com'], keywords: ['microsoft'], weakKeywords: ['edge'] },
   { id: 'sogou', name: '搜狗输入法', official: ['sogou.com'], keywords: ['sogou', 'sogouinput'] },
   { id: 'wechat', name: '微信 / 企业微信', official: ['qq.com', 'weixin.qq.com', 'wechat.com'], keywords: ['wechat', 'weixin'] },
-  { id: 'qq', name: 'QQ', official: ['qq.com'], keywords: ['qq'] },
+  { id: 'qq', name: 'QQ', official: ['qq.com'], keywords: [], weakKeywords: ['qq'] },
   { id: 'dingtalk', name: '钉钉', official: ['dingtalk.com', 'alibaba.com'], keywords: ['dingtalk'] },
-  { id: 'feishu', name: '飞书', official: ['feishu.cn', 'larksuite.com'], keywords: ['feishu', 'lark'] },
-  { id: 'tencent', name: '腾讯会议 / 腾讯电脑管家', official: ['tencent.com', 'qq.com'], keywords: ['tencent', 'meeting'] },
-  { id: 'youdao', name: '有道翻译', official: ['youdao.com', '163.com'], keywords: ['youdao', 'dict'] },
+  { id: 'feishu', name: '飞书', official: ['feishu.cn', 'larksuite.com'], keywords: ['feishu'], weakKeywords: ['lark'] },
+  { id: 'tencent', name: '腾讯会议 / 腾讯电脑管家', official: ['tencent.com', 'qq.com'], keywords: ['tencent'], weakKeywords: ['meeting'] },
+  { id: 'youdao', name: '有道翻译', official: ['youdao.com', '163.com'], keywords: ['youdao'], weakKeywords: ['dict'] },
   { id: 'xunlei', name: '迅雷', official: ['xunlei.com'], keywords: ['xunlei'] },
-  { id: 'baidu', name: '百度网盘', official: ['baidu.com'], keywords: ['baidu', 'pan'] },
+  { id: 'baidu', name: '百度网盘', official: ['baidu.com'], keywords: ['baidu'], weakKeywords: ['pan'] },
   { id: 'aliyun', name: '阿里云盘', official: ['aliyundrive.com', 'alipan.com', 'aliyun.com'], keywords: ['aliyundrive', 'alipan', 'aliyun'] },
   { id: 'quark', name: '夸克', official: ['quark.cn'], keywords: ['quark'] },
   { id: 'huorong', name: '火绒安全', official: ['huorong.cn'], keywords: ['huorong'] },
-  { id: '360', name: '360 安全', official: ['360.cn', '360.com', '360safe.com'], keywords: ['360', '360safe'] },
+  { id: '360', name: '360 安全', official: ['360.cn', '360.com', '360safe.com'], keywords: ['360safe'], weakKeywords: ['360'] },
   { id: 'todesk', name: 'ToDesk', official: ['todesk.com', 'todesk.cn'], keywords: ['todesk'] },
-  { id: 'sunlogin', name: '向日葵远程控制', official: ['oray.com', 'sunlogin.oray.com'], keywords: ['sunlogin', 'oray'] },
+  { id: 'sunlogin', name: '向日葵远程控制', official: ['oray.com', 'sunlogin.oray.com'], keywords: ['sunlogin'], weakKeywords: ['oray'] },
   { id: 'jinshan', name: '金山毒霸', official: ['ijinshan.com', 'kingsoft.com'], keywords: ['jinshan', 'duba'] },
   { id: 'capcut', name: '剪映', official: ['capcut.cn', 'capcut.com', 'jianying.com'], keywords: ['capcut', 'jianying'] },
   { id: 'douyin', name: '抖音', official: ['douyin.com'], keywords: ['douyin'] },
   { id: 'alipay', name: '支付宝', official: ['alipay.com'], keywords: ['alipay'] },
   { id: 'taobao', name: '淘宝 / 天猫', official: ['taobao.com', 'tmall.com'], keywords: ['taobao', 'tmall'] },
-  { id: 'jd', name: '京东', official: ['jd.com'], keywords: ['jd', 'jingdong'] },
-  { id: 'pinduoduo', name: '拼多多', official: ['pinduoduo.com'], keywords: ['pinduoduo', 'pdd'] },
-  { id: 'sf', name: '顺丰', official: ['sf-express.com'], keywords: ['sfexpress', 'sf-express'] }
+  { id: 'jd', name: '京东', official: ['jd.com'], keywords: ['jingdong'], weakKeywords: ['jd'] },
+  { id: 'pinduoduo', name: '拼多多', official: ['pinduoduo.com'], keywords: ['pinduoduo'], weakKeywords: ['pdd'] },
+  { id: 'sf', name: '顺丰', official: ['sf-express.com'], keywords: ['sfexpress', 'sf-express'], weakKeywords: ['sf'] }
 ];
 
 /** 低成本、常被批量注册用于仿冒站点的后缀：只作中等权重提示，不能单凭后缀定性 */
@@ -65,13 +69,45 @@ const DOWNLOAD_WORDS = [
   '下载', '安装', '电脑版', '官方版', '正版', '免费版', '绿色版', '破解', '激活'
 ];
 
-/** 页面中常见的社工诱导话术 */
-export const LURE_PHRASES = [
-  '关闭杀毒', '退出杀毒', '关闭360', '退出360', '关闭火绒', '退出火绒', '关闭电脑管家',
-  '关闭Windows Defender', '退出Windows Defender', '添加信任', '添加排除', '信任此文件',
-  '以管理员身份运行', '管理员身份运行', '解压密码', '扫码添加', '加QQ群', '加微信群',
-  '关注公众号', '联系客服', '免费领取', '破解版', '绿色版', '激活工具', '永久免费'
+const WEAK_CONTEXT_TOKENS = new Set([
+  'download', 'down', 'setup', 'install', 'update', 'upgrade', 'anzhuang', 'xiazai',
+  'pc', 'app', 'official', 'vip', 'pro', 'plus', 'client', 'soft', 'driver'
+]);
+const WEAK_BRAND_TOKENS = new Set(BRANDS.flatMap((brand) => brand.weakKeywords || []));
+
+const DOWNLOAD_WORD_MATCHERS = DOWNLOAD_WORDS.map((word) => (
+  /^[a-z]+$/i.test(word)
+    ? { word, regex: new RegExp(`(^|[^a-z])${word}([^a-z]|$)`, 'i') }
+    : { word, literal: word }
+));
+
+/** 英文下载词按词边界匹配，避免 showdown 之类的普通单词命中 down */
+function matchDownloadWords(text) {
+  const hits = [];
+  for (const matcher of DOWNLOAD_WORD_MATCHERS) {
+    const hit = matcher.regex ? matcher.regex.test(text) : text.includes(matcher.literal);
+    if (hit) hits.push(matcher.word);
+    if (hits.length >= 3) break;
+  }
+  return hits;
+}
+
+/** 页面中常见的社工诱导话术：按危险程度分级，避免普通营销词叠加后误判高危 */
+const LURE_GROUPS = [
+  {
+    weight: 14,
+    phrases: [
+      '关闭杀毒', '退出杀毒', '关闭360', '退出360', '关闭火绒', '退出火绒', '关闭电脑管家',
+      '关闭Windows Defender', '退出Windows Defender', '添加信任', '添加排除', '信任此文件'
+    ]
+  },
+  { weight: 10, phrases: ['解压密码', '以管理员身份运行', '管理员身份运行'] },
+  { weight: 8, phrases: ['破解版', '绿色版', '激活工具', '永久免费'] },
+  { weight: 4, phrases: ['扫码添加', '加QQ群', '加微信群', '关注公众号', '联系客服', '免费领取'] }
 ];
+
+/** 页面中常见的社工诱导话术 */
+export const LURE_PHRASES = LURE_GROUPS.flatMap((group) => group.phrases);
 
 const ZERO_WIDTH_PATTERN = /[\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]/;
 const IPV4_PATTERN = /^(?:\d{1,3}\.){3}\d{1,3}$/;
@@ -143,8 +179,11 @@ export function extractBingTarget(rawUrl) {
     if (!/^\/ck\/a\/?$/i.test(parsed.pathname)) return '';
     const param = parsed.searchParams.get('u') || '';
     if (!/^a1/i.test(param)) return '';
-    const target = decodeBase64Url(param.slice(2));
+    const target = decodeBase64Url(param.slice(2)).trim();
     if (!/^https?:\/\//i.test(target)) return '';
+    // 校验解码结果能构成完整网址，避免畸形目标导致后续分析抛错
+    const parsedTarget = new URL(target);
+    if (!['http:', 'https:'].includes(parsedTarget.protocol) || !parsedTarget.hostname) return '';
     return target;
   } catch {
     return '';
@@ -179,18 +218,53 @@ export function classifyRedirect(rawUrl) {
   return null;
 }
 
+const KEYWORD_PARTS_CACHE = new Map();
+
+function keywordParts(keyword) {
+  const key = String(keyword || '').toLowerCase();
+  let parts = KEYWORD_PARTS_CACHE.get(key);
+  if (!parts) {
+    parts = key.split(/[-_]+/).filter(Boolean);
+    KEYWORD_PARTS_CACHE.set(key, parts);
+  }
+  return parts;
+}
+
+/** 关键词按 token 序列匹配：既支持单词 wps，也支持多段词 sf-express */
+function tokenSequenceMatch(tokens, keyword) {
+  const parts = keywordParts(keyword);
+  if (!parts.length) return false;
+  if (parts.length === 1) return tokens.includes(parts[0]);
+  for (let i = 0; i + parts.length <= tokens.length; i += 1) {
+    let matched = true;
+    for (let j = 0; j < parts.length; j += 1) {
+      if (tokens[i + j] !== parts[j]) {
+        matched = false;
+        break;
+      }
+    }
+    if (matched) return true;
+  }
+  return false;
+}
+
 /**
  * 计算候选品牌：优先返回主域名匹配到关键词的品牌。
  * 官方域名直接标记 official，后续跳过品牌仿冒类命中。
+ * allowWeak 为真时才启用通用英文词（如 edge、pan、meeting）匹配，避免普通域名误报。
  */
-export function matchBrands(host) {
+export function matchBrands(host, { allowWeak = false } = {}) {
   const tokens = hostTokens(host);
   const matches = [];
   for (const brand of BRANDS) {
     const official = brand.official.some((domain) => matchesHost(host, domain));
-    const hit = brand.keywords.some((keyword) => tokens.includes(keyword));
+    const strongHit = (brand.keywords || []).some((keyword) => tokenSequenceMatch(tokens, keyword));
+    const weakKeyword = !strongHit && allowWeak
+      ? (brand.weakKeywords || []).find((keyword) => tokenSequenceMatch(tokens, keyword)) || ''
+      : '';
+    const hit = strongHit || Boolean(weakKeyword);
     if (official || hit) {
-      matches.push({ brand, official, hit });
+      matches.push({ brand, official, hit, weak: Boolean(weakKeyword), strong: strongHit, weakKeyword });
     }
   }
   return matches;
@@ -217,10 +291,11 @@ function skeleton(value) {
 
 /** 单个域名标签是否近似某品牌词：少/多一个字母、重复字母或字符混淆 */
 function looksLikeTypoBrand(label, keywords) {
-  if (label.length < 4) return '';
+  // 至少 5 个字符才做编辑距离比较，避免 dark/diet/edgy 这类普通英文词被误判
+  if (label.length < 5) return '';
   const normalized = skeleton(label);
   for (const keyword of keywords) {
-    if (keyword.length < 4) continue;
+    if (keyword.length < 5) continue;
     if (label === keyword) continue;
     if (normalized === skeleton(keyword)) return keyword;
     const diff = Math.abs(label.length - keyword.length);
@@ -268,17 +343,52 @@ function decodeUrlForText(url) {
   return decoded.toLowerCase();
 }
 
-/** 提取被 query 包裹的二级链接（如 ?url=https://...），返回解码后的目标地址 */
+/** 提取被 query/hash 包裹的二级链接（如 ?url=https://...），返回规范化后的目标地址 */
 export function unwrapNestedUrl(rawUrl) {
   try {
     const parsed = new URL(cleanUrlInput(rawUrl));
-    for (const name of ['url', 'u', 'target', 'to', 'redirect', 'redirect_url', 'link']) {
+    const texts = [];
+    for (const name of ['url', 'u', 'target', 'to', 'redirect', 'redirect_url', 'link', 'goto']) {
       const value = parsed.searchParams.get(name);
-      if (value && /^https?:\/\//i.test(value)) return value;
+      if (value) texts.push(value);
     }
-    const decoded = decodeURIComponent(parsed.href);
-    const match = decoded.match(/https?:\/\/[^\s"'<>]+/i);
-    if (match && match[0] !== parsed.href) return match[0];
+    for (const value of parsed.searchParams.values()) texts.push(value);
+    const rawRest = `${parsed.pathname}${parsed.search}${parsed.hash}`;
+    try {
+      texts.push(decodeURIComponent(rawRest));
+    } catch {
+      texts.push(rawRest);
+    }
+    if (parsed.hash) {
+      const hash = parsed.hash.slice(1);
+      try {
+        texts.push(decodeURIComponent(hash));
+      } catch {
+        texts.push(hash);
+      }
+    }
+
+    for (const item of texts) {
+      let candidate = String(item || '').trim();
+      if (!/https?:\/\//i.test(candidate) && /%3a%2f%2f/i.test(candidate)) {
+        try {
+          candidate = decodeURIComponent(candidate);
+        } catch {
+          // 保持原值继续尝试
+        }
+      }
+      const match = candidate.match(/https?:\/\/[^\s"'<>]+/i);
+      if (!match) continue;
+      try {
+        const nested = new URL(match[0]);
+        if (!['http:', 'https:'].includes(nested.protocol) || !nested.hostname) continue;
+        // 不把外层链接自身当成内嵌目标
+        if (nested.href === parsed.href) continue;
+        return nested.href;
+      } catch {
+        continue;
+      }
+    }
   } catch {
     // 忽略非法地址
   }
@@ -290,10 +400,26 @@ function pushHit(hits, id, title, weight, detail, category) {
   hits.push({ id, title, weight, detail, category });
 }
 
+/** 通用品牌词只有落在下载/安装语境里才算仿冒证据 */
+function hasWeakBrandContext(url, host, tokens) {
+  const ext = fileExtension(String(url.pathname || ''));
+  if (EXECUTABLE_EXTS.includes(ext) || ARCHIVE_EXTS.includes(ext)) return true;
+  if (matchDownloadWords(decodeUrlForText(url)).length) return true;
+  if (tokens.some((token) => WEAK_CONTEXT_TOKENS.has(token))) return true;
+  for (const tld of SUSPICIOUS_TLDS) {
+    if (host === tld || host.endsWith(`.${tld}`)) return true;
+  }
+  if (/-/.test(host) && tokens.some((token) => /^\d{2,4}$/.test(token))) return true;
+  return false;
+}
+
 function analyzeDomain(url, rawInput, hits) {
   const host = normalizeHost(url.hostname);
   const tokens = hostTokens(host);
-  const brandMatches = matchBrands(host);
+  const hasWeakToken = tokens.some((token) => WEAK_BRAND_TOKENS.has(token));
+  const brandMatches = matchBrands(host, {
+    allowWeak: hasWeakToken && hasWeakBrandContext(url, host, tokens)
+  });
   const officialOnly = brandMatches.some((item) => item.official);
 
   let hostHasZeroWidth = false;
@@ -326,7 +452,7 @@ function analyzeDomain(url, rawInput, hits) {
   }
 
   if (url.username || url.password) {
-    pushHit(hits, 'userinfo', '地址包含登录凭据', 22, 'URL 中带 user:pass 形式的凭据信息，常被用来伪装真实主机', 'domain');
+    pushHit(hits, 'userinfo', '地址包含 @ 凭据伪装', 34, 'URL 中 @ 前的内容只是用户名，真实主机是 @ 之后的域名，常被用来伪装成品牌官网', 'domain');
   }
 
   // 后缀与其他域名形态
@@ -348,43 +474,64 @@ function analyzeDomain(url, rawInput, hits) {
   if ((registrable.match(/-/g) || []).length >= 2) {
     pushHit(hits, 'many-hyphens', '域名包含多个连字符', 8, '连字符过多的域名看起来像拼接出来的下载站', 'domain');
   }
-  if (/(^|[-.])www[-.]/.test(host) || labels[0] === 'www2' || labels[0] === 'www-') {
-    pushHit(hits, 'fake-www', '域名伪装成 www 前缀', 16, '把 www- 当成域名的一部分，容易让用户误以为是官网', 'domain');
+  // 只针对 www-xxx、www2、xxx-www 这类把 www 当域名一部分的形态，正常 www.example 不命中
+  const fakeWww = /^www[-_]\S/.test(labels[0] || '')
+    || /^www\d+$/.test(labels[0] || '')
+    || labels.slice(0, -2).some((label) => /[-_]www(?:[-_]|$)/.test(label));
+  if (fakeWww) {
+    pushHit(hits, 'fake-www', '域名伪装成 www 前缀', 16, '把 www- 或 www2 当成域名的一部分，容易让用户误以为是官网', 'domain');
   }
 
   // 品牌仿冒：非官方域名里出现品牌 token
   if (!officialOnly) {
+    const brandIds = new Set();
     for (const item of brandMatches) {
       if (item.official) continue;
       const brand = item.brand;
+      brandIds.add(brand.id);
       pushHit(
         hits,
         `brand-${brand.id}`,
         `疑似冒充「${brand.name}」官网`,
-        item.hit ? 34 : 20,
-        `域名包含 ${brand.name} 相关词，但不在该品牌官方域名内，请核对官网入口`,
+        item.weak ? 20 : 34,
+        item.weak
+          ? `域名在下载/安装语境下出现 ${brand.name} 通用词，但不在该品牌官方域名内，请核对官网入口`
+          : `域名包含 ${brand.name} 相关词，但不在该品牌官方域名内，请核对官网入口`,
         'brand'
       );
     }
 
-    if (brandMatches.some((item) => !item.official)) {
-      for (const label of labels) {
-        for (const brand of BRANDS) {
-          const keyword = brand.keywords.find((word) => decoratedBrandToken(label, word));
-          if (!keyword) continue;
-          pushHit(hits, `decorated-${brand.id}`, '品牌词拼接下载站特征', 16, `域名标签 ${label} 由品牌词与下载/年份等词拼接而成`, 'brand');
-          break;
+    // 品牌词与数字/下载词拼接（如 wpscn、wpsdownload、chrome-download），遍历标签与 token
+    const segments = Array.from(new Set([...labels, ...tokens]));
+    for (const segment of segments) {
+      for (const brand of BRANDS) {
+        const keyword = (brand.keywords || []).find((word) => decoratedBrandToken(segment, word));
+        if (!keyword) continue;
+        if (!brandIds.has(brand.id)) {
+          pushHit(
+            hits,
+            `brand-${brand.id}`,
+            `疑似冒充「${brand.name}」官网`,
+            20,
+            `域名标签 ${segment} 使用品牌词拼接形态，但不在该品牌官方域名内，请核对官网入口`,
+            'brand'
+          );
+          brandIds.add(brand.id);
         }
+        pushHit(hits, `decorated-${brand.id}`, '品牌词拼接下载站特征', 16, `域名标签 ${segment} 由品牌词与下载/年份等词拼接而成`, 'brand');
+        break;
       }
-    } else {
-      // 没有直接命中品牌词时，检查常见混淆拼写，如 wps -> wps? 或 chrome -> chr0me
-      for (const label of labels) {
-        for (const brand of BRANDS) {
-          const typo = looksLikeTypoBrand(label, brand.keywords);
-          if (!typo) continue;
-          pushHit(hits, `typo-${brand.id}`, `域名近似「${brand.name}」的拼写`, 22, `标签 ${label} 与品牌词 ${typo} 仅差一个字符，疑似刻意混淆`, 'brand');
-          break;
-        }
+    }
+
+    // 未直接命中品牌词时，检查常见混淆拼写，如 chrome -> chr0me
+    for (const segment of segments) {
+      for (const brand of BRANDS) {
+        if (brandIds.has(brand.id)) continue;
+        const typo = looksLikeTypoBrand(segment, brand.keywords || []);
+        if (!typo) continue;
+        pushHit(hits, `typo-${brand.id}`, `域名近似「${brand.name}」的拼写`, 22, `标签 ${segment} 与品牌词 ${typo} 仅差一个字符，疑似刻意混淆`, 'brand');
+        brandIds.add(brand.id);
+        break;
       }
     }
   }
@@ -411,7 +558,7 @@ function analyzePathAndQuery(url, hits) {
     }
   }
 
-  const downloadHit = DOWNLOAD_WORDS.filter((word) => fullText.includes(word)).slice(0, 3);
+  const downloadHit = matchDownloadWords(fullText).slice(0, 3);
   if (downloadHit.length) {
     pushHit(hits, 'download-words', '包含下载或安装诱导词', 10, `路径或参数中出现「${downloadHit.join('、')}」`, 'path');
   }
@@ -480,12 +627,23 @@ export function analyzeUrl(rawInput, { allowRedirectExpand = true } = {}) {
   let finalUrl = parsed;
   let resolvedFrom = '';
   if (redirect?.target) {
-    finalUrl = new URL(redirect.target);
-    resolvedFrom = parsed.href;
-  } else if (unwrapped) {
     try {
-      finalUrl = new URL(unwrapped);
-      resolvedFrom = parsed.href;
+      const candidate = new URL(redirect.target);
+      if (['http:', 'https:'].includes(candidate.protocol) && candidate.hostname) {
+        finalUrl = candidate;
+        resolvedFrom = parsed.href;
+      }
+    } catch {
+      // 解码结果畸形时按原始跳转地址继续分析，避免整批结果中断
+    }
+  }
+  if (!resolvedFrom && unwrapped) {
+    try {
+      const candidate = new URL(unwrapped);
+      if (['http:', 'https:'].includes(candidate.protocol) && candidate.hostname) {
+        finalUrl = candidate;
+        resolvedFrom = parsed.href;
+      }
     } catch {
       finalUrl = parsed;
     }
@@ -536,6 +694,75 @@ export function analyzeUrl(rawInput, { allowRedirectExpand = true } = {}) {
   };
 }
 
+const PAGE_BRAND_KEYWORD_SKIP = new Set(['microsoft', 'tencent', 'alibaba']);
+
+function escapeRegExp(text) {
+  return String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+const ASCII_WORD_REGEX_CACHE = new Map();
+
+function includesAsciiWord(text, word) {
+  if (!word) return false;
+  if (/^[a-z0-9]+$/i.test(word)) {
+    const key = word.toLowerCase();
+    let regex = ASCII_WORD_REGEX_CACHE.get(key);
+    if (!regex) {
+      regex = new RegExp(`(^|[^a-z0-9])${escapeRegExp(word)}([^a-z0-9]|$)`, 'i');
+      ASCII_WORD_REGEX_CACHE.set(key, regex);
+    }
+    return regex.test(text);
+  }
+  return text.toLowerCase().includes(String(word).toLowerCase());
+}
+
+/** 页面文本里的品牌识别：中文名直接匹配，英文按词边界匹配，generic 词与厂商词不参与 */
+function findPageBrand(combined) {
+  const lowered = combined.toLowerCase();
+  for (const brand of BRANDS) {
+    const names = [];
+    for (const part of String(brand.name).split('/')) {
+      const trimmed = part.trim();
+      if (trimmed) names.push(trimmed);
+    }
+    names.push(brand.name);
+    for (const name of names) {
+      if (name.length < 2) continue;
+      if (/[^\x00-\x7f]/.test(name)) {
+        if (lowered.includes(name.toLowerCase())) return brand;
+      } else if (includesAsciiWord(combined, name)) {
+        return brand;
+      }
+    }
+    for (const word of brand.keywords || []) {
+      if (word.length < 4 || PAGE_BRAND_KEYWORD_SKIP.has(word.toLowerCase())) continue;
+      if (/[^\x00-\x7f]/.test(word)) {
+        if (lowered.includes(word.toLowerCase())) return brand;
+      } else if (includesAsciiWord(combined, word)) {
+        return brand;
+      }
+    }
+  }
+  return null;
+}
+
+/** 页面诱导话术按危险级别累计权重，最多返回 4 条 */
+function findLurePhrases(combined) {
+  const lowered = combined.toLowerCase();
+  const found = [];
+  const seen = new Set();
+  for (const group of LURE_GROUPS) {
+    for (const phrase of group.phrases) {
+      if (seen.has(phrase)) continue;
+      if (!lowered.includes(phrase.toLowerCase())) continue;
+      seen.add(phrase);
+      found.push({ phrase, weight: group.weight });
+      if (found.length >= 4) return found;
+    }
+  }
+  return found;
+}
+
 /**
  * 分析页面特征（由后台脚本注入提取，只传结构化摘要，不上传整页文本）。
  * features: { url, title, text, links: [{ href, text }], scripts: [src], metaRefresh: [url] }
@@ -552,10 +779,7 @@ export function analyzePageFeatures(features = {}) {
   const combined = `${title}\n${text}`;
 
   if (!official) {
-    const brandInText = BRANDS.find((brand) => {
-      const words = [brand.name, ...brand.keywords];
-      return words.some((word) => word.length >= 2 && combined.toLowerCase().includes(word.toLowerCase()));
-    });
+    const brandInText = findPageBrand(combined);
     if (brandInText) {
       pushHit(hits, 'page-brand', `页面内容提及「${brandInText.name}」`, 22, '非官方域名的页面标题或正文使用品牌名称，可能是仿冒官网或下载页', 'page');
     }
@@ -564,9 +788,16 @@ export function analyzePageFeatures(features = {}) {
     }
   }
 
-  const lureHits = LURE_PHRASES.filter((phrase) => combined.includes(phrase)).slice(0, 4);
-  for (const phrase of lureHits) {
-    pushHit(hits, `lure-${phrase}`, `出现诱导话术「${phrase}」`, 12, '要求关闭防护、添加信任或加群解压，是木马投递页的常见话术', 'page');
+  const lureHits = findLurePhrases(combined);
+  for (const item of lureHits) {
+    pushHit(
+      hits,
+      `lure-${item.phrase}`,
+      `出现诱导话术「${item.phrase}」`,
+      item.weight,
+      '要求关闭防护、添加信任或加群解压，是木马投递页的常见话术',
+      'page'
+    );
   }
 
   const links = Array.isArray(features.links) ? features.links.slice(0, 200) : [];
