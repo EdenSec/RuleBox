@@ -10,6 +10,7 @@
   <!-- 笔记里的图片查看器与 GitHub 页内查看器共用同一套灯箱样式，避免两处观感不一致 -->
   <link rel="stylesheet" href="../content/github-image-preview.css">
   <link rel="stylesheet" href="popup.css">
+  <link rel="stylesheet" href="../shared/guide-browser.css">
 </head>
 <body>
   <div class="rb-app">
@@ -224,12 +225,14 @@
             <select id="ai-platform" class="rb-select rb-select--sm" aria-label="目标平台"></select>
           </label>
           <label class="rb-select-wrap">
-            <span class="rb-select-label">模型</span>
+            <span class="rb-select-label">档案</span>
             <select id="ai-profile" class="rb-select rb-select--sm" aria-label="切换模型档案"
               title="切换模型档案，管理请到设置 → AI"></select>
           </label>
-          <span id="ai-status" class="rb-ai-status" data-state="off">未启用</span>
-          <button id="ai-clear" class="rb-btn rb-btn--ghost rb-btn--sm" type="button">清空对话</button>
+          <div class="rb-ai-summary">
+            <span id="ai-status" class="rb-ai-status" data-state="off">未启用</span>
+            <button id="ai-clear" class="rb-btn rb-btn--ghost rb-btn--sm" type="button">清空对话</button>
+          </div>
         </div>
 
         <div id="ai-config-notice" class="rb-ai-notice" hidden>
@@ -247,7 +250,7 @@
                 aria-label="提示词场景"></select>
             </label>
             <button id="ai-guide" type="button" class="rb-btn rb-btn--sm"
-              title="查平台术语、运算符或文档出处。只查本地资料，不调用模型。留空可看目录。">本地查资料</button>
+              title="浏览内置资料，不调用 AI。输入问题后可直接在本地查阅。">本地资料库</button>
           </div>
           <div id="ai-prompts" class="rb-prompt-list"></div>
         </div>

@@ -27,7 +27,7 @@ export function mountOverlay(dialog) {
   };
 
   const onKeydown = (event) => {
-    if (event.key !== 'Escape') return;
+    if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return;
     const overlays = document.querySelectorAll('.rb-overlay');
     if (overlays[overlays.length - 1] !== overlay) return;
     event.preventDefault();

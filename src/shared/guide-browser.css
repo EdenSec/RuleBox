@@ -1,0 +1,145 @@
+/* 资料目录在面板和设置页共用。固定筛选栏，只有结果列表滚动。 */
+.rb-guide {
+  height: min(620px, 86vh);
+  min-height: 0;
+}
+
+.rb-guide .rb-dialog-head > span,
+.rb-guide-meta,
+.rb-guide-source {
+  color: var(--rb-fg-muted);
+  font-size: 11px;
+}
+
+.rb-guide .rb-dialog-head > span {
+  margin-right: auto;
+}
+
+.rb-guide-filters {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: 8px;
+  padding: 12px 14px 0;
+}
+
+.rb-guide-filters > .rb-select,
+.rb-guide-filters > .rb-input {
+  min-width: 0;
+  width: 100%;
+  max-width: none;
+  padding: 6px 8px;
+  font-size: 12px;
+}
+
+.rb-guide-meta,
+.rb-guide-source {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+
+.rb-guide-meta {
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--rb-border);
+}
+
+.rb-guide-results {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--rb-bg);
+  flex: 1;
+}
+
+.rb-guide-entry {
+  border-bottom: 1px solid var(--rb-border);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.rb-guide-entry summary {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 11px 14px;
+  cursor: pointer;
+  list-style: none;
+  outline-offset: -3px;
+}
+
+.rb-guide-entry summary:hover {
+  background: var(--rb-bg-hover);
+}
+
+.rb-guide-entry:not([open]) .rb-icon {
+  transform: rotate(-90deg);
+  color: var(--rb-fg-muted);
+}
+
+.rb-guide-entry[open] {
+  background: var(--rb-bg-elev);
+}
+
+.rb-guide-entry[open] summary {
+  font-weight: 600;
+}
+
+.rb-guide-official,
+.rb-guide-pending {
+  color: var(--rb-accent);
+  font-size: 11px;
+  font-weight: 400;
+}
+
+.rb-guide-pending {
+  color: var(--rb-warn);
+}
+
+.rb-guide-entry p {
+  margin: 0;
+  padding: 0 14px 0 36px;
+  line-height: 1.75;
+}
+
+.rb-guide-source {
+  padding: 8px 14px 12px 36px;
+}
+
+.rb-guide-source a {
+  color: var(--rb-info);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+/* AI 面板给两个下拉各留半行。避免长模型名把「清空对话」单独挤到下一行。 */
+.rb-ai-toolbar {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) minmax(0, 1.3fr);
+}
+
+.rb-ai-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.rb-ai-toolbar .rb-select {
+  text-overflow: ellipsis;
+}
+
+.rb-ai-toolbar .rb-ai-status {
+  text-align: left;
+}
+
+@media (max-width: 620px) {
+  .rb-ai-toolbar {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    row-gap: 3px;
+  }
+
+  .rb-ai-summary {
+    grid-column: 1 / -1;
+  }
+}

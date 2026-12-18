@@ -38,6 +38,7 @@ import { applyTheme, nextTheme, themeMeta } from './theme.js';
 import { toast, confirmDialog, badge, itemKey } from './components.js';
 import { icon } from './icons.js';
 import { openFormDialog, openInfoDialog } from './form-dialog.js';
+import { loadPlatformGuide, openGuideBrowser } from './guide-browser.js';
 import { openItemDialog } from './item-dialog.js';
 
 const hasChrome = typeof chrome !== 'undefined';
@@ -1338,7 +1339,10 @@ function openShortcutsDialog() {
     [`${modKey} + K`, '聚焦搜索框'],
     [`${modKey} + 1`, '切换到语法库'],
     [`${modKey} + 2`, '切换到 Payload'],
-    [`${modKey} + 3`, '切换到 AI 助手'],
+    [`${modKey} + 3`, '切换到聚合查询'],
+    [`${modKey} + 4`, '切换到 AI 助手'],
+    [`${modKey} + 5`, '切换到翻译'],
+    [`${modKey} + 6`, '切换到工具'],
     [`${modKey} + Enter`, '在 AI 输入框中发送消息'],
     ['Esc', '关闭弹窗 / 清空搜索框']
   ];
@@ -1900,7 +1904,23 @@ async function flushAiDrafts() {
   await flushProfileForm();
 }
 
+async function bindGuideBrowser() {
+  const catalog = await loadPlatformGuide();
+  const summary = $('#ai-guide-summary');
+  if (!catalog) {
+    summary.textContent = '平台资料加载失败，请重新加载扩展。普通对话仍可使用。';
+    return;
+  }
+  const total = catalog.records.length;
+  const verified = catalog.records.filter((row) => row.source).length;
+  summary.textContent = `快照 ${catalog.reviewedOn} · ${Object.keys(catalog.platforms).length} 个平台 · ${total} 条资料（${verified} 条有官方出处，${total - verified} 条摘录待复核）`;
+  const button = $('#btn-ai-guide');
+  button.disabled = false;
+  button.addEventListener('click', () => openGuideBrowser(catalog));
+}
+
 function bindAi() {
+  void bindGuideBrowser();
   $('#opt-ai-enabled').addEventListener('change', async () => {
     const checked = $('#opt-ai-enabled').checked;
     const saved = await updateSettings((draft) => {

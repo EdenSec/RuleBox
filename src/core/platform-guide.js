@@ -2,13 +2,13 @@
  * 只读的资料检索。调用方负责加载随包目录，核心逻辑不依赖 DOM、扩展权限或远程服务。
  * 模型只选条目编号。正文、可信程度和链接均由同一份目录生成。
  */
-const COMMAND = /^\/docs(?:\s+|$)/i;
+const COMMAND = /^\/docs(?:\s+|:\s*|(?=\p{Script=Han})|$)/iu;
 const EXPLAIN = /什么是|是什么|是啥|什么意思|有何|有什么不同|区别|差异|对比|比较一下|含义|释义|解释|怎么理解|如何理解|说明|区分|为什么|多久|多少天|如何计算|代表|文档|帮助|是否|支持吗|怎么读|如何读|敏感吗|what (?:is|are)|explain|meaning|difference/i;
 const DOCUMENT = /语法|运算符|文档|说明书|字段|规则|语义|逻辑|帮助中心|查询语言|[a-z_]+\s*(?:是什么意思|的含义)/i;
 const SYMBOLS = /!==|!=|==|=|&&|\|\|/g;
 
 export function isGuideCommand(question) {
-  return COMMAND.test(String(question || '').trim());
+  return COMMAND.test(normalize(question));
 }
 
 export function validateGuide(catalog) {
@@ -42,6 +42,29 @@ function normalize(text) {
   return String(text ?? '').normalize('NFKC').trim().toLowerCase();
 }
 
+/** 空的本地查阅、单独的 /docs 或仅有平台名时打开目录，绝不构造一轮空对话。 */
+export function guideDirectoryScope(catalog, { question, platformId = 'all', local = false }) {
+  if (!local && !isGuideCommand(question)) return null;
+  const term = normalize(question).replace(COMMAND, '');
+  const platforms = catalog?.platforms || {};
+  if (!term) return Object.hasOwn(platforms, platformId) ? platformId : 'all';
+  return Object.keys(platforms).find((id) => {
+    const { name, aliases } = platforms[id];
+    return [name, ...aliases].some((word) => normalize(word) === term);
+  }) ?? null;
+}
+
+/** 目录支持平台别名与关键词组合，和自动问答的意图判断分开。 */
+export function filterGuideRecords(catalog, platformId, query) {
+  const words = normalize(query).split(/\s+/).filter(Boolean);
+  return catalog.records.filter((row) => {
+    if (platformId !== 'all' && platformId !== row.platform) return false;
+    const { name, aliases } = catalog.platforms[row.platform];
+    const text = normalize([name, ...aliases, row.title, ...row.terms, row.answer].join(' '));
+    return words.every((word) => /^[=!&|]+$/.test(word) ? contains(text, word) : text.includes(word));
+  });
+}
+
 // 英文词按边界匹配，避免 or 命中 monitor、page 命中 page_size。
 function contains(text, term) {
   const word = normalize(term);
@@ -71,7 +94,7 @@ function emptyResult(message) {
 export function lookupGuide(catalog, { question, platformId = 'all', local = false }) {
   const input = String(question ?? '').trim();
   const explicit = local || isGuideCommand(input);
-  const text = normalize(input.replace(COMMAND, ''));
+  const text = normalize(input).replace(COMMAND, '');
   // 只路由概念问题，避免把翻译、写作或已有的生成请求误判成查词。
   if (!explicit && /(?:翻译成|翻译以下|帮我写|写一篇|写一段|生成一|生成语法|改写为|总结这|翻译这)/.test(text)) return null;
   const explain = EXPLAIN.test(text);

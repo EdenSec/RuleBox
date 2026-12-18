@@ -34,7 +34,8 @@ import {
   getHidden,
   setHidden
 } from '../core/storage.js';
-import { answerGuide, guideLinks, isGuideCommand, lookupGuide, validateGuide } from '../core/platform-guide.js';
+import { answerGuide, guideDirectoryScope, guideLinks, isGuideCommand, lookupGuide } from '../core/platform-guide.js';
+import { guideSourceLink, loadPlatformGuide, openGuideBrowser } from './guide-browser.js';
 import { requestAI, AIError, getActiveProfile } from '../core/ai-client.js';
 import {
   MAX_INPUT_CHARS,
@@ -3037,28 +3038,8 @@ function openCyberWithQuery(providerId, code) {
 /* AI 助手                                                             */
 /* ------------------------------------------------------------------ */
 
-async function loadPlatformGuide() {
-  try {
-    const url = new URL('../../skills/rulebox-platform-guide/references/catalog.json', import.meta.url);
-    const response = await fetch(url, { credentials: 'omit', redirect: 'error' });
-    if (!response.ok) return null;
-    return validateGuide(await response.json());
-  } catch {
-    // 资料包缺失时保留其他面板功能，明确的本地查阅请求不外发。
-    return null;
-  }
-}
-
 function bindAi() {
   const select = $('#ai-platform');
-  const options = [
-    el('option', { text: '通用（不限定平台）', attrs: { value: 'all' } }),
-    ...state.data.platforms.map((platform) =>
-      el('option', { text: `${platform.name} 语法`, attrs: { value: platform.id } })
-    )
-  ];
-  select.replaceChildren(...options);
-  select.value = state.ai.platform;
   select.addEventListener('change', () => {
     state.ai.platform = select.value;
     updateAiStatus();
@@ -3078,6 +3059,7 @@ function bindAi() {
           draft.ai.activeProfileId = id;
           return draft;
         });
+        renderAiProfileSelect();
         updateAiStatus();
         const profile = getActiveProfile(state.settings);
         if (profile) toast(`已切换到 ${profile.name} · ${profile.model || '未选择模型'}`, 'success', 1600);
@@ -3113,12 +3095,30 @@ function bindAi() {
 
   const form = $('#ai-form');
   const input = $('#ai-input');
+  const guideButton = $('#ai-guide');
+  const guideLabel = el('span');
+  guideButton.replaceChildren(icon('book'), guideLabel);
 
   const resize = () => {
     input.style.height = 'auto';
     input.style.height = `${Math.min(140, input.scrollHeight)}px`;
   };
-  input.addEventListener('input', resize);
+  const updateGuideButton = () => {
+    const question = input.value.trim();
+    const directory = guideDirectoryScope(state.ai.guide, { question, local: true }) !== null;
+    guideLabel.textContent = directory ? '本地资料库' : '本地查资料';
+    guideButton.title = directory
+      ? '浏览平台术语和出处。输入问题后可直接查阅，不调用 AI。'
+      : '只用内置资料回答当前问题，不调用 AI，不消耗额度。';
+    if (directory) guideButton.setAttribute('aria-haspopup', 'dialog');
+    else guideButton.removeAttribute('aria-haspopup');
+  };
+  updateGuideButton();
+  input.addEventListener('input', () => {
+    resize();
+    updateGuideButton();
+    if (state.tab === 'ai') renderFooter();
+  });
   input.addEventListener('keydown', (event) => {
     // 输入法组词过程中的按键一律放行：此时 Enter 是在选词，不是提交
     if (event.isComposing || event.keyCode === 229) return;
@@ -3130,9 +3130,20 @@ function bindAi() {
 
   function submitQuestion(local) {
     if (state.ai.busy) return;
-    const question = input.value.trim() || (local ? '/docs' : '');
+    const question = input.value.trim();
+    const request = { question, platformId: state.ai.platform, local };
+    const scope = guideDirectoryScope(state.ai.guide, request);
+    if (scope !== null) {
+      // 点击浏览不改草稿。显式提交的目录命令已处理，不留在输入框里。
+      if (!local && state.ai.guide) {
+        input.value = '';
+        input.dispatchEvent(new Event('input'));
+      }
+      openGuideBrowser(state.ai.guide, scope);
+      return;
+    }
     if (!question) return;
-    const guide = lookupGuide(state.ai.guide, { question, platformId: state.ai.platform, local });
+    const guide = lookupGuide(state.ai.guide, request);
     const readiness = aiReadiness();
     if (!guide && !readiness.ready) {
       renderAiConfigNotice(readiness);
@@ -3141,12 +3152,12 @@ function bindAi() {
       return;
     }
     input.value = '';
-    resize();
+    input.dispatchEvent(new Event('input'));
     const useModel = readiness.ready && !local && !isGuideCommand(question);
     void sendAi(question, guide, useModel);
   }
 
-  $('#ai-guide').addEventListener('click', () => submitQuestion(true));
+  guideButton.addEventListener('click', () => submitQuestion(true));
   form.addEventListener('submit', (event) => {
     event.preventDefault();
     submitQuestion(false);
@@ -3215,20 +3226,24 @@ function aiReadiness() {
       notice: `AI 档案「${profile.name}」还没有填写 API Key。`
     };
   }
-  return { ready: true, status: `${profile.name} · ${profile.model}`, state: 'ok', notice: '' };
+  return { ready: true, status: `模型 · ${profile.model || '未选择模型'}`, state: 'ok', notice: '' };
 }
 
 function updateAiStatus() {
+  const select = $('#ai-platform');
+  state.ai.platform = syncFilterSelect(select, state.data.platforms, { allLabel: '通用', value: state.ai.platform });
+  select.title = state.ai.platform === 'all' ? '通用（不限定平台）' : select.selectedOptions[0].text;
   const node = $('#ai-status');
   if (!node) return;
   const readiness = aiReadiness();
   node.textContent = readiness.status;
+  node.title = readiness.status;
   node.dataset.state = readiness.state;
   renderAiConfigNotice(readiness);
 }
 
 /**
- * 模型下拉：展示「档案名 · 模型」，未填 Key 的档案追加提示。
+ * 选择档案后，当前模型单独显示在状态行。同名档案在菜单中补充模型名。
  * 选项只在设置变化时重建，避免切换后焦点与展开状态被重置。
  */
 function renderAiProfileSelect() {
@@ -3246,17 +3261,19 @@ function renderAiProfileSelect() {
   }
 
   select.disabled = false;
-  select.title = '切换模型档案，管理请到设置 → AI';
   select.replaceChildren(...profiles.map((profile) => {
     const model = profile.model || '未选择模型';
+    const duplicate = profiles.some((other) => other.id !== profile.id && other.name === profile.name);
     // Ollama 本地模型不需要 Key，只有云端供应商才提示未填
     const needKey = !profile.apiKey && profile.providerId !== 'ollama';
     return el('option', {
-      text: `${profile.name} · ${model}${needKey ? '（未填 Key）' : ''}`,
-      attrs: { value: profile.id }
+      text: profile.name + (duplicate ? ' · ' + model : '') + (needKey ? '（未填 Key）' : ''),
+      attrs: { value: profile.id, title: model }
     });
   }));
   select.value = ai.activeProfileId || profiles[0].id;
+  const active = getActiveProfile(state.settings);
+  select.title = active ? `${active.name} · ${active.model || '未选择模型'}` : '切换模型档案';
 }
 
 /**
@@ -3444,7 +3461,7 @@ function aiWelcome() {
   const platform = platformId === 'all' ? null : state.data.platformMap.get(platformId);
   const examples = AI_EXAMPLES[platformId] || AI_EXAMPLES.all;
   const steps = [
-    '输入“Shodan 的 Banner 是什么？”点「本地查资料」可离线查阅。直接发送时，模型可帮你选取资料。',
+    '点「本地资料库」浏览目录。输入“Shodan 的 Banner 是什么？”后，点「本地查资料」离线查阅，点「发送」可让 AI 选取资料。',
     '在上方选择目标平台，AI 会按该平台的字段与运算符生成语句。',
     '用一句话描述需求；已知的域名、IP、端口、关键词请直接写出来，生成结果会直接使用这些值。',
     '复制代码块到平台验证；字段无法确认时 AI 会标注“需在平台确认”，不要直接当成有效语法。'
@@ -3497,12 +3514,7 @@ function aiMessageNode(message) {
 
   const guide = Array.isArray(message.guideIds);
   const sources = guide && !isUser ? guideLinks(state.ai.guide, message.guideIds) : [];
-  for (const { url, label } of sources) {
-    body.appendChild(el('a', {
-      className: 'rb-ai-text', text: label,
-      attrs: { href: url, target: '_blank', rel: 'noopener noreferrer', referrerpolicy: 'no-referrer' }
-    }));
-  }
+  for (const source of sources) body.appendChild(guideSourceLink(source, 'rb-ai-text'));
 
   // 额度耗尽 / 鉴权失败时给出供应商控制台入口，方便直接充值或换 Key
   const consoleLink = message.error && ['quota', 'auth', 'permission', 'config'].includes(message.errorCode)
@@ -3520,6 +3532,12 @@ function aiMessageNode(message) {
     body,
     !isUser && !message.pending && (message.content || message.error)
       ? el('div', { className: 'rb-ai-actions' }, [
+        guide && !sources.length && state.ai.guide
+          ? el('button', {
+            className: 'rb-btn rb-btn--ghost rb-btn--sm', text: '浏览资料库',
+            attrs: { type: 'button', 'data-action': 'guide-directory', 'aria-haspopup': 'dialog' }
+          })
+          : null,
         message.content
           ? el('button', {
             className: 'rb-btn rb-btn--ghost rb-btn--sm',
@@ -3581,6 +3599,11 @@ function aiCodeBlock(lang, code) {
 async function onAiMessageClick(event) {
   const button = event.target.closest('button[data-action]');
   if (!button) return;
+
+  if (button.dataset.action === 'guide-directory') {
+    openGuideBrowser(state.ai.guide);
+    return;
+  }
 
   if (button.dataset.action === 'copy-code') {
     const ok = await copyText(button.dataset.code || '');
@@ -4558,7 +4581,9 @@ function renderFooter() {
   renderHiddenFooter();
 
   if (state.tab === 'ai') {
-    count.textContent = 'AI 输出仅供辅助，请核对字段后使用';
+    const local = !state.ai.busy && isGuideCommand($('#ai-input').value);
+    const message = local ? '仅查本地资料，不调用 AI' : 'AI 输出仅供辅助，请核对字段后使用';
+    if (count.textContent !== message) count.textContent = message;
     // 生成中把快捷键提示换成“停止”，让用户知道此刻能做什么
     hint.textContent = state.ai.busy ? 'Esc 停止生成' : `${SHORTCUT.send} 发送`;
     return;

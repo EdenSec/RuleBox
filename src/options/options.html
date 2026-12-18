@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="../shared/base.css">
   <link rel="stylesheet" href="../shared/components.css">
   <link rel="stylesheet" href="options.css">
+  <link rel="stylesheet" href="../shared/guide-browser.css">
 </head>
 <body>
   <div class="rb-opt">
@@ -17,7 +18,7 @@
         <span class="rb-opt-logo" aria-hidden="true">&gt;_</span>
         <div class="rb-opt-brand-text">
           <h1>RuleBox 设置</h1>
-          <p>安全语法与 Payload 速取 · 本地优先，密钥不出本机</p>
+          <p>安全语法与 Payload 速取 · 本地优先，按需调用服务</p>
         </div>
       </div>
       <div class="rb-opt-head-actions">
@@ -254,7 +255,7 @@
 
           <div class="rb-card">
             <h3 class="rb-card-title">平台 API Key</h3>
-            <p class="rb-note">密钥写入浏览器本地存储（chrome.storage.local），不会上传到任何服务器，也不会写入导出的配置文件。不同平台语法不完全通用，建议勾选语法对应的平台。</p>
+            <p class="rb-note">密钥保存在浏览器本地，调用时用于对应平台的接口鉴权，导出配置不包含密钥。不同平台语法不完全通用，建议勾选语法对应的平台。</p>
             <div id="opt-cyber-providers" class="rb-cyber-key-list"></div>
           </div>
         </section>
@@ -298,7 +299,7 @@
 
           <div class="rb-card">
             <h3 class="rb-card-title">反查平台 API Key</h3>
-            <p class="rb-note">密钥写入浏览器本地存储（chrome.storage.local），不会上传到 RuleBox 之外，也不会写入导出的配置文件。平台域名由扩展安装时的全站 host 权限覆盖，无需单独授权。</p>
+            <p class="rb-note">密钥保存在浏览器本地，调用时用于对应平台的接口鉴权，导出配置不包含密钥。平台域名由扩展安装时的全站 host 权限覆盖，无需单独授权。</p>
 
             <div class="rb-opt-row">
               <div class="rb-opt-row-main">
@@ -585,7 +586,7 @@
             <div class="rb-opt-row">
               <div class="rb-opt-row-main">
                 <span class="rb-opt-row-title">携带库内写法示例</span>
-                <span class="rb-opt-row-desc">在本地检索最相关的 5 条库内条目作为参考发给模型；不联网，也不发送全库。</span>
+                <span class="rb-opt-row-desc">普通对话时，在本地检索最多 5 条相关示例，随问题发给当前模型。此开关不影响平台资料库。</span>
               </div>
               <label class="rb-switch">
                 <input id="opt-ai-library" type="checkbox" aria-label="携带库内写法示例">
@@ -596,12 +597,23 @@
 
           <div class="rb-card">
             <div class="rb-card-head">
+              <h3 class="rb-card-title">平台资料库 · Skill</h3>
+              <button id="btn-ai-guide" class="rb-btn rb-btn--sm" type="button" aria-haspopup="dialog" disabled>浏览资料库</button>
+            </div>
+            <p id="ai-guide-summary" class="rb-note" role="status">正在读取随扩展安装的资料…</p>
+            <p class="rb-note">点「本地资料库」浏览目录，或输入问题后点「本地查资料」。两种方式都可离线使用，无需配置 AI，不消耗额度。</p>
+            <p class="rb-note">点「发送」时，若识别为单个平台的释义问题，已配置的模型可根据本次问题和最多 3 条候选资料选择条目。释义和出处来自本地快照，使用独立的选条提示词。</p>
+          </div>
+
+          <div class="rb-card">
+            <div class="rb-card-head">
               <h3 class="rb-card-title">系统提示词</h3>
               <span id="ai-system-prompt-state" class="rb-badge">内置默认</span>
             </div>
             <p class="rb-note">
-              这是发给模型的角色与输出规则，修改后对所有 AI 对话生效。平台字段上下文与库内示例会由扩展自动拼接，不需要在这里重复；
-              「禁止编造字段」「授权边界」两条底线要求会始终附加，无法通过修改这里删除。
+              基础提示词和追加要求仅用于普通对话。扩展按上方开关附加平台字段和库内示例。
+              自定义基础提示词时，扩展会补齐防止编造字段和明确授权范围的要求。
+              平台资料库与此处的提示词分开维护，恢复默认不会改变资料内容。
             </p>
             <label class="rb-field rb-field--stack">
               <span class="rb-field-label">
@@ -622,7 +634,7 @@
               <button id="btn-ai-system-reset" class="rb-btn rb-btn--ghost rb-btn--sm" type="button">恢复默认</button>
             </div>
             <p class="rb-note">
-              修改会即时保存到本地浏览器，不会上传；导出配置时会一并导出（API Key 始终置空）。
+              提示词保存在本地，会随普通对话发给当前模型，也会随配置导出。请勿在提示词中填写密钥或其他敏感信息。
             </p>
           </div>
 

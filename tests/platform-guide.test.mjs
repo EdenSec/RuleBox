@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  answerGuide, guideLinks, isGuideCommand, lookupGuide, validateGuide
+  answerGuide, filterGuideRecords, guideDirectoryScope, guideLinks, isGuideCommand, lookupGuide, validateGuide
 } from '../src/core/platform-guide.js';
 import { isRuntimeFile } from '../scripts/privacy-scan.mjs';
 
@@ -11,6 +11,44 @@ const catalog = JSON.parse(readFileSync(new URL('../' + path, import.meta.url), 
 const lookup = (question, platformId = 'all', local = false) =>
   lookupGuide(catalog, { question, platformId, local });
 const ids = (result) => result.records.map(({ id }) => id);
+
+test('资料目录只接管空的本地查阅、单独的命令和明确查阅的平台名称', () => {
+  const scope = (question, local = false, platformId = 'all') =>
+    guideDirectoryScope(catalog, { question, local, platformId });
+  assert.equal(scope(''), null);
+  assert.equal(scope('  ', true), 'all');
+  assert.equal(scope('', true, 'shodan'), 'shodan');
+  assert.equal(scope('/docs', false, 'unknown'), 'all');
+  assert.equal(scope('  /DOCS  ', false, 'google'), 'google');
+  assert.equal(scope('/docs 百度搜索', false, 'google'), 'baidu');
+  assert.equal(scope('／ＤＯＣＳ　谷歌'), 'google');
+  assert.equal(scope('/docs：百度'), 'baidu');
+  assert.equal(scope('/docs谷歌'), 'google');
+  assert.equal(scope('零零信安', true), 'zerozone');
+  assert.equal(scope('谷歌'), null);
+  assert.equal(scope('/docstore'), null);
+  assert.equal(scope('/docs 百度 和 Google'), null);
+  assert.equal(scope('/docs Shodan Banner'), null);
+  assert.equal(scope('Shodan Banner', true), null);
+  assert.equal(guideDirectoryScope(null, { question: '/docs' }), 'all');
+  assert.deepEqual(ids(lookup('／ＤＯＣＳ：Shodan Banner')), ['shodan-banner']);
+});
+
+test('目录筛选可组合平台别名、标题、术语和释义，输入按文本匹配', () => {
+  const find = (query, scope = 'all') => filterGuideRecords(catalog, scope, query).map((row) => row.id);
+  assert.deepEqual(find(''), catalog.records.map((row) => row.id));
+  assert.deepEqual(find('ＳＨＯＤＡＮ 结构化记录'), ['shodan-banner']);
+  assert.deepEqual(find('谷歌 日期范围'), ['google-time']);
+  assert.deepEqual(find('日期范围', 'google'), ['google-time']);
+  assert.deepEqual(find('谷歌', 'baidu'), []);
+  assert.deepEqual(find('.*'), []);
+  assert.deepEqual(find('<em>'), []);
+  assert.ok(find('Banner', 'shodan').includes('shodan-formats'));
+  for (const [id, { aliases }] of Object.entries(catalog.platforms)) {
+    assert.ok(find(aliases[0], id).length > 0);
+    assert.deepEqual(find('   ', id), find(aliases[0], id));
+  }
+});
 
 test('资料包与插件平台编号对齐，发布仅包含审核后的目录', () => {
   assert.equal(validateGuide(catalog), catalog);
