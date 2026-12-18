@@ -111,7 +111,7 @@ export const PROVIDERS = [
     baseUrl: '',
     models: [],
     docs: '',
-    note: '填写任意 OpenAI 兼容端点，需在保存时授权该域名。'
+    note: '填写任意 OpenAI 兼容端点；非官方域名需要在下方勾选确认后才会发送对话内容。'
   }
 ];
 

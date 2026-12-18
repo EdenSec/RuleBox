@@ -33,8 +33,9 @@ src\
 │   ├─ clipboard.js               # 复制格式化（formatCopy：code | markdown | title-code）
 │   ├─ providers.js               # AI 供应商预设（PROVIDERS 数组，6 家预设 + custom，共 7 项）
 │   ├─ search-providers.js        # 测绘平台接入（平台元数据、请求构造、响应归一化、错误脱敏，无 DOM/chrome 依赖）
-│   ├─ ai-client.js               # OpenAI 兼容 Chat Completions 客户端（SSE 流式、testConnection、hasEndpointPermission）
+│   ├─ ai-client.js               # OpenAI 兼容 Chat Completions 客户端（SSE 流式、testConnection、hasEndpointPermission、自定义端点确认）
 │   ├─ logger.js                  # 日志与敏感信息脱敏（mask）
+│   ├─ net-guard.js               # 回环 / 内网地址判断（SW、阅读页、OCR 共用，无 DOM 依赖）
 │   └─ utils.js                    # $、$$、el、uid、clamp、safeParse、debounce、copyText、truncate、sanitizeFilename、isAllowedEndpoint 等
 ├─ data\                          # 内置数据（schema 见第 3 节）
 │   ├─ index.json                 # 数据索引（snippets/payloads 文件路径清单 + version + updated）
@@ -59,10 +60,11 @@ src\
 
 `manifest.json`：
 
-- permissions：`storage`、`clipboardWrite`、`contextMenus`、`sidePanel`、`cookies`、`activeTab`。
-- host_permissions：`https://*/*`、`http://*/*`（Cookie 提取需要读取任意站点，自定义 AI 端点与哈希反查也复用该权限），以及 FOFA / Hunter 鹰图 / Quake / ZoomEye / Shodan / 0.zone / DayDayMap 的 API 域名（聚合查询直接由 SW 发起，端点固定，不接受页面传入 URL）。
-- 全站 host 权限只用于 `chrome.cookies.getAll` 读取当前标签页 Cookie，以及访问用户配置的 AI / 反查端点；扩展不注入内容脚本、不读取页面 DOM。
-- CSP：`script-src 'self'; object-src 'self'; base-uri 'self'`（禁止内联脚本 / eval / 远程代码）。
+- permissions：`storage`、`clipboardWrite`、`contextMenus`、`sidePanel`、`cookies`、`webRequest`、`activeTab`、`scripting`、`alarms`、`offscreen`。
+- content_scripts：`https://github.com/*` 与 `https://gist.github.com/*` 常驻 `image-preview-core.js` / `image-annotate.js` / `github-image-preview.js`（图片预览与标注），只在你点开图片时读取该图片，不读取页面正文、不上传。
+- host_permissions：`https://*/*`、`http://*/*`（Cookie 提取、后台请求、PDF 阅读页、OCR、整页翻译注入需要访问任意站点），以及 FOFA / Hunter 鹰图 / Quake / ZoomEye / Shodan / 0.zone / DayDayMap 的 API 域名（聚合查询直接由 SW 发起，端点固定，不接受页面传入 URL）。
+- 全站 host 权限的实际用途：`chrome.cookies.getAll` 读取当前标签页 Cookie、访问用户配置的 AI / 反查 / 在线翻译端点、按需向当前标签页注入整页翻译脚本、PDF 阅读页读取文档、OCR 读取图片。回环 / 内网地址统一由 `src/core/net-guard.js` 判断：PDF 类型识别直接跳过，阅读页要求用户确认，OCR 仅允许与来源页面同主机。
+- CSP：`script-src 'self' 'wasm-unsafe-eval'; object-src 'self'; base-uri 'self'`（禁止内联脚本 / eval / 远程代码；`wasm-unsafe-eval` 供 PDF.js 等本地 wasm 使用）。
 
 安全实现约定（改动时不得破坏）：
 
@@ -70,6 +72,8 @@ src\
 - **在线翻译外发边界**：只有用户明确把引擎切到 Google / DeepL / LibreTranslate 时，才把待翻译文本发往对应服务（阅读页在首次切换时提示一次，文档本身不上传）；默认仍是本机内置模型。新增在线引擎必须经 `src/core/translate-providers.js` 注册并复用同一错误码体系。
 - 所有外部 / 用户数据一律 `textContent` 渲染（`el()` 构造 DOM），禁止拼 HTML 字符串；仅静态 SVG 用 innerHTML。
 - 自定义 AI 端点仅允许 `https://`（`isAllowedEndpoint` 校验；本机 http 仅放行 localhost）。
+- 自定义 AI 端点除协议校验外，还必须在设置页勾选「确认向该地址发送对话内容」（`profile.endpointConfirmed` 记录 origin，`needsEndpointConfirmation()` 在请求前复核；导出配置会清空该字段）。全站 host 权限会让 `hasEndpointPermission` 恒为 true，**不能把它当作端点白名单**。
+- 整页翻译脚本只在用户点击时按需注入；关闭工具条会向 SW 发 `rb:page-translate-cleanup` 移除注入的 CSS，页面内 MutationObserver 负责补翻 SPA 后续插入的内容。
 - 日志与错误提示必须用 `mask`（`src/core/logger.js`）脱敏，勿在日志或错误文案中输出完整 Key。
 - **已知限制（CWE-598，厂商接口约束）**：FOFA、Hunter 鹰图的公开 API 只接受查询串中的 `key` / `api-key`，Shodan 同样只支持 `key` 查询参数，无法改为请求头；Quake / ZoomEye / DayDayMap / 0.zone 使用请求头或 POST 请求体。因此这三家的 Key 会出现在后台发起的请求 URL 中，属于平台接口设计限制，不是本项目可控项。缓解措施：Key 只存本地、请求只由 Service Worker 发起、日志与错误信息统一脱敏、导出配置剔除 Key；新增平台时优先选择请求头 / 请求体鉴权，禁止在页面侧拼接带 Key 的 URL。排障截图或录屏需自行对 URL 打码。
 - 设置页导入配置有大小上限（`limits.maxImportBytes`，默认 512KB）与条目上限（`maxCustomItems`，默认 500），导入前 `validateConfig` 校验 + 二次确认。
@@ -262,7 +266,7 @@ src\
   - `openMode`：`last`（默认，跟随 `rb.lastTab`）| `fixed`（固定打开 `defaultTab`）；设置页只有一个下拉，选“上次使用”写 `last`，选具体标签页写 `fixed` + `defaultTab`。`mergeSettings` 会校验两者取值。
 - `features`：`sidePanel`、`contextMenu`、`ai`（功能开关，右键菜单 / 侧边栏开关变更后需向 SW 发 `rb:sync` 消息）
 - `search`：`enabled`（聚合查询总开关）、`promptAfterCopy`（复制语法后是否提示一站式查询）、`dedupeExport`（导出结果是否按资产地址去重，默认开启）、`pageSize`（10/20/50）、`lastProviders[]`（上次使用的平台，空数组表示还没有记录，面板会回退到已配置 Key 的平台）、`providers{ <平台ID>: { apiKey } }`（密钥只存本地，导出 / 导入时由 `storage.js` 清空）
-- `ai`：`enabled`、`activeProfileId`、`profiles[]`（id/name/providerId/baseUrl/model/apiKey/temperature/maxTokens/timeoutMs/thinking/extraBody）、`systemPrompt`（空字符串 = 使用内置默认）、`systemPromptAppend`、`includePlatformContext`、`includeLibraryExamples`、`historyLimit`、`stream`、`minIntervalMs`、`dailyRequestLimit`
+- `ai`：`enabled`、`activeProfileId`、`profiles[]`（id/name/providerId/baseUrl/model/apiKey/temperature/maxTokens/timeoutMs/thinking/extraBody/endpointConfirmed）、`systemPrompt`（空字符串 = 使用内置默认）、`systemPromptAppend`、`includePlatformContext`、`includeLibraryExamples`、`historyLimit`、`stream`、`minIntervalMs`、`dailyRequestLimit`
 - 系统提示词由 [`ai-client.js`](../src/core/ai-client.js) 的 `DEFAULT_SYSTEM_PROMPT` 提供基准：设置页展示并允许编辑，与内置文本完全一致或留空时存空字符串，保证扩展升级默认提示词后能自动生效；平台字段上下文与 `systemPromptAppend` 始终由 `buildSystemPrompt()` 拼接，不受用户编辑影响。
 - `translate`：`deeplApiKey`、`libreUrl`、`libreApiKey`（在线翻译凭据，只存本机；`mergeSettings` 会裁剪长度，并把不以 `http(s)://` 开头的 `libreUrl` 归零；导出 / 导入时清空两个 Key、保留 `libreUrl`）。面板与阅读页的引擎选择（`auto / local / ai / google / deepl / libretranslate`）不属于 `rb.settings`，不要混进这里
 - `limits`：`maxImportBytes`、`maxCustomItems`
@@ -276,11 +280,14 @@ src\
 ```
 用户选中网页文本 → 右键“在 RuleBox 中搜索”
   → SW: chrome.contextMenus.onClicked
-       setItems({ rb.pendingSearch: selectionText 截 500 字符 })
-       → openPanel(tabId)（sidePanel.open → action.openPopup → tabs.create 三级降级）
+       同时发起 setItems({ rb.pendingSearch: selectionText 截 500 字符 }) 与 openPanel(tabId)
+       （sidePanel.open 必须在点击的同步阶段调用，先 await 存储会丢手势，见第 7 节陷阱 37）
+       openPanel：sidePanel.open → action.openPopup → tabs.create 三级降级
   → popup: init 末尾 consumePendingSearch() / 已开面板由 onStorageChanged 监听消费
        读取 → removeItems（一次性）→ 切到语法库标签 → 填入搜索框 → renderAll → 聚焦选中
 ```
+
+写入与打开并行是有意为之：面板在初始化和 storage 变更两处都会消费 `rb.pendingSearch`，先打开后写入不会丢搜索词；反过来先 `await` 写入会丢失用户手势，侧边栏打不开。
 
 **决策记录**：右键菜单只做“搜索”，**不做“复制选中文本到剪贴板”**。原因：MV3 Service Worker 无页面焦点时 `navigator.clipboard.writeText` 不可靠，官方推荐 offscreen document 方案，引入该复杂度收益低（用户本来就能 Ctrl+C）。不要重复尝试在 SW 里写剪贴板。
 
@@ -392,7 +399,7 @@ app.js bindAi → sendAi → requestAI（ai-client.js）
 25. **主题色不要硬编码前景色**：实心强调按钮的前景色用 `--rb-accent-contrast`（深色主题 `#07130a`、浅色主题 `#ffffff`），写在 tokens.css 的三处（`:root` / `[data-theme="light"]` / `prefers-color-scheme: light` 下的 `[data-theme="auto"]`）。直接写死深色会在浅色主题下变成深绿底深字（对比度不足 2:1）。这三处同时声明了 `color-scheme`（dark / light）——删掉它，深色主题下展开筛选下拉会得到白底 + 浅色字，选项几乎不可读。
 26. **AI 历史必须过滤失败 / 生成中的回复**：请求失败或用户停止时，回复会以普通 assistant 消息留在 `state.ai.messages`；带进上下文会让模型把“请求失败：…”当成自己说过的话。组装 history 时过滤 `message.pending || message.error`。
 27. **AI 错误样式类挂在消息节点**：`is-error` 必须加到 `.rb-ai-msg` 自身（`aiMessageNode()`），CSS 选择器是 `.rb-ai-msg.is-assistant.is-error`；加到 `.rb-ai-body` 不会生效。
-28. **代码块正则两处必须同步**：`ai-client.js` 的 `extractCodeBlocks` 与 `app.js` 的 `renderRichText` 都要写成 `/```([a-zA-Z0-9_+-]*)\r?\n([\s\S]*?)```/g`，否则 CRLF 换行的模型回复既提不出代码块也渲染不出高亮。SSE 分帧同理，用 `/\r?\n\r?\n/`。
+28. **代码块正则只有一处实现**：渲染在 `app.js` 的 `renderRichText`，必须写成 `/```([a-zA-Z0-9_+-]*)\r?\n([\s\S]*?)```/g`，否则 CRLF 换行的模型回复渲染不出高亮。SSE 分帧同理，用 `/\r?\n\r?\n/`。（旧版 `ai-client.js` 另有一份 `extractCodeBlocks`，没有任何调用方，已删除；不要为“对齐”再复制一份正则。）
 29. **IME 输入保护**：中文输入法回车确认候选词时会触发 `keydown` / `keyup`，所有“回车提交 / 回车复制”的监听必须先判 `event.isComposing`（或 `keyCode === 229`）再执行，否则会误触发搜索或复制。
 30. **异常提示只做面板内反馈**：浏览器扩展没有 socket / SMTP 能力，任何“真发邮件”都要引入第三方 API 或自建服务端，与本地优先、零后端的定位冲突；`mailto:` 又依赖系统默认邮件处理器，无法校验送达，多数环境下会静默失败。群机器人 Webhook 同样需要用户自建通道、失败难排查。**不要引入邮件 / Webhook / 本地告警记录等通知链路**：额度 / 鉴权 / 限流等错误只在 AI 对话内显示可读提示（含错误码与控制台入口），不落库、不上报。历史遗留的通知类配置字段由 `mergeSettings()` 兜底清理。
 31. **条目的 `vars` 必须与 `code` 里的 `{{占位符}}` 一一对应**：替换只认 `{{name}}`（`template.js` 的 `VAR_PATTERN`），`applyVars()` / `missingVars()` / `extractVars()` 都不识别 `<xxx>`、`{xxx}`、`$xxx` 等其它写法。声明了 `vars` 却把 `code` 写成 `<域名>` 字面量，用户填的值会被**静默丢弃**，复制出去仍是占位文本；反过来 `code` 里有 `{{}}` 而 `vars` 没声明，`normalizeVars()` 会自动补一个无名变量（无标签、无示例），体验同样差。另：`desc` 不参与变量替换，**禁止在 `desc` 里写 `{{}}`**。
@@ -401,6 +408,8 @@ app.js bindAi → sendAi → requestAI（ai-client.js）
 34. **笔记本代码块的“行”是 `<br>` 不是 `\n`**：Chrome 在 `<pre contenteditable>` 里按回车生成的是 `<br>`，`textContent` / `Range.toString()` 都不含换行，所以判断“光标是否在空行”必须按行展开（`blockTextLines()` 把 `<br>` 与块级子元素都算换行），导出 Word 时也不能直接读 `textContent`（用 `notebook-export.js` 的 `prePlainText()`）。另外代码块结构必须始终满足“后面跟着一行普通段落”：插入代码块、粘贴、恢复草稿、打开笔记后都要跑 `ensureCodeBlockNeighbors()`，否则编辑器下方留白点下去会把光标塞回 `pre` 里，用户会觉得“出不去、只能继续当代码写”。**粘贴来的代码块常被包成 `<div><pre>…</pre></div>`**，包装层是 div 但光标点进去仍会落到 `pre` 里，所以判断要用 `topLevelBlockEndingWithPre()` 而不是简单的“下一个兄弟是不是 div”；点击下方时浏览器还会把落点重新吸附回 `pre` 末尾，因此编辑器 click 里必须按“点击位置是否在 `pre` 下边缘以外 + 光标是否在 `pre` 内”再兜底退一次。退出代码块的入口共有五条，改动键盘逻辑时不要漏：空行再回车、Esc、Ctrl/Cmd+Enter、末尾方向键、点击下方留白。
 35. **在线翻译分块的 `sep` 是“前分隔符”**：`splitOnlineChunks()` 把块间换行记在后一块的 `sep` 上（首块为 `''`），拼接时用 `chunks[index].sep` 补在第 `index` 块之前，不要用 `chunks[index - 1].sep`，否则换行会整体错位一位；硬切超长行时先判 `MATH_TOKEN` 占位符边界再下刀，避免把 `⟦M1⟧` 切成两半导致还原失败。
 36. **原页覆盖层的节点不能跨重绘复用**：`renderCanvas()` 每次都会重建 canvas 与 `.rb-reader-overlay`，旧的 `canvasInfo.overlayBoxes` 随之失效；覆盖框只在 `rebuildOverlay()` / `syncOverlayUnit()` 里按当前 `canvasInfo` 创建和定位，其他流程（翻页、缩放、改窗宽、切换视图）都走重绘或 `syncOverlayUnit`，不要缓存 DOM 节点。覆盖框里的译文与 `title` 一律用 `textContent` / 文本属性写入，避免把译文当 HTML 解析。
+37. **`sidePanel.open` 必须同步调用**：右键菜单处理器里先 `await setItems` / `getSettings` 再调用会丢用户手势，Chrome 拒绝后只能降级成新标签页。正确做法是点击回调里立即发起 `chrome.sidePanel.open()`，侧边栏开关状态用 `syncFeatures()` 维护的同步副本判断（`openPanel`），存储写入与打开并行。
+38. **整页翻译的重复段落与 SPA 内容**：`collectUnits()` 用 `textIndex` 做去重，重复文本以 `aliasOf` 指向首个 unit，翻译完成后由 `applyAliases()` 复制译文，不能像旧实现那样直接丢弃重复项（否则第二处起永远没有译文）。默认模式固定为双语对照，替换模式要按节点逐个记录 `originals` 才能准确还原。SPA 新增内容由 MutationObserver（800ms 防抖）调用 `translateNewContent()` 补翻，观察器要忽略工具条与 `[data-rb-pt]` 译文节点，关闭工具条时断开并通知 SW 移除注入的 CSS。
 
 ## 8. 扩展指南
 
@@ -421,7 +430,7 @@ app.js bindAi → sendAi → requestAI（ai-client.js）
 
 ### 8.3 新增 AI 供应商
 
-`src/core/providers.js` 的 `PROVIDERS` 数组加预设即可；manifest 的全站 host 权限已覆盖任意 https 端点，自定义 OpenAI 兼容端点无需单独授权（若日后收紧权限，则需要把域名补进 manifest 或改回 optional permissions 流程）。
+`src/core/providers.js` 的 `PROVIDERS` 数组加预设即可；manifest 的全站 host 权限已覆盖任意 https 端点。预设供应商使用官方域名时无需额外确认；自定义 / 代理地址（或把预设改成非官方域名）必须由用户在设置页勾选端点确认（`profile.endpointConfirmed`），请求前由 `needsEndpointConfirmation()` 复核。
 
 ### 8.4 用户自定义（运行时）
 
@@ -436,7 +445,7 @@ app.js bindAi → sendAi → requestAI（ai-client.js）
 3. `manifest.json` 的 `host_permissions` 增加该平台 API 域名（端点固定，不接受运行时传入）。
 4. 无需改 UI：平台选择、设置页密钥行、分页、复制与跳转都从注册表自动生成。
 
-已在用的平台：FOFA、Hunter 鹰图、Quake 360、ZoomEye、Shodan、0.zone、DayDayMap。ZoomEye 使用 `api.zoomeye.org/v2/search`（国内账号；海外账号为 `api.zoomeye.ai`，跨区调用会返回区域不可用；`API-KEY` 头 + `qbase64`）；Quake 使用旧版 `X-QuakeToken` 端点，若账号已切换到新的 APPID/SECRET 签名接口，需要在此扩展鉴权方式；0.zone 将 `zone_key_id` 放在 JSON body，并按语法中的模块独有字段推断 `query_type`（site / domain / email / app / code），识别不到时按 site；DayDayMap 使用 `api-key` 头且 `keyword` 为 Base64。
+已在用的平台：FOFA、Hunter 鹰图、Quake 360、ZoomEye、Shodan、0.zone、DayDayMap。ZoomEye 使用 `api.zoomeye.org/v2/search`（国内账号；海外账号为 `api.zoomeye.ai`，跨区调用会返回区域不可用；`API-KEY` 头 + `qbase64`）；Quake 使用旧版 `X-QuakeToken` 端点，若账号已切换到新的 APPID/SECRET 签名接口，需要在此扩展鉴权方式；0.zone 将 `zone_key_id` 放在 JSON body，并按语法中的模块独有字段推断 `query_type`（site / domain / email / app / code），识别不到时按 site；DayDayMap 使用 `api-key` 头且 `keyword` 为 Base64。Shodan 的 `/shodan/host/search` 只接受 `page`、单页固定返回 100 条（`PROVIDER_FIXED_PAGE_SIZE`），SW 会在结果的 `size` 字段回传真实条数，前端分页必须按 `group.size` 计算，不能用用户选择的 10 / 20 / 50。
 
 非 Web 资产（SSH / Redis / MySQL 等）不会拼出 `http://ip:port` 跳转链接，避免点开必然报错；复制时仍回退为 `ip:port`，逻辑在 `assetUrl()` / `isWebAsset()`。
 

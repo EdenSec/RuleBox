@@ -15,6 +15,7 @@ import { STORAGE_KEYS } from '../core/defaults.js';
 import { getSettings, patchSettings, getItems, setItems } from '../core/storage.js';
 import { translateAIBatch } from '../core/translate.js';
 import { looksLikePdf, isPdfContentType } from '../core/pdf-detect.js';
+import { isPrivateUrl, isPrivateHostname } from '../core/net-guard.js';
 import {
   UPDATE_ALARM_NAME,
   UPDATE_CHECK_INTERVAL_MINUTES,
@@ -36,6 +37,7 @@ import {
   normalizeQuery,
   clampPage,
   normalizePageSize,
+  providerPageSize,
   PROVIDER_PROBE_SIZE
 } from '../core/search-providers.js';
 import {
@@ -48,6 +50,8 @@ const MENU_ID = 'rb:search-selection';
 const PENDING_SEARCH_MAX = 500; // 待搜索文本长度上限，防止超长内容撑坏界面
 let syncing = false;
 let syncPending = false;
+// 侧边栏开关的同步副本：openPanel 需要在用户手势的同步阶段读取，不能等 await getSettings()
+let sidePanelEnabled = true;
 
 /**
  * 同步右键菜单与侧边栏配置（带并发保护，防止重复 removeAll/create 打架）
@@ -76,6 +80,7 @@ async function syncFeatures() {
       }
 
       // 侧边栏开关：关闭后浏览器工具栏不再显示“打开侧边栏”入口
+      sidePanelEnabled = Boolean(settings.features.sidePanel);
       if (chrome.sidePanel?.setOptions) {
         try {
           await chrome.sidePanel.setOptions({ enabled: Boolean(settings.features.sidePanel) });
@@ -135,6 +140,22 @@ async function fetchRemoteVersion(source) {
 }
 
 /**
+ * 有新版本时在工具栏图标上显示角标。
+ * 面板顶部横幅只在用户打开面板时可见，角标让“有更新”在不打开面板时也能被看到；
+ * 忽略当前版本后角标随之清除。
+ */
+async function syncUpdateBadge(info) {
+  if (!chrome.action?.setBadgeText) return;
+  const show = Boolean(info?.hasUpdate && info.dismissedVersion !== info.latestVersion);
+  try {
+    await chrome.action.setBadgeText({ text: show ? '新' : '' });
+    if (show) await chrome.action.setBadgeBackgroundColor({ color: '#d93025' });
+  } catch {
+    /* 角标失败不影响功能 */
+  }
+}
+
+/**
  * 检查远端版本并写入缓存。
  * - 自动检查遵守“自动检查更新”开关；手动检查由用户主动触发，不受开关限制。
  * - 多个来源并行请求，取版本号最高的一个；全部失败时保留旧缓存，不清空已提示的信息。
@@ -168,6 +189,7 @@ async function checkForUpdate({ manual = false } = {}) {
       checkedAt: Date.now()
     };
     await setItems({ [STORAGE_KEYS.updateInfo]: info });
+    await syncUpdateBadge(info);
     return { ok: true, ...info };
   } catch (error) {
     console.error('[RuleBox] 检查更新失败', error);
@@ -181,7 +203,9 @@ async function dismissUpdate(version) {
   if (!info) return { ok: true };
   const target = String(version || info.latestVersion || '').trim();
   if (!target) return { ok: true };
-  await setItems({ [STORAGE_KEYS.updateInfo]: { ...info, dismissedVersion: target } });
+  const next = { ...info, dismissedVersion: target };
+  await setItems({ [STORAGE_KEYS.updateInfo]: next });
+  await syncUpdateBadge(next);
   return { ok: true, dismissedVersion: target };
 }
 
@@ -205,26 +229,37 @@ if (chrome.alarms?.onAlarm) {
 
 /**
  * 打开面板：优先侧边栏（Chrome 116+），失败时尝试弹窗，最后新标签页兜底。
- * 注意：sidePanel.open 必须在用户手势（右键菜单点击）内调用。
+ * chrome.sidePanel.open 必须在用户手势的同步阶段调用：先 await 设置或存储会丢手势，
+ * 浏览器会直接拒绝，最终退化成新标签页。因此这里只读同步副本 sidePanelEnabled，
+ * 不再 await getSettings()；开关状态由 syncFeatures 实时维护。
  */
-async function openPanel(tabId) {
-  const settings = await getSettings();
-  if (settings.features.sidePanel && chrome.sidePanel?.open) {
+function openPanel(tabId) {
+  if (sidePanelEnabled && chrome.sidePanel?.open) {
+    // 故意不 await：保持在右键点击的同一任务里发起；失败再走兜底
     try {
-      await chrome.sidePanel.open({ tabId });
+      chrome.sidePanel.open({ tabId }).catch(() => { openPanelPopup(); });
       return;
     } catch {
-      /* 打开失败继续走兜底 */
+      /* 同步抛错（API 未就绪）时继续走兜底 */
     }
   }
+  openPanelPopup();
+}
+
+/** 弹窗同样要同步发起才有手势；失败再开新标签页 */
+function openPanelPopup() {
   if (chrome.action?.openPopup) {
     try {
-      await chrome.action.openPopup();
+      chrome.action.openPopup().catch(() => { void openPanelTab(); });
       return;
     } catch {
-      /* 继续走兜底 */
+      /* 同上 */
     }
   }
+  void openPanelTab();
+}
+
+async function openPanelTab() {
   await chrome.tabs.create({ url: chrome.runtime.getURL('src/popup/popup.html') });
 }
 
@@ -238,12 +273,14 @@ chrome.runtime.onInstalled.addListener(async () => {
   }
   await syncFeatures();
   ensureUpdateAlarm();
+  await readUpdateInfo().then(syncUpdateBadge);
   await checkForUpdate();
 });
 
 // 浏览器启动：补建定时任务并立即检查一次，保证长期不重装也能收到提醒
 chrome.runtime.onStartup.addListener(() => {
   ensureUpdateAlarm();
+  void readUpdateInfo().then(syncUpdateBadge);
   void checkForUpdate();
 });
 
@@ -389,6 +426,8 @@ async function handleCyberSearch(message, sender) {
 
     const results = await Promise.all(providers.map(async (providerId) => {
       const apiKey = String(settings.search?.providers?.[providerId]?.apiKey || '').trim();
+      // 固定条数的平台（Shodan）按真实每页条数回传，前端据此判断是否还有下一页
+      const actualSize = providerPageSize(providerId, size);
       try {
         const data = await searchOneProvider(providerId, { query, page, size }, apiKey);
         return {
@@ -398,7 +437,7 @@ async function handleCyberSearch(message, sender) {
           items: data.items,
           quota: data.quota || '',
           page,
-          size
+          size: actualSize
         };
       } catch (error) {
         return {
@@ -406,7 +445,7 @@ async function handleCyberSearch(message, sender) {
           ok: false,
           error: sanitizeSearchError(error?.message, apiKey),
           page,
-          size
+          size: actualSize
         };
       }
     }));
@@ -583,7 +622,32 @@ function isHttpUrl(url) {
 }
 
 /**
- * 只记录带 Authorization 的 XHR / fetch 请求，按标签页覆盖保存最近一条。
+ * 标签页当前顶层页面的主机名。
+ * 用来把 Authorization 捕获限制在“当前站点同主机”的请求内：之前是全站 XHR 全量落库，
+ * 虽然读取时会按标签页域名再过滤，但存储里已经留下了其他站点的令牌，与隐私声明不符。
+ */
+const tabHosts = new Map();
+
+function rememberTabHost(tabId, url) {
+  if (!Number.isInteger(tabId) || tabId < 0) return;
+  try {
+    tabHosts.set(tabId, new URL(url).host);
+  } catch {
+    tabHosts.delete(tabId);
+  }
+}
+
+if (chrome.webRequest?.onBeforeRequest) {
+  chrome.webRequest.onBeforeRequest.addListener(
+    (details) => {
+      if (details?.type === 'main_frame') rememberTabHost(details.tabId, details.url);
+    },
+    { urls: ['http://*/*', 'https://*/*'], types: ['main_frame'] }
+  );
+}
+
+/**
+ * 只记录与当前标签页同主机、且带 Authorization 的 XHR / fetch 请求，按标签页覆盖保存最近一条。
  * 数据放在 storage.session（浏览器会话内存），不落盘、不联网、不上传；
  * 页面顶层导航或标签页关闭时删除，读取时再校验有效期与域名。
  */
@@ -594,6 +658,9 @@ if (chrome.webRequest?.onBeforeSendHeaders) {
         if (!details || details.tabId < 0) return;
         if (details.type !== 'xmlhttprequest') return;
         if (!isHttpUrl(details.url)) return;
+        const host = new URL(details.url).host;
+        // 只认当前标签页所在主机的接口请求，跨站 / 第三方域名的令牌一律不落库
+        if (!host || tabHosts.get(details.tabId) !== host) return;
         const headers = Array.isArray(details.requestHeaders) ? details.requestHeaders : [];
         const auth = headers.find((header) => String(header?.name || '').toLowerCase() === 'authorization');
         const value = String(auth?.value || '').trim();
@@ -601,7 +668,7 @@ if (chrome.webRequest?.onBeforeSendHeaders) {
         const record = {
           authorization: value,
           url: details.url,
-          host: new URL(details.url).host,
+          host,
           at: Date.now()
         };
         // 单条请求写入失败不影响页面本身
@@ -617,6 +684,7 @@ if (chrome.webRequest?.onBeforeSendHeaders) {
 
 if (chrome.tabs?.onUpdated) {
   chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+    if (changeInfo?.url) rememberTabHost(tabId, changeInfo.url);
     // 顶层导航后旧令牌已失效，立即清理，避免面板展示上一个页面的 Authorization
     if (changeInfo?.status === 'loading') {
       void chrome.storage.session.remove(authStorageKey(tabId)).catch(() => {});
@@ -626,6 +694,7 @@ if (chrome.tabs?.onUpdated) {
 
 if (chrome.tabs?.onRemoved) {
   chrome.tabs.onRemoved.addListener((tabId) => {
+    tabHosts.delete(tabId);
     void chrome.storage.session.remove(authStorageKey(tabId)).catch(() => {});
   });
 }
@@ -770,13 +839,35 @@ function withTimeout(promise, timeoutMs, message) {
   });
 }
 
-/** 只允许网络图片与本地图片数据；其他协议一律拒绝，避免被用来探测本机资源 */
-function normalizeOcrSource(value) {
+/** 消息来源标签页的主机名（扩展页面没有 tab.url，返回空串） */
+function senderHost(sender) {
+  try {
+    return sender?.tab?.url ? new URL(sender.tab.url).host : '';
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * 只允许网络图片与本地图片数据；其他协议一律拒绝，避免被用来探测本机资源。
+ * 本机 / 内网图片额外要求与来源标签页同主机：离屏页是用扩展权限抓图的，
+ * 不限制就等于给任意网页开了一个读取内网图片的通道。
+ */
+function normalizeOcrSource(value, allowedHost = '') {
   const text = String(value || '').trim();
   if (!text) return null;
   if (text.length > OCR_SOURCE_MAX) return null;
   if (/^data:image\/[a-z0-9.+-]+;base64,/i.test(text)) return text;
-  if (/^https?:\/\//i.test(text)) return text;
+  if (/^https?:\/\//i.test(text)) {
+    try {
+      const parsed = new URL(text);
+      if (!parsed.host) return null;
+      if (isPrivateHostname(parsed.hostname) && parsed.host !== allowedHost) return null;
+      return text;
+    } catch {
+      return null;
+    }
+  }
   return null;
 }
 
@@ -813,8 +904,15 @@ async function handleOcrImage(message, sender) {
     if (!sender || sender.id !== chrome.runtime.id) {
       return { ok: false, error: '请求来源校验失败' };
     }
-    const source = normalizeOcrSource(message?.source);
-    if (!source) return { ok: false, error: '图片地址不合法，或图片体积过大' };
+    const source = normalizeOcrSource(message?.source, senderHost(sender));
+    if (!source) {
+      return {
+        ok: false,
+        error: isPrivateUrl(message?.source)
+          ? '出于安全考虑，不识别本机或内网地址的图片'
+          : '图片地址不合法，或图片体积过大'
+      };
+    }
 
     await ensureOcrDocument();
     ocrBusy += 1;
@@ -858,6 +956,10 @@ async function detectPdf(url) {
     return { ok: false };
   }
   if (!/^https?:$/.test(parsed.protocol)) return { ok: false };
+  // 回环 / 内网地址不探测：这一步会用扩展身份发起 GET，
+  // 不加限制就成了从任意网页探测本机与内网服务的跳板；跳过后期望落回“按普通网页注入”，
+  // 注入失败时仍会进入阅读页，由阅读页做显式确认。
+  if (isPrivateUrl(url)) return { ok: false, private: true };
 
   const cached = pdfDetectCache.get(url);
   if (cached && Date.now() - cached.at < PDF_DETECT_TTL_MS) {
@@ -961,6 +1063,16 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     void handlePageTranslate(message, sender).then(sendResponse);
     return true;
   }
+  if (message?.type === 'rb:page-translate-cleanup') {
+    if (!sender || sender.id !== chrome.runtime.id) return;
+    const tabId = sender.tab?.id;
+    if (!Number.isInteger(tabId) || tabId < 0) return;
+    // 整页翻译关闭时把注入的样式表一并移除，避免样式长期留在页面上
+    void chrome.scripting
+      .removeCSS({ target: { tabId }, files: ['src/content/page-translate.css'] })
+      .catch(() => {});
+    return;
+  }
   if (message?.type === 'rb:ocr-image') {
     void handleOcrImage(message, sender).then(sendResponse);
     return true;
@@ -968,14 +1080,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 });
 
 // 右键菜单：写入待搜索关键词，再打开面板（popup 初始化时读取，侧边栏已打开时由 storage 监听消费）
-chrome.contextMenus.onClicked.addListener(async (info, tab) => {
+chrome.contextMenus.onClicked.addListener((info, tab) => {
   if (info.menuItemId !== MENU_ID || !tab?.id) return;
   const text = String(info.selectionText || '').trim().slice(0, PENDING_SEARCH_MAX);
   if (!text) return;
-  try {
-    await setItems({ [STORAGE_KEYS.pendingSearch]: text });
-  } catch (error) {
+  // 打开与写入同时发起：先 await 写入会丢掉用户手势，sidePanel.open 被拒后只能开新标签页。
+  // 面板在初始化与 storage 变更两处消费 rb.pendingSearch，两种先后顺序都不会丢。
+  void setItems({ [STORAGE_KEYS.pendingSearch]: text }).catch((error) => {
     console.error('[RuleBox] 写入待搜索关键词失败', error);
-  }
-  await openPanel(tab.id);
+  });
+  openPanel(tab.id);
 });

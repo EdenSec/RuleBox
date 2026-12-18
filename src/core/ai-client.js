@@ -46,6 +46,37 @@ export async function hasEndpointPermission(baseUrl) {
   }
 }
 
+/** 取接口地址的 origin；地址非法时返回空串 */
+export function endpointOrigin(baseUrl) {
+  try {
+    return new URL(String(baseUrl || '')).origin;
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * 是否为内置供应商的官方域名。
+ * 全站 host 权限会让 hasEndpointPermission 恒为 true，无法再区分“官方接口”和“任意地址”；
+ * 这里用预设里的 baseUrl 做一层对照，供设置页与请求前置校验判断是否需要用户显式确认。
+ */
+export function isOfficialEndpoint(baseUrl, providerId) {
+  const official = endpointOrigin(getProvider(providerId)?.baseUrl);
+  const origin = endpointOrigin(baseUrl);
+  return Boolean(official && origin && official === origin);
+}
+
+/**
+ * 是否需要用户显式确认该端点。
+ * 用户把预设档案改成自建 / 代理地址，或直接选“自定义”时，对话内容会发往该服务器，
+ * 必须先在设置页确认一次（按 origin 记录，地址改动后要重新确认）。
+ */
+export function needsEndpointConfirmation(profile) {
+  const origin = endpointOrigin(profile?.baseUrl);
+  if (!origin || isOfficialEndpoint(profile.baseUrl, profile.providerId)) return false;
+  return String(profile.endpointConfirmed || '') !== origin;
+}
+
 /**
  * 底线要求：无论用户如何改写基础提示词，这几条都由扩展强制附加。
  * 单独导出，便于设置页说明与后续审计。
@@ -211,6 +242,14 @@ async function preflight(settings) {
     throw new AIError('permission', '无法访问该接口域名，请检查 Base URL 或重新加载扩展后重试。');
   }
 
+  if (needsEndpointConfirmation(profile)) {
+    throw new AIError(
+      'config',
+      `接口地址 ${endpointOrigin(profile.baseUrl)} 不是内置供应商域名。为避免把对话内容误发到未确认的服务器，`
+      + '请到设置页勾选「确认向该地址发送对话内容」后再使用。'
+    );
+  }
+
   const interval = Number(ai.minIntervalMs) || 0;
   const since = Date.now() - lastRequestAt;
   if (interval > 0 && lastRequestAt && since < interval) {
@@ -291,10 +330,22 @@ export async function requestAI({
   const profile = await preflight(settings);
   const ai = settings.ai;
 
-  // 兜底：即便 UI 未提供信号，也要有超时
+  // 超时按“空闲”计算：设置里的 timeoutMs 是“多久没有收到新数据”，
+  // 不是整个请求的总时长。长回答、长批量翻译会持续产出，总时长超时会把正常的
+  // 输出拦腰切断（表现为回复只显示一半、批量翻译报超时）。
   const timeoutMs = Math.max(5000, Number(profile.timeoutMs) || 60000);
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let timedOut = false;
+  let timer = 0;
+  const armTimer = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+  };
+  const clearTimer = () => clearTimeout(timer);
+  armTimer();
 
   if (signal) {
     if (signal.aborted) controller.abort();
@@ -352,16 +403,19 @@ export async function requestAI({
       referrerPolicy: 'no-referrer'
     });
   } catch (error) {
-    clearTimeout(timer);
+    clearTimer();
     if (error?.name === 'AbortError') {
-      throw new AIError('timeout', `请求超时（${Math.round(timeoutMs / 1000)} 秒），可在设置页调整超时时间。`);
+      if (timedOut) {
+        throw new AIError('timeout', `请求超时（${Math.round(timeoutMs / 1000)} 秒内没有收到响应），可在设置页调整超时时间。`);
+      }
+      throw new AIError('timeout', '请求已取消。');
     }
     logger.error('AI 请求网络异常', error?.message || '');
     throw new AIError('network', '网络请求失败：可能是网络不可达、跨域被拦截或接口地址错误。');
   }
 
   if (!response.ok) {
-    clearTimeout(timer);
+    clearTimer();
     let text = '';
     try {
       text = await response.text();
@@ -370,6 +424,9 @@ export async function requestAI({
     }
     throw classifyHttpError(response.status, text, profile);
   }
+
+  // 响应头已到，重新计时：body 的读取同样按空闲时长判断
+  armTimer();
 
   // 非流式
   if (!body.stream) {
@@ -383,13 +440,13 @@ export async function requestAI({
       if (error instanceof AIError) throw error;
       throw new AIError('parse', '解析响应失败，接口可能不兼容 OpenAI 协议。');
     } finally {
-      clearTimeout(timer);
+      clearTimer();
     }
   }
 
   // 流式
   if (!response.body) {
-    clearTimeout(timer);
+    clearTimer();
     throw new AIError('parse', '当前环境不支持流式读取，请在设置页关闭流式输出。');
   }
 
@@ -402,6 +459,8 @@ export async function requestAI({
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
+      // 每收到一块数据就重置空闲计时，长回答不会被总时长切断
+      armTimer();
       buffer += decoder.decode(value, { stream: true });
 
       // 按空行分隔事件：SSE 规范允许 \n 或 \r\n，
@@ -427,11 +486,16 @@ export async function requestAI({
     }
   } catch (error) {
     if (error?.name === 'AbortError') {
-      throw new AIError('timeout', '流式读取被中断，请重试。');
+      throw new AIError(
+        'timeout',
+        timedOut
+          ? `流式读取超过 ${Math.round(timeoutMs / 1000)} 秒没有收到新数据，已中断。`
+          : '流式读取已取消。'
+      );
     }
     throw new AIError('parse', '读取流式响应失败。');
   } finally {
-    clearTimeout(timer);
+    clearTimer();
     try {
       reader.releaseLock();
     } catch {
@@ -498,18 +562,4 @@ export async function testConnection(settings) {
   } finally {
     clearTimeout(timer);
   }
-}
-
-/** 从 AI 回复中提取代码块 */
-export function extractCodeBlocks(text) {
-  const blocks = [];
-  // 换行需兼容 CRLF：部分模型（以及经代理转发的响应）会在 ```lang 后输出 \r\n，
-  // 只写 \n 会导致整段代码块提取不到
-  const pattern = /```([a-zA-Z0-9_+-]*)\r?\n([\s\S]*?)```/g;
-  let match;
-  while ((match = pattern.exec(String(text || ''))) !== null) {
-    const code = match[2].replace(/\s+$/, '');
-    if (code.trim()) blocks.push({ lang: match[1] || '', code });
-  }
-  return blocks;
 }

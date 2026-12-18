@@ -358,12 +358,37 @@ export async function getUsage() {
   return { date: value.date || '', count: Number(value.count) || 0 };
 }
 
-export async function bumpUsage() {
-  const today = localDateKey();
-  const current = await getUsage();
-  const next = current.date === today ? { date: today, count: current.count + 1 } : { date: today, count: 1 };
-  await setItems({ [STORAGE_KEYS.usage]: next });
-  return next;
+/**
+ * 每日用量 +1。
+ * 面板、阅读页与后台可能同时发请求，读-改-写并发会少记次数（两边都读到 9，各写 10）；
+ * 本页内用串行队列保证不丢，跨页面（阅读页 + 面板）靠 Web Locks 串行化。
+ */
+const USAGE_LOCK_NAME = 'rb.usage.write';
+
+function withUsageLock(task) {
+  const locks = typeof navigator !== 'undefined' ? navigator.locks : null;
+  if (locks && typeof locks.request === 'function') {
+    return locks.request(USAGE_LOCK_NAME, task);
+  }
+  return task();
+}
+
+let usageWriteQueue = Promise.resolve();
+
+export function bumpUsage() {
+  const run = () => withUsageLock(async () => {
+    const today = localDateKey();
+    const current = await getUsage();
+    const next = current.date === today ? { date: today, count: current.count + 1 } : { date: today, count: 1 };
+    await setItems({ [STORAGE_KEYS.usage]: next });
+    return next;
+  });
+  const result = usageWriteQueue.then(run, run);
+  usageWriteQueue = result.then(
+    () => undefined,
+    () => undefined
+  );
+  return result;
 }
 
 /** 监听设置变化（同一浏览器内多页面同步） */
@@ -386,7 +411,9 @@ export async function exportConfig() {
   safeSettings.ai = { ...safeSettings.ai };
   safeSettings.ai.profiles = safeSettings.ai.profiles.map((profile) => ({
     ...profile,
-    apiKey: ''
+    apiKey: '',
+    // 端点确认属于“本机用户当场同意”，导入到另一台设备 / 另一个环境后必须重新确认
+    endpointConfirmed: ''
   }));
   // 测绘平台 API Key 与 AI 密钥同等对待：只留在本机，导出配置时一律清空
   safeSettings.search = { ...safeSettings.search };
@@ -440,8 +467,9 @@ export function validateConfig(payload) {
 /** 应用导入配置 */
 export async function applyConfig(payload) {
   const settings = mergeSettings(payload.settings);
-  // 导入时清空密钥，避免把旧机器的密钥带进来
-  settings.ai.profiles = settings.ai.profiles.map((profile) => ({ ...profile, apiKey: '' }));
+  // 导入时清空密钥，避免把旧机器的密钥带进来；
+  // 端点确认也必须重新做，不能让一份构造过的配置文件替用户“预先同意”
+  settings.ai.profiles = settings.ai.profiles.map((profile) => ({ ...profile, apiKey: '', endpointConfirmed: '' }));
   settings.search.providers = Object.fromEntries(
     Object.entries(settings.search.providers || {}).map(([id, config]) => [
       id,

@@ -53,10 +53,13 @@ export function createCookieView({ mount }) {
   let authCapturedAt = 0;
   /** 点击「清空当前工具」后暂停自动刷新，否则 5 秒后数据又被拉回来 */
   let autoRefreshPaused = false;
+  /** 合并 cookies.onChanged 的连续事件 */
+  let quietTimer = 0;
 
-  // 侧边栏常驻时 Cookie 会被站点在后台刷新（如登录态轮换），定时对比一次，
-  // 有变化才重绘，避免用户看到过期令牌；popup 单次打开也有兜底。
-  const AUTO_REFRESH_MS = 5000;
+  // Cookie 变化本身有 chrome.cookies.onChanged 事件，改由事件驱动即可；
+  // 只有 Authorization 由后台 webRequest 捕获、没有事件通知，才保留一个低频兜底轮询，
+  // 且 refreshQuietly 内部仍会判断工具是否可见、是否在激活状态。
+  const AUTO_REFRESH_MS = 10000;
 
   /* ------------------------------ 顶部信息与筛选 ----------------------------- */
 
@@ -597,6 +600,17 @@ export function createCookieView({ mount }) {
   // 初始化时先给一个空状态提示
   resetData(false);
   setHint('点击“刷新”读取当前站点 Cookie');
+
+  // Cookie 变动即时触发（合并 500ms 内的连续变化），不必等轮询
+  if (typeof chrome !== 'undefined' && chrome.cookies?.onChanged) {
+    chrome.cookies.onChanged.addListener(() => {
+      if (quietTimer) clearTimeout(quietTimer);
+      quietTimer = setTimeout(() => {
+        quietTimer = 0;
+        void refreshQuietly();
+      }, 500);
+    });
+  }
 
   window.setInterval(() => {
     void refreshQuietly();

@@ -30,6 +30,21 @@ export const PROVIDER_PROBE_SIZE = {
   daydaymap: 1
 };
 
+/**
+ * 固定每页条数的平台。
+ * Shodan 的 /shodan/host/search 只接受 page，单页固定返回 100 条，没有 size 参数；
+ * 若仍按用户选的 10 / 20 / 50 计算“还有没有下一页”，会出现结果早被取完、
+ * 下一页按钮却一直可点（或反过来漏掉结果）的情况，所以这里给出真实条数供前端分页使用。
+ */
+export const PROVIDER_FIXED_PAGE_SIZE = {
+  shodan: 100
+};
+
+/** 平台实际返回的每页条数：固定条数的平台忽略请求值 */
+export function providerPageSize(providerId, requested) {
+  return PROVIDER_FIXED_PAGE_SIZE[providerId] || requested;
+}
+
 /** 支持的测绘平台（与语法库平台 ID 保持一致，便于复制语法后直接跳转查询） */
 export const SEARCH_PROVIDERS = [
   {

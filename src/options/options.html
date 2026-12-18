@@ -443,6 +443,17 @@
                 <input id="opt-ai-baseurl" class="rb-input rb-mono" type="url" autocomplete="off"
                   spellcheck="false" placeholder="https://api.deepseek.com/v1">
               </label>
+              <div id="opt-ai-endpoint-field" class="rb-field rb-field--wide" hidden>
+                <span class="rb-field-label">
+                  <span>端点确认</span>
+                  <span class="rb-field-hint">非内置供应商域名</span>
+                </span>
+                <label class="rb-check">
+                  <input id="opt-ai-endpoint-confirm" type="checkbox">
+                  我确认把提问与所选上下文发送到该地址
+                </label>
+                <span id="opt-ai-endpoint-hint" class="rb-field-hint"></span>
+              </div>
               <label class="rb-field">
                 <span class="rb-field-label">模型</span>
                 <input id="opt-ai-model" class="rb-input rb-mono" type="text" list="opt-ai-models"

@@ -31,7 +31,7 @@ import {
   CIPHER_ALGOS,
   runSymmetricTransform,
   parseBytes,
-  formatBytes,
+  encodeBytes,
   isOpenSslSalted,
   decryptOpenSslSalted
 } from '../core/symmetric.js';
@@ -848,7 +848,7 @@ export function createToolsPanel({
         cryptoRunBtn.disabled = true;
         try {
           const bytes = await decryptOpenSslSalted(saltedBytes, cryptoPassword.value);
-          cryptoOutput.textContent = formatBytes(bytes, cryptoOutputFormat.value || 'utf8');
+          cryptoOutput.textContent = encodeBytes(bytes, cryptoOutputFormat.value || 'utf8');
           setHint(cryptoHint, '已按 OpenSSL Salted（AES-256-CBC）解密', 'ok');
         } catch (error) {
           cryptoOutput.textContent = '';

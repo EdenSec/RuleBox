@@ -12,7 +12,7 @@ import {
 } from '../src/core/update-check.js';
 import {
   normalizeQuery, clampPage, normalizePageSize, sanitizeSearchError, describeHttpStatus,
-  buildProviderRequest, parseProviderResponse, SEARCH_QUERY_MAX
+  buildProviderRequest, parseProviderResponse, providerPageSize, SEARCH_QUERY_MAX
 } from '../src/core/search-providers.js';
 import { normalizeLookupHashes, sortLookupResults, getLookupProvider } from '../src/core/hash-lookup.js';
 import {
@@ -28,6 +28,9 @@ import { parseHttpRequest, buildCsrfHtml } from '../src/core/csrf.js';
 import { fitImageSize } from '../src/core/notebook-export.js';
 import { localDateKey } from '../src/core/utils.js';
 import { isPdfContentType, hasPdfMagic, looksLikePdf } from '../src/core/pdf-detect.js';
+import { isPrivateHostname, isPrivateUrl } from '../src/core/net-guard.js';
+import { needsEndpointConfirmation } from '../src/core/ai-client.js';
+import { mask } from '../src/core/logger.js';
 import {
   toLines, detectColumnStart, splitReadingOrder, mergeParagraphs, isTranslatable, groupPageText, groupPageBlocks
 } from '../src/core/pdf-text.js';
@@ -910,5 +913,45 @@ test('本地翻译器缓存：限制容量，超出后淘汰最早的方向', as
     if (original === undefined) delete globalThis.Translator;
     else globalThis.Translator = original;
   }
+});
+
+test('网络地址守卫：识别本机与内网地址', () => {
+  for (const host of [
+    'localhost', '127.0.0.1', '127.1.2.3', '10.0.0.1', '172.16.0.1', '172.31.255.254',
+    '192.168.1.1', '169.254.169.254', '::1', '[::1]', 'fe80::1', 'fc00::1', 'printer.local', 'svc.internal',
+    '127.0.0.1.', '2130706433', '0x7f000001', '::ffff:127.0.0.1'
+  ]) {
+    assert.equal(isPrivateHostname(host), true, host);
+  }
+  for (const host of ['example.com', '8.8.8.8', '172.32.0.1', 'api.example.com', '1.1.1.1']) {
+    assert.equal(isPrivateHostname(host), false, host);
+  }
+  assert.equal(isPrivateUrl('http://127.0.0.1:8080/a.pdf'), true);
+  assert.equal(isPrivateUrl('https://example.com/a.pdf'), false);
+  assert.equal(isPrivateUrl('file:///etc/passwd'), false);
+});
+
+test('日志脱敏：覆盖 URL Key、Authorization 与 Cookie', () => {
+  assert.equal(mask('https://fofa.info/api?key=abcdef123456&q=x'), 'https://fofa.info/api?key=[已隐藏]&q=x');
+  assert.equal(mask('Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload'), 'Authorization: Bearer [已隐藏]');
+  assert.equal(mask('X-Api-Key: 0123456789abcdef'), 'X-Api-Key: [已隐藏]');
+  assert.match(mask('Cookie: session=abcdefgh12345678'), /Cookie: \[已隐藏\]/);
+  assert.equal(mask('普通日志 host=example.com'), '普通日志 host=example.com');
+});
+
+test('分页条数：Shodan 固定 100 条，其他平台沿用请求值', () => {
+  assert.equal(providerPageSize('shodan', 10), 100);
+  assert.equal(providerPageSize('fofa', 10), 10);
+});
+
+test('自定义 AI 端点：非官方域名必须显式确认，地址改动后失效', () => {
+  assert.equal(needsEndpointConfirmation({ providerId: 'deepseek', baseUrl: 'https://api.deepseek.com/v1' }), false);
+  assert.equal(needsEndpointConfirmation({ providerId: 'custom', baseUrl: 'https://ai.example.com/v1' }), true);
+  assert.equal(needsEndpointConfirmation({
+    providerId: 'custom', baseUrl: 'https://ai.example.com/v1', endpointConfirmed: 'https://ai.example.com'
+  }), false);
+  assert.equal(needsEndpointConfirmation({
+    providerId: 'custom', baseUrl: 'https://ai2.example.com/v1', endpointConfirmed: 'https://ai.example.com'
+  }), true);
 });
 

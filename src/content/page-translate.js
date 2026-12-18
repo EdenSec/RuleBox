@@ -35,15 +35,24 @@
     running: false,
     stopped: false,
     engine: 'local',
-    // bilingual = 原文下方插译文；replace = 直接把原文替换成译文（界面型页面更清爽）
+    // bilingual = 原文下方插译文；replace = 直接把原文替换成译文
+    // 默认始终是双语对照：替换原文会直接改掉页面内容，误触后很难看出哪里被改过
     mode: 'bilingual',
     units: [],
     inserted: [],
     translator: null,
     hidden: false,
     done: 0,
-    failed: 0
+    failed: 0,
+    // SPA 继续插入内容时补翻用
+    observer: null,
+    rescanTimer: 0,
+    rescanRoots: null
   };
+
+  // 归一化文本 → 首个 unit。重复段落只翻译一次，译文复用到首次出现之外的所有位置；
+  // 直接丢弃重复项会让页面上第二处及之后的相同段落永远没有译文。
+  const textIndex = new Map();
 
   const SKIP_SELECTOR = [
     'script', 'style', 'noscript', 'code', 'pre', 'textarea', 'input', 'select', 'option',
@@ -140,11 +149,14 @@
       removeTranslations();
       state.stopped = false;
       state.failed = 0;
-      state.units = collectUnits();
+      // 重新建立文本索引：之前翻过的段落这次也要重新翻
+      textIndex.clear();
+      state.units = collectUnits().slice(0, MAX_UNITS);
+      rebuildTextIndex(state.units);
       state.units.forEach((unit) => {
         unit.translated = '';
         unit.replaced = false;
-        unit.original = undefined;
+        unit.originals = null;
       });
       showRetry(false);
       void runTranslation();
@@ -154,7 +166,19 @@
       ui.fold.textContent = host.classList.contains('is-folded') ? '⌃' : '⌄';
     });
     ui.close.addEventListener('click', () => {
+      // 关掉工具条后不再继续翻译，否则后台还在往页面里插译文
+      state.stopped = true;
       removeTranslations();
+      // 停止观察新增节点，并把注入的样式表一并移除，避免样式长期留在页面上
+      state.observer?.disconnect();
+      state.observer = null;
+      clearTimeout(state.rescanTimer);
+      state.rescanRoots = null;
+      try {
+        void chrome.runtime.sendMessage({ type: 'rb:page-translate-cleanup' }).catch(() => {});
+      } catch {
+        /* 扩展被重新加载后无法发消息，忽略 */
+      }
       host.remove();
       ui = null;
       // 允许再次点击「翻译整页」重新注入，否则关掉之后就再也打不开
@@ -256,9 +280,6 @@
    * 找正文容器：多个候选时取文字最多的那个，且至少要有 400 字，
    * 否则退回整页（整页模式下仍受下面的安全规则约束）。
    */
-  /** 是否在「文章型容器」内采集：决定默认用双语还是替换 */
-  let contentScoped = false;
-
   function resolveRoot() {
     let best = null;
     let bestLength = 0;
@@ -271,10 +292,7 @@
       }
     });
     // 采集范围要求足够长，避免把列表页里的一张卡片当成整页正文
-    const scoped = Boolean(best) && bestLength >= 400;
-    // 显示方式另算：只要有文章型容器就用双语对照，短文章也不会只剩译文
-    contentScoped = Boolean(best) && bestLength >= 200;
-    return scoped ? best : document.body;
+    return Boolean(best) && bestLength >= 400 ? best : document.body;
   }
 
   /**
@@ -316,37 +334,48 @@
     return isSafeBlock(div, cache) ? div : null;
   }
 
-  function collectUnits() {
-    const root = resolveRoot();
+  /**
+   * 采集正文块。
+   * roots 为空时扫描整页正文容器；SPA 补翻时只扫描新增节点，
+   * 避免每次 DOM 变动都把整页重走一遍。
+   */
+  function collectUnits(roots = null) {
     const safeCache = new Map();
+    const grouped = new Map();
+    const scope = Array.isArray(roots) && roots.length ? roots.filter((root) => root?.isConnected) : [resolveRoot()];
 
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
-      acceptNode(node) {
-        const text = node.nodeValue;
-        if (!text || text.trim().length < 2) return NodeFilter.FILTER_REJECT;
-        const parent = node.parentElement;
-        if (!parent) return NodeFilter.FILTER_REJECT;
-        if (parent.closest(SKIP_SELECTOR)) return NodeFilter.FILTER_REJECT;
-        if (!isVisible(parent)) return NodeFilter.FILTER_REJECT;
-        return NodeFilter.FILTER_ACCEPT;
+    scope.forEach((root) => {
+      if (!root) return;
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+        acceptNode(node) {
+          const text = node.nodeValue;
+          if (!text || text.trim().length < 2) return NodeFilter.FILTER_REJECT;
+          const parent = node.parentElement;
+          if (!parent) return NodeFilter.FILTER_REJECT;
+          if (parent.closest(SKIP_SELECTOR)) return NodeFilter.FILTER_REJECT;
+          if (!isVisible(parent)) return NodeFilter.FILTER_REJECT;
+          return NodeFilter.FILTER_ACCEPT;
+        }
+      });
+
+      let node = walker.nextNode();
+      while (node) {
+        const block = resolveBlock(node.parentElement, safeCache);
+        if (block) {
+          const entry = grouped.get(block) || { block, nodes: [], text: '' };
+          const value = node.nodeValue.replace(/\s+/g, ' ').trim();
+          entry.nodes.push(node);
+          entry.text = entry.text ? `${entry.text} ${value}` : value;
+          grouped.set(block, entry);
+        }
+        node = walker.nextNode();
       }
     });
 
-    const grouped = new Map();
-    let node = walker.nextNode();
-    while (node) {
-      const block = resolveBlock(node.parentElement, safeCache);
-      if (block) {
-        const entry = grouped.get(block) || { block, nodes: [], text: '' };
-        const value = node.nodeValue.replace(/\s+/g, ' ').trim();
-        entry.nodes.push(node);
-        entry.text = entry.text ? `${entry.text} ${value}` : value;
-        grouped.set(block, entry);
-      }
-      node = walker.nextNode();
-    }
-
+    // 去重但不丢内容：同一段文字只翻一次，重复出现的块记录 aliasOf，
+    // 译文生成后统一复制过去（见 applyAliases）
     const units = [];
+    const seen = new Map();
     grouped.forEach((entry) => {
       if (!entry.text) return;
       // 一块文字太长时按文本节点拆开，避免一次请求过大、译文对不齐；
@@ -361,17 +390,20 @@
       units.push(entry);
     });
 
-    // 去重与截断：同一段文字重复出现（导航、页脚）没有翻译价值
-    const seen = new Set();
+    // 已经是中文的块不再翻，避免把中文注释再改一遍
     return units
-      .filter((unit) => {
+      .filter((unit) => !looksChinese(unit.text))
+      .map((unit) => {
         const key = unit.text.toLowerCase();
-        if (seen.has(key)) return false;
-        seen.add(key);
-        // 已经是中文的块不再翻，避免把中文注释再改一遍
-        return !looksChinese(unit.text);
-      })
-      .slice(0, MAX_UNITS);
+        const primary = seen.get(key) || textIndex.get(key);
+        if (primary) {
+          unit.aliasOf = primary;
+          return unit;
+        }
+        seen.set(key, unit);
+        textIndex.set(key, unit);
+        return unit;
+      });
   }
 
   /* ------------------------------ 翻译 ------------------------------ */
@@ -466,10 +498,17 @@
     const translated = unit.translated;
     if (!block || !block.isConnected || !translated) return null;
 
-    if (state.mode === 'replace' && unit.nodes.length === 1 && unit.nodes[0].isConnected) {
-      const node = unit.nodes[0];
-      if (unit.original === undefined) unit.original = node.nodeValue;
-      node.nodeValue = translated;
+    if (state.mode === 'replace') {
+      // 替换模式此前只处理“单文本节点”的块，多节点的块会退化成追加一条译文，
+      // 与用户选择的模式不符。这里统一写回原节点：首个节点放译文，其余置空，
+      // 原始文本按节点逐个记下来，还原时精确写回。
+      const nodes = (unit.nodes || []).filter((node) => node?.isConnected);
+      if (!nodes.length) return null;
+      if (!unit.originals) unit.originals = (unit.nodes || []).map((node) => node?.nodeValue ?? '');
+      unit.nodes.forEach((node, index) => {
+        if (!node?.isConnected) return;
+        node.nodeValue = index === 0 ? translated : '';
+      });
       unit.replaced = true;
       return null;
     }
@@ -486,6 +525,29 @@
     }
     state.inserted.push(node);
     return node;
+  }
+
+  /** 把已翻译主项的译文复制到同文本的重复段落 */
+  function applyAliases() {
+    state.units.forEach((unit) => {
+      if (!unit.aliasOf || unit.translated) return;
+      if (!unit.aliasOf.translated) return;
+      unit.translated = unit.aliasOf.translated;
+      placeTranslation(unit);
+    });
+  }
+
+  /**
+   * 按最终保留的 unit 重建文本索引。
+   * MAX_UNITS 截断会把尾部 unit 丢掉，索引里若继续指向这些未被跟踪的 unit，
+   * 后续 SPA 新增的相同文本会 aliasing 到一个永远不会被翻译的对象上。
+   */
+  function rebuildTextIndex(units) {
+    textIndex.clear();
+    units.forEach((unit) => {
+      const key = unit.text.toLowerCase();
+      if (!textIndex.has(key)) textIndex.set(key, unit.aliasOf || unit);
+    });
   }
 
   /** 切换显示方式：先整体还原再重放，避免替换与追加两种结果混在一起 */
@@ -510,12 +572,16 @@
   function removeTranslations() {
     state.inserted.forEach((node) => node.remove());
     state.inserted = [];
-    // 替换模式改的是文本节点本身，必须按原文写回
+    // 替换模式改的是文本节点本身，必须按原文逐个写回
     state.units.forEach((unit) => {
       if (!unit.replaced) return;
-      const node = unit.nodes?.[0];
-      if (node?.isConnected && unit.original !== undefined) node.nodeValue = unit.original;
+      (unit.nodes || []).forEach((node, index) => {
+        if (!node?.isConnected) return;
+        const original = Array.isArray(unit.originals) ? unit.originals[index] : undefined;
+        if (original !== undefined) node.nodeValue = original;
+      });
       unit.replaced = false;
+      unit.originals = null;
     });
     state.hidden = false;
     if (ui) {
@@ -528,9 +594,20 @@
 
   async function runTranslation() {
     if (state.running) return;
-    if (!state.units.length) state.units = collectUnits();
+    if (!state.units.length) {
+      state.units = collectUnits().slice(0, MAX_UNITS);
+      rebuildTextIndex(state.units);
+    }
     if (!state.units.length) {
       setStatus('没有找到可翻译的正文');
+      return;
+    }
+
+    // 已翻译的主项不再重复请求；重复段落直接复用对应主项的译文
+    applyAliases();
+    const pending = state.units.filter((unit) => !unit.aliasOf && !unit.translated);
+    if (!pending.length) {
+      updateToolbar();
       return;
     }
 
@@ -540,19 +617,20 @@
       ui.stop.hidden = false;
       ui.retry.hidden = true;
     }
-    const total = state.units.length;
+    const total = pending.length;
 
     try {
       if (state.engine === 'local') {
         for (let index = 0; index < total; index += 1) {
           if (state.stopped) break;
           setStatus(`正在翻译 ${index + 1} / ${total}`);
-          const unit = state.units[index];
+          const unit = pending[index];
           try {
             const translated = await translateByLocal(unit.text);
             if (translated) {
               unit.translated = translated;
               placeTranslation(unit);
+              applyAliases();
             }
           } catch (error) {
             if (error?.code === 'need-download') {
@@ -565,12 +643,12 @@
           }
         }
       } else {
-        const batches = planBatches(state.units);
+        const batches = planBatches(pending);
         for (let cursor = 0; cursor < batches.length; cursor += 1) {
           if (state.stopped) break;
           setStatus(`正在翻译第 ${cursor + 1} / ${batches.length} 批`);
           const batch = batches[cursor];
-          const texts = batch.map((index) => state.units[index].text);
+          const texts = batch.map((index) => pending[index].text);
           let results = null;
           try {
             results = await translateByAi(texts);
@@ -595,7 +673,7 @@
           }
           batch.forEach((unitIndex, offset) => {
             const translated = String(results?.[offset] || '').trim();
-            const unit = state.units[unitIndex];
+            const unit = pending[unitIndex];
             if (translated) {
               unit.translated = translated;
               placeTranslation(unit);
@@ -603,6 +681,7 @@
               state.failed += 1;
             }
           });
+          applyAliases();
         }
       }
     } finally {
@@ -619,6 +698,54 @@
     }
   }
 
+  /* --------------------------- SPA 增量翻译 --------------------------- */
+
+  /**
+   * 观察后续插入的节点。
+   * 只监听 childList + subtree，并忽略工具条与译文节点本身；
+   * 防抖 800ms 合并连续插入，避免列表懒加载时逐条触发请求。
+   */
+  function startObserver() {
+    if (state.observer || !document.body) return;
+    state.observer = new MutationObserver((mutations) => {
+      if (state.stopped) return;
+      const roots = [];
+      for (const mutation of mutations) {
+        for (const node of mutation.addedNodes) {
+          if (node.nodeType !== 1) continue;
+          if (node.id === HOST_ID || node.hasAttribute?.(MARK)) continue;
+          if (node.closest?.(`#${HOST_ID}`)) continue;
+          roots.push(node);
+        }
+      }
+      if (!roots.length) return;
+      clearTimeout(state.rescanTimer);
+      // 记下本次新增的根节点，防抖后只扫描这些子树
+      state.rescanRoots = roots;
+      state.rescanTimer = setTimeout(() => {
+        const pending = state.rescanRoots || [];
+        state.rescanRoots = null;
+        void translateNewContent(pending);
+      }, 800);
+    });
+    state.observer.observe(document.body, { childList: true, subtree: true });
+  }
+
+  async function translateNewContent(roots = null) {
+    if (state.running || state.stopped) return;
+    if (!state.units.length) return;
+    const known = new Set(state.units.map((unit) => unit.block));
+    const fresh = collectUnits(roots).filter((unit) => !known.has(unit.block));
+    if (!fresh.length) return;
+    // 总量仍受 MAX_UNITS 约束，避免无限滚动页面把内存与请求量拖爆
+    const used = state.units.filter((unit) => !unit.aliasOf).length;
+    const remaining = Math.max(0, MAX_UNITS - used);
+    if (!remaining) return;
+    state.units.push(...fresh.slice(0, remaining));
+    rebuildTextIndex(state.units);
+    await runTranslation();
+  }
+
   /* ------------------------------ 启动 ------------------------------ */
 
   async function start() {
@@ -633,9 +760,11 @@
       settings = null;
     }
 
-    const collected = collectUnits();
-    // 文章型容器用双语对照；界面型页面直接替换原文，避免每行多出一条译文把版面拉高
-    state.mode = contentScoped ? 'bilingual' : 'replace';
+    const collected = collectUnits().slice(0, MAX_UNITS);
+    rebuildTextIndex(collected);
+    // 始终用双语对照：替换原文会直接改掉页面内容，用户很难发现哪里被改过；
+    // 想用简洁视图时再手动点工具条上的「替换」
+    state.mode = 'bilingual';
     const samples = collected.slice(0, 12).map((unit) => unit.text).join(' ');
     if (!collected.length) {
       // 整页都是中文时片段会被全部过滤掉，这里回看页面本身，避免误报「没有正文」
@@ -667,6 +796,8 @@
 
     state.units = collected;
     setStatus('正在扫描页面…');
+    // SPA 会在首轮之后继续插入内容，先挂上观察器，新增块自动补翻
+    startObserver();
     await runTranslation();
   }
 

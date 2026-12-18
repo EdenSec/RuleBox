@@ -103,6 +103,7 @@ import {
   exportNoteAsPdf
 } from '../core/notebook-export.js';
 import { uid, copyText, sanitizeFilename } from '../core/utils.js';
+import { isPrivateUrl } from '../core/net-guard.js';
 import { openImageViewer } from '../ui/image-viewer.js';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = chrome.runtime.getURL('vendor/pdfjs/pdf.worker.min.mjs');
@@ -933,7 +934,28 @@ function resetDocumentState() {
   return seq;
 }
 
-async function openRemote(src, { title = '', page = 1 } = {}) {
+async function openRemote(src, { title = '', page = 1, confirmed = false } = {}) {
+  // 阅读页用扩展身份直接抓取 ?src= 指向的地址，回环 / 内网地址必须显式确认：
+  // 否则任意网页只要把阅读页链接指向 http://127.0.0.1:xxxx 就能借扩展读取本机响应。
+  if (!confirmed && isPrivateUrl(src)) {
+    let host = '';
+    try {
+      host = new URL(src).host;
+    } catch {
+      host = '';
+    }
+    setStatus('该地址位于本机或内网');
+    el.meta.textContent = '等待确认';
+    showNotice(`这个地址指向本机或内网（${host}）。继续读取会把该地址的内容载入阅读页，内容只在本机解析，不会上传。`, {
+      label: '继续读取',
+      onClick: () => {
+        hideNotice();
+        void openRemote(src, { title, page, confirmed: true });
+      }
+    });
+    return;
+  }
+
   setStatus('正在读取 PDF…', 'loading');
   el.meta.textContent = '正在载入文档…';
   let lastProgressAt = 0;
@@ -966,7 +988,7 @@ async function openRemote(src, { title = '', page = 1 } = {}) {
       fileName: '',
       title: title || guessTitle(src),
       page,
-      retry: () => void openRemote(src, { title, page })
+      retry: () => void openRemote(src, { title, page, confirmed: true })
     });
   } catch (error) {
     const message = describeError(error);
@@ -975,7 +997,7 @@ async function openRemote(src, { title = '', page = 1 } = {}) {
     showHint('读取这篇 PDF 失败，可以换一个文件或回到原标签页确认文档能正常打开。');
     showNotice(message, {
       label: '重新载入',
-      onClick: () => void openRemote(src, { title, page })
+      onClick: () => void openRemote(src, { title, page, confirmed: true })
     });
   }
 }

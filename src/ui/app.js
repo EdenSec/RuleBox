@@ -34,7 +34,7 @@ import {
   getHidden,
   setHidden
 } from '../core/storage.js';
-import { requestAI, AIError, getActiveProfile } from '../core/ai-client.js';
+import { requestAI, AIError, getActiveProfile, needsEndpointConfirmation } from '../core/ai-client.js';
 import {
   MAX_INPUT_CHARS,
   detectDirection,
@@ -84,9 +84,9 @@ import { UPDATE_REQUEST_STALE_MS, resolveUpdateState } from '../core/update-chec
 const hasChrome = typeof chrome !== 'undefined';
 
 /**
- * 快捷键文案随平台变化：macOS 用 ⌘，Windows / Linux 用 Ctrl。
- * 按键逻辑本身同时接受 ctrlKey / metaKey，这里只影响界面提示文字，
- * 避免 Mac 用户看到“Ctrl+K”这种自己键盘上找不到的组合。
+ * 面板内快捷键文案。
+ * 搜索统一用 Alt+K：在标签页与侧边栏里 Ctrl/Cmd+K 是浏览器“地址栏搜索”，
+ * 页面根本收不到，写出来只会误导用户；真实 popup 里仍额外兼容 Ctrl+K。
  * 平台判定统一走 core/utils.js 的 isMacPlatform，设置页的快捷键弹窗复用同一实现。
  */
 const IS_MAC = isMacPlatform();
@@ -95,8 +95,8 @@ const TAB_IDS = ['snippets', 'payloads', 'cyber', 'ai', 'translate', 'tools'];
 // 工具面板的子工具白名单，用于恢复上次选择
 const TOOL_IDS = ['codec', 'hash', 'crypto', 'wechat', 'ip', 'cookie'];
 const SHORTCUT = {
-  search: IS_MAC ? '⌘K' : 'Ctrl+K',
-  searchKbd: IS_MAC ? '⌘ K' : 'Ctrl K',
+  search: 'Alt+K',
+  searchKbd: 'Alt K',
   send: IS_MAC ? '⌘Enter' : 'Ctrl+Enter'
 };
 
@@ -819,14 +819,19 @@ function bindTabs() {
     // 否则会在遮罩后面切换标签并夺走弹窗内的焦点。
     if (document.querySelector('.rb-overlay, .rb-note-overlay')) return;
     const mod = event.ctrlKey || event.metaKey;
-    if (mod && event.key.toLowerCase() === 'k') {
+    const alt = event.altKey && !mod;
+    // Alt+K 是面板自己的组合；Ctrl/Cmd+K 只在真实 popup 里兼容，
+    // 因为标签页 / 侧边栏中它属于浏览器的地址栏搜索，页面收不到也不该抢占
+    if (event.key.toLowerCase() === 'k' && (alt || (mod && state.contextType === 'POPUP'))) {
       event.preventDefault();
       // AI / 聚合查询 / 翻译 / 工具标签下搜索栏是隐藏的，直接 focus 会静默失败；先切回语法库
       if (state.tab === 'ai' || state.tab === 'cyber' || state.tab === 'translate' || state.tab === 'tools') switchTab('snippets');
       $('#search-input').focus();
       $('#search-input').select();
     }
-    if (mod && ['1', '2', '3', '4', '5', '6'].includes(event.key)) {
+    // 标签切换同样改用 Alt+数字：Ctrl/Cmd+1..8 被浏览器用于切换标签页，
+    // 面板里写 Ctrl+1..6 会让用户按下去时切走整个浏览器标签
+    if (alt && ['1', '2', '3', '4', '5', '6'].includes(event.key)) {
       event.preventDefault();
       switchTab(['snippets', 'payloads', 'cyber', 'ai', 'translate', 'tools'][Number(event.key) - 1]);
     }
@@ -917,9 +922,11 @@ function resetContentScroll() {
 /* ------------------------------------------------------------------ */
 
 /**
- * 需要跨面板开关保留的状态：下拉筛选、只看收藏、加载进度与各标签阅读位置。
+ * 需要跨面板开关保留的状态：下拉筛选、只看收藏与各标签阅读位置。
  * 搜索关键词刻意不保存——重开面板后只剩几条结果、搜索框却是空的，
  * 用户很难理解发生了什么，反而增加困惑。
+ * “加载更多”的条数同样不保存：它只是本次浏览的临时进度，存下来会让每次重开面板
+ * 都一次性渲染上千张卡片（数据量越大越慢），需要时再点一次“加载更多”即可。
  */
 const UI_SAVE_DELAY = 120;
 let uiSaveTimer = null;
@@ -937,7 +944,6 @@ function uiStateSnapshot() {
     payloadGroup: state.payloadGroup,
     payloadCategory: state.payloadCategory,
     favoritesOnly: state.favoritesOnly,
-    limit: state.limit,
     translateEngine: state.translate.engine,
     tools: {
       activeTool: state.tools.activeTool,
@@ -991,7 +997,8 @@ function restoreUiState(saved) {
       state.tools.lookupProvider = saved.tools.lookupProvider;
     }
   }
-  if (Number.isFinite(saved.limit) && saved.limit >= 60) state.limit = Math.floor(saved.limit);
+  // 旧版本把“加载更多”的条数存进 uiState，重开面板会一次渲染上千张卡片；
+  // 这里不再恢复该值（state.limit 保持默认 60），历史数据自然被忽略
   if (saved.scroll && typeof saved.scroll === 'object') {
     for (const tab of TAB_IDS) {
       const y = Number(saved.scroll[tab]);
@@ -2886,7 +2893,12 @@ function renderCyberPager() {
   const groups = (data.results || []).filter((group) => group.ok);
   const page = Number(data.page) || 1;
   const size = Number(data.size) || state.cyber.pageSize;
-  const hasMore = groups.some((group) => group.items.length >= size || group.total > page * size);
+  // 每个平台按自己“实际返回的每页条数”判断：Shodan 固定 100 条/页，
+  // 用用户选择的 10 / 20 / 50 会让分页判断失真
+  const hasMore = groups.some((group) => {
+    const groupSize = Number(group.size) || size;
+    return group.items.length >= groupSize || group.total > page * groupSize;
+  });
   const show = page > 1 || hasMore;
   holder.hidden = !show;
   if (!show) {
@@ -3185,6 +3197,15 @@ function aiReadiness() {
       status: `${profile.name} · 未填 Key`,
       state: 'warn',
       notice: `AI 档案「${profile.name}」还没有填写 API Key。`
+    };
+  }
+  // 非内置域名必须先确认：否则用户只会看到发送后的报错，不知道要回设置页勾选
+  if (needsEndpointConfirmation(profile)) {
+    return {
+      ready: false,
+      status: `${profile.name} · 待确认端点`,
+      state: 'warn',
+      notice: `AI 档案「${profile.name}」使用的是非内置供应商地址，请到设置页勾选「确认向该地址发送对话内容」。`
     };
   }
   return { ready: true, status: `${profile.name} · ${profile.model}`, state: 'ok', notice: '' };
@@ -3837,6 +3858,26 @@ function refreshTranslateStatus() {
 }
 
 /**
+ * 在线翻译的外发提示。
+ * 阅读页在切到在线引擎时会提示一次，面板此前没有对应提示——用户可能以为
+ * “翻译”始终在本机完成，从而把密钥、Cookie 之类内容粘进在线引擎。
+ */
+function showOnlineTranslateNotice(online) {
+  renderTranslateNotice(
+    `${online.name} 会把待翻译文本发送到第三方翻译服务，请勿粘贴密钥、Cookie 等敏感内容；内置引擎完全在本机运行。`,
+    '改用内置',
+    () => {
+      state.translate.engine = 'local';
+      const select = $('#translate-engine');
+      if (select) select.value = 'local';
+      renderTranslateNotice('');
+      refreshTranslateStatus();
+      persistUiState();
+    }
+  );
+}
+
+/**
  * 面板内提示条：文案与操作按钮由一个入口统一写入，
  * 避免多个错误分支各自拼 DOM 造成文案与按钮错位。
  */
@@ -3992,6 +4033,9 @@ async function openPageTranslateEntry() {
 async function initTranslateStatus() {
   const select = $('#translate-engine');
   if (select) select.value = state.translate.engine;
+  // 恢复上次选择的在线引擎时同样提示一次外发范围，避免“静默联网”
+  const online = getOnlineProvider(state.translate.engine);
+  if (online) showOnlineTranslateNotice(online);
   updateTranslateMeta();
   refreshTranslateStatus();
   state.translate.localState = await localAvailability({ source: 'en', target: 'zh' });
@@ -4201,7 +4245,9 @@ function bindTranslate() {
   select.value = state.translate.engine;
   select.addEventListener('change', () => {
     state.translate.engine = TRANSLATE_ENGINES.includes(select.value) ? select.value : 'auto';
-    renderTranslateNotice('');
+    const online = getOnlineProvider(state.translate.engine);
+    if (online) showOnlineTranslateNotice(online);
+    else renderTranslateNotice('');
     refreshTranslateStatus();
     persistUiState();
     // 从“只用 AI”切回默认/本地时，借这次点击把模型下载提前启动
@@ -4339,7 +4385,7 @@ function renderFooter() {
 
   if (state.tab === 'tools') {
     count.textContent = '编解码 / 哈希 / 加解密均在本地完成';
-    hint.textContent = 'Ctrl+1..6 切换标签';
+    hint.textContent = 'Alt+1..6 切换标签';
     return;
   }
 
