@@ -4,6 +4,20 @@
   min-height: 0;
 }
 
+.rb-guide [hidden] {
+  display: none;
+}
+
+.rb-guide .rb-dialog-head {
+  gap: 6px;
+  padding: 10px 12px;
+  flex-wrap: wrap;
+}
+
+.rb-guide .rb-dialog-title {
+  white-space: nowrap;
+}
+
 .rb-guide .rb-dialog-head > span,
 .rb-guide-meta,
 .rb-guide-source {
@@ -41,8 +55,76 @@
 }
 
 .rb-guide-meta {
-  padding: 8px 14px;
+  align-items: center;
+  padding: 6px 14px;
   border-bottom: 1px solid var(--rb-border);
+}
+
+.rb-guide-meta > .rb-select {
+  flex: 0 0 auto;
+  width: auto;
+  padding: 4px 6px;
+  font-size: 11px;
+}
+
+.rb-guide-note {
+  margin: 0;
+  padding: 10px 12px;
+  color: var(--rb-fg-muted);
+  font-size: 11px;
+  line-height: 1.65;
+}
+
+.rb-guide-note strong {
+  display: block;
+  color: var(--rb-fg);
+  font-size: 12px;
+  margin-bottom: 3px;
+}
+
+.rb-guide-table {
+  width: 100%;
+  border-spacing: 0;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.rb-guide-table :is(th, td) {
+  padding: 6px;
+  border-top: 1px solid var(--rb-border);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.rb-guide-table :is(th, td):first-child {
+  padding-left: 12px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+
+.rb-guide-table :is(th, td):last-child {
+  padding-right: 12px;
+}
+
+.rb-guide-table :is(thead th, tfoot td, tfoot th) {
+  position: sticky;
+  background: var(--rb-bg-elev);
+  font-weight: 600;
+  z-index: 1;
+}
+
+.rb-guide-table thead th { top: 0; }
+.rb-guide-table tfoot :is(th, td) { bottom: 0; }
+.rb-guide-table tbody th { font-weight: normal; }
+.rb-guide-table tbody tr:hover { background: var(--rb-bg-hover); }
+.rb-guide-table button {
+  padding: 2px 0;
+  text-align: left;
+  color: var(--rb-info);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  scroll-margin-block: 40px;
 }
 
 .rb-guide-results {

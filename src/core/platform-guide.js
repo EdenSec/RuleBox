@@ -11,28 +11,41 @@ export function isGuideCommand(question) {
   return COMMAND.test(normalize(question));
 }
 
+/** 只接收独立的目录问题，避免把翻译、写作等提到目录的请求拦下来。 */
+export function isInventoryQuestion(question) {
+  const text = normalize(question).replace(/[?。!]+$/, '').trim();
+  if (COMMAND.test(text) && text.replace(COMMAND, '') === 'stats') return true;
+  const phrase = text.replace(COMMAND, '').replace(/\s+/g, '');
+  return /^(?:请问|请|帮我)?(?:查看|看看|打开)?(?:本地|内置|平台|ai)?(?:资料库|知识库)(?:(?:的)?(?:收录概览|收录情况|统计)|(?:收录|包含|支持|覆盖|有)(?:了)?(?:哪些|多少个?)平台|(?:收录了?|有)多少条资料)$/.test(phrase);
+}
+
 export function validateGuide(catalog) {
   const invalid = () => { throw new Error('平台资料格式不正确'); };
   if (catalog?.schemaVersion !== 1 || !catalog.platforms || !catalog.sources ||
-      !/^\d{4}-\d{2}-\d{2}$/.test(catalog.reviewedOn) ||
+      typeof catalog.reviewedOn !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(catalog.reviewedOn) ||
+      new Date(catalog.reviewedOn).toJSON()?.slice(0, 10) !== catalog.reviewedOn ||
       !Array.isArray(catalog.records) || !catalog.records.length) invalid();
-  const validWords = (words) => Array.isArray(words) && words.length > 0 &&
-    words.every((word) => typeof word === 'string' && word.trim());
+  const validText = (value) => typeof value === 'string' && value.trim().length > 0;
+  const validWords = (words) => Array.isArray(words) && words.length > 0 && words.every(validText);
   const safeUrl = (s) => {
+    if (!validText(s)) return false;
     const url = new URL(s);
     return url.protocol === 'https:' && !url.username && !url.password;
   };
-  for (const p of Object.values(catalog.platforms)) {
-    if (!p.name || !validWords(p.aliases) || !safeUrl(p.portal)) invalid();
+  for (const [id, p] of Object.entries(catalog.platforms)) {
+    if (!/^[a-z][a-z0-9-]*$/.test(id) || id === 'all' ||
+        !validText(p.name) || !validWords(p.aliases) || !safeUrl(p.portal)) invalid();
   }
-  for (const [label, url] of Object.values(catalog.sources)) {
-    if (!label || !safeUrl(url)) invalid();
+  for (const source of Object.values(catalog.sources)) {
+    if (!Array.isArray(source) || source.length !== 2 || !validText(source[0]) || !safeUrl(source[1])) invalid();
   }
   const seen = new Set();
   for (const row of catalog.records) {
-    if (!/^[a-z][a-z0-9-]+$/.test(row.id || '') || seen.has(row.id) || !Object.hasOwn(catalog.platforms, row.platform) ||
-        !row.title || !row.answer || !validWords(row.terms) ||
-        (!row.lines && !row.source) || (row.source && !Object.hasOwn(catalog.sources, row.source))) invalid();
+    if (!validText(row.id) || !/^[a-z][a-z0-9-]+$/.test(row.id) || seen.has(row.id) ||
+        !validText(row.platform) || !Object.hasOwn(catalog.platforms, row.platform) ||
+        !validText(row.title) || !validText(row.answer) || !validWords(row.terms) ||
+        (!row.lines && !row.source) || (row.lines != null && !validText(row.lines)) ||
+        (row.source != null && (!validText(row.source) || !Object.hasOwn(catalog.sources, row.source)))) invalid();
     seen.add(row.id);
   }
   return catalog;
@@ -55,10 +68,11 @@ export function guideDirectoryScope(catalog, { question, platformId = 'all', loc
 }
 
 /** 目录支持平台别名与关键词组合，和自动问答的意图判断分开。 */
-export function filterGuideRecords(catalog, platformId, query) {
+export function filterGuideRecords(catalog, platformId, query, status = 'all') {
   const words = normalize(query).split(/\s+/).filter(Boolean);
   return catalog.records.filter((row) => {
     if (platformId !== 'all' && platformId !== row.platform) return false;
+    if (status !== 'all' && status !== (row.source ? 'sourced' : 'pending')) return false;
     const { name, aliases } = catalog.platforms[row.platform];
     const text = normalize([name, ...aliases, row.title, ...row.terms, row.answer].join(' '));
     return words.every((word) => /^[=!&|]+$/.test(word) ? contains(text, word) : text.includes(word));

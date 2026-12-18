@@ -334,7 +334,8 @@ app.js bindAi → sendAi → requestAI（ai-client.js）
 #### 平台文档 Skill
 
 - [Skill](../skills/rulebox-platform-guide/SKILL.md) 供独立宿主读取。扩展从同目录的 `references/catalog.json` 加载结构化资料，不执行 Markdown。发布清单只额外放行这一个 JSON 文件。目录损坏时保留普通对话，明确的本地查阅提示无法加载。
-- 设置页和面板共用 `src/ui/guide-browser.js` 加载、校验并展示资料。面板提交前先调用 `guideDirectoryScope`。留空点「本地资料库」、单独发送 `/docs` 或明确查阅单个平台名时，使用返回的平台范围打开目录。返回 `null` 时继续判断是否为资料问答。目录筛选只用 `filterGuideRecords`，不改变 AI 目标、对话记录或用量。目录和聊天回复的出处均由 `guideLinks` 从同一份资料生成。
+- 设置页和面板共用 `src/ui/guide-browser.js` 加载、校验并展示资料。`isInventoryQuestion` 识别 `/docs stats` 和独立的资料目录统计问题。`guideDirectoryScope` 处理空的本地查阅、单独的 `/docs` 或明确查阅的平台名。两者都未命中时继续判断是否为资料问答。目录按平台、关键词与来源调用 `filterGuideRecords`，不改变 AI 目标、对话记录或用量。目录和聊天回复的出处均由 `guideLinks` 从同一份资料生成。
+- 浏览器与 MCP 共用 `src/core/guide-inventory.js` 统计标题和出处。在浏览器内，`loadAll` 从内置文件独立生成 `builtinTemplateCounts`，先于隐藏过滤且不合入用户数据。`inventoryRows` 按平台 ID 合并两类统计，未加载时以横线表示未知。模板统计不进入 MCP 工具返回值或模型请求。
 - `src/core/platform-guide.js` 不依赖浏览器。将解析的目录交给 `validateGuide`，再调用 `lookupGuide(catalog, { question, platformId, local })`。结果为 `null` 表示普通对话。显式查阅、没有候选或跨平台比较都由本地回答。比较最多三个平台，每个平台最多两条。问题中明确的平台优先于下拉选择。
 - `answerGuide` 接受可选的编号选择回调。单平台自动命中时，宿主通过 `requestAI` 的独立系统提示词路径传递问题及最多三条候选。只接受本轮合法编号组成的 JSON 数组。空数组表示证据不足，异常、非法编号或模型散文回退到标明来源的本地候选。用户停止时不再追加答案。
 - `rb.aiHistory` 中资料问答双方都有 `guideIds` 数组。普通历史组装排除这些消息，链接由 `guideLinks` 从当前目录重建。复用到网页或只读 MCP 工具时使用同一目录和函数，结构化结果限于编号、释义、出处与审核日期。

@@ -39,6 +39,7 @@ import { toast, confirmDialog, badge, itemKey } from './components.js';
 import { icon } from './icons.js';
 import { openFormDialog, openInfoDialog } from './form-dialog.js';
 import { loadPlatformGuide, openGuideBrowser } from './guide-browser.js';
+import { guideInventory } from '../core/guide-inventory.js';
 import { openItemDialog } from './item-dialog.js';
 
 const hasChrome = typeof chrome !== 'undefined';
@@ -1949,12 +1950,13 @@ async function bindGuideBrowser() {
     summary.textContent = '平台资料加载失败，请重新加载扩展。普通对话仍可使用。';
     return;
   }
-  const total = catalog.records.length;
-  const verified = catalog.records.filter((row) => row.source).length;
-  summary.textContent = `快照 ${catalog.reviewedOn} · ${Object.keys(catalog.platforms).length} 个平台 · ${total} 条资料（${verified} 条有官方出处，${total - verified} 条摘录待复核）`;
+  const { total, platforms, sourced, pending } = guideInventory(catalog);
+  summary.textContent = `快照 ${catalog.reviewedOn} · ${platforms.length} 个平台 · ${total} 条资料（${sourced} 条有官方出处，${pending} 条摘录待复核）`;
   const button = $('#btn-ai-guide');
   button.disabled = false;
-  button.addEventListener('click', () => openGuideBrowser(catalog));
+  button.addEventListener('click', () => openGuideBrowser(catalog, {
+    templateCounts: state.data?.builtinTemplateCounts
+  }));
 }
 
 function bindAi() {

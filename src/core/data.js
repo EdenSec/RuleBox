@@ -209,6 +209,12 @@ export async function loadAll(force = false) {
     cache = {
       version: index.version || 1,
       updated: index.updated || '',
+      // 统计发布包里的模板，避免自定义或隐藏条目改变资料概览。
+      builtinTemplateCounts: snippetFiles.map(({ platform: id, items }) => ({
+        id,
+        name: builtinPlatforms.find((p) => p.id === id)?.name || id,
+        count: items.length
+      })),
       platforms,
       platformMap: new Map(platforms.map((platform) => [platform.id, platform])),
       snippets,

@@ -34,7 +34,7 @@ import {
   getHidden,
   setHidden
 } from '../core/storage.js';
-import { answerGuide, guideDirectoryScope, guideLinks, isGuideCommand, lookupGuide } from '../core/platform-guide.js';
+import { answerGuide, guideDirectoryScope, guideLinks, isGuideCommand, isInventoryQuestion, lookupGuide } from '../core/platform-guide.js';
 import { guideSourceLink, loadPlatformGuide, openGuideBrowser } from './guide-browser.js';
 import { requestAI, AIError, getActiveProfile, needsEndpointConfirmation } from '../core/ai-client.js';
 import {
@@ -3262,8 +3262,9 @@ function bindAi() {
   };
   const updateGuideButton = () => {
     const question = input.value.trim();
-    const directory = guideDirectoryScope(state.ai.guide, { question, local: true }) !== null;
-    guideLabel.textContent = directory ? '本地资料库' : '本地查资料';
+    const overview = isInventoryQuestion(question);
+    const directory = overview || guideDirectoryScope(state.ai.guide, { question, local: true }) !== null;
+    guideLabel.textContent = overview ? '收录概览' : directory ? '本地资料库' : '本地查资料';
     guideButton.title = directory
       ? '浏览平台术语和出处。输入问题后可直接查阅，不调用 AI。'
       : '只用内置资料回答当前问题，不调用 AI，不消耗额度。';
@@ -3290,13 +3291,16 @@ function bindAi() {
     const question = input.value.trim();
     const request = { question, platformId: state.ai.platform, local };
     const scope = guideDirectoryScope(state.ai.guide, request);
-    if (scope !== null) {
+    const overview = isInventoryQuestion(question);
+    if (overview || scope !== null) {
       // 点击浏览不改草稿。显式提交的目录命令已处理，不留在输入框里。
       if (!local && state.ai.guide) {
         input.value = '';
         input.dispatchEvent(new Event('input'));
       }
-      openGuideBrowser(state.ai.guide, scope);
+      openGuideBrowser(state.ai.guide, {
+        platformId: scope ?? 'all', templateCounts: state.data.builtinTemplateCounts, overview
+      });
       return;
     }
     if (!question) return;
@@ -3788,7 +3792,7 @@ async function onAiMessageClick(event) {
   if (!button) return;
 
   if (button.dataset.action === 'guide-directory') {
-    openGuideBrowser(state.ai.guide);
+    openGuideBrowser(state.ai.guide, { templateCounts: state.data.builtinTemplateCounts });
     return;
   }
 
@@ -4801,7 +4805,8 @@ function renderFooter() {
   renderHiddenFooter();
 
   if (state.tab === 'ai') {
-    const local = !state.ai.busy && isGuideCommand($('#ai-input').value);
+    const question = $('#ai-input').value;
+    const local = !state.ai.busy && (isGuideCommand(question) || isInventoryQuestion(question));
     const message = local ? '仅查本地资料，不调用 AI' : 'AI 输出仅供辅助，请核对字段后使用';
     if (count.textContent !== message) count.textContent = message;
     // 生成中把快捷键提示换成“停止”，让用户知道此刻能做什么
