@@ -4,6 +4,7 @@
  */
 
 import { SEARCH_PROVIDERS, SEARCH_PAGE_SIZES } from './search-providers.js';
+import { sanitizeTrustedHosts } from './tab-guard.js';
 
 export const STORAGE_KEYS = {
   settings: 'rb.settings',
@@ -56,7 +57,9 @@ export const DEFAULT_SETTINGS = {
     // 后台定时读取发布仓库的 manifest.json 并提示新版本
     updateCheck: true,
     // GitHub 的 README / Issue / PR / Wiki / Gist 里点图片就地放大，不跳转新页面
-    githubImagePreview: true
+    githubImagePreview: true,
+    // 打开或切换网页时自动在本地识别钓鱼仿冒页面，并在风险页面显示角标与顶部提示
+    autoPhishGuard: true
   },
   search: {
     // 聚合查询总开关（关闭后面板仍保留入口提示，但不会发起任何测绘 API 请求）
@@ -138,7 +141,9 @@ export const DEFAULT_SETTINGS = {
   },
   security: {
     // VirusTotal API Key：只保存在本机，不参与导出；留空时仅使用本地检测
-    virustotalApiKey: ''
+    virustotalApiKey: '',
+    // 自动页面检测的可信站点白名单：命中主机及其子域不再触发自动检测与提示
+    trustedHosts: []
   }
 };
 
@@ -224,13 +229,16 @@ export function mergeSettings(input) {
   merged.security = {
     virustotalApiKey: typeof security.virustotalApiKey === 'string'
       ? security.virustotalApiKey.trim().slice(0, 512)
-      : ''
+      : '',
+    trustedHosts: sanitizeTrustedHosts(security.trustedHosts)
   };
 
   // 更新提醒开关：只有明确写入 false 才关闭，旧配置缺字段时保持默认开启
   merged.features.updateCheck = merged.features.updateCheck !== false;
   // GitHub 图片预览同理：默认开启，旧配置没有该字段时不受影响
   merged.features.githubImagePreview = merged.features.githubImagePreview !== false;
+  // 打开网页自动检测钓鱼页面：默认开启，只有明确写入 false 才关闭
+  merged.features.autoPhishGuard = merged.features.autoPhishGuard !== false;
 
   // ai.enabled 与 features.ai 分别对应“AI 助手”分区与“通用”分区的同一个开关；
   // 历史配置可能只改过其中一个，这里统一归一化，避免两处显示相反、面板提示与实际请求行为不一致

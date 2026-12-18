@@ -353,6 +353,30 @@
           </header>
 
           <div class="rb-card">
+            <h3 class="rb-card-title">当前页面自动检测</h3>
+            <div class="rb-opt-row">
+              <div class="rb-opt-row-main">
+                <span class="rb-opt-row-title">打开网页时自动识别钓鱼仿冒页面</span>
+                <span class="rb-opt-row-desc">页面加载完成后在本地分析网址、同形字或转码域名、品牌仿冒、诱导文案与登录表单；高度可疑或可疑时在工具栏显示角标并在页面顶部提示。只读取页面结构与文本，不读取输入内容，不上传任何数据。</span>
+              </div>
+              <label class="rb-switch">
+                <input id="opt-auto-phish-guard" type="checkbox" aria-label="打开网页时自动识别钓鱼仿冒页面">
+                <span></span>
+              </label>
+            </div>
+            <label class="rb-field rb-field--stack">
+              <span class="rb-field-label">可信站点白名单</span>
+              <textarea id="opt-phish-trusted-hosts" class="rb-textarea rb-mono" rows="4" spellcheck="false"
+                placeholder="每行一个域名，例如 example.test"></textarea>
+              <span class="rb-field-hint">命中白名单的主机及其子域不会自动检测或弹出提示；留空保存即清空。最多 200 条，只接受合法域名。</span>
+            </label>
+            <div class="rb-inline">
+              <button id="btn-phish-trusted-save" class="rb-btn rb-btn--ghost rb-btn--sm" type="button">保存白名单</button>
+              <span id="phish-trusted-status" class="rb-field-hint" role="status" aria-live="polite"></span>
+            </div>
+          </div>
+
+          <div class="rb-card">
             <h3 class="rb-card-title">VirusTotal API Key</h3>
             <div class="rb-opt-row">
               <div class="rb-opt-row-main">

@@ -5,7 +5,13 @@
  * 所有联网动作都由用户显式点击触发；API Key 只在发起请求时从本地设置读取，不写入 DOM、不打印日志。
  */
 import { el, copyText, formatBytes } from '../core/utils.js';
-import { getSettings } from '../core/storage.js';
+import { getSettings, patchSettings } from '../core/storage.js';
+import {
+  addTrustedHost,
+  matchTrustedHost,
+  normalizeTrustedHost,
+  sanitizeTrustedHosts
+} from '../core/tab-guard.js';
 import {
   analyzeUrl,
   analyzePageFeatures,
@@ -140,9 +146,12 @@ export function createSecurityPanel({ root, activeSection = 'phish', onChange = 
     fileBusy: false,
     phishResults: [],
     phishMeta: { source: 'manual' },
+    guardBusy: false,
+    guard: { enabled: true, verdict: null, trusted: false, skipped: false, loading: true, error: '' },
     fileRecord: null,
     fileToken: 0
   };
+  let guardRequestSeq = 0;
 
   root.classList.add('rb-tools-root');
 
@@ -163,6 +172,15 @@ export function createSecurityPanel({ root, activeSection = 'phish', onChange = 
   const phishVtStatus = hintBox();
   const phishSettingsBtn = button('打开设置', 'rb-btn rb-btn--sm rb-btn--ghost');
   phishSettingsBtn.addEventListener('click', () => onOpenSettings('security'));
+
+  const phishGuardStatus = hintBox();
+  phishGuardStatus.style.flex = '1 1 200px';
+  phishGuardStatus.style.minWidth = '0';
+  const phishTrustBtn = button('信任当前站点', 'rb-btn rb-btn--sm rb-btn--ghost');
+  phishTrustBtn.hidden = true;
+  phishTrustBtn.addEventListener('click', () => {
+    void trustCurrentHost();
+  });
 
   const phishInput = textarea('每行一个网址，例如 https://example.test/download', 4);
   const phishRunBtn = button('本地检测', 'rb-btn rb-btn--sm rb-btn--primary');
@@ -185,6 +203,7 @@ export function createSecurityPanel({ root, activeSection = 'phish', onChange = 
     dataset: { secSection: 'phish' }
   }, [
     el('div', { className: 'rb-tool-inline' }, [phishVtStatus, phishSettingsBtn]),
+    el('div', { className: 'rb-tool-inline' }, [phishGuardStatus, phishTrustBtn]),
     el('div', {
       className: 'rb-tool-notice',
       text: '本地规则只分析网址结构、跳转参数和页面特征，不会自动打开链接，也不会上传页面内容。云端 VirusTotal 查询仅在你点击按钮后联网。'
@@ -602,6 +621,119 @@ export function createSecurityPanel({ root, activeSection = 'phish', onChange = 
     } finally {
       state.phishBusy = false;
       setPhishButtonsDisabled(false);
+      void refreshGuardStatus({ silent: true });
+    }
+  }
+
+  function renderGuardStatus() {
+    const guard = state.guard;
+    phishTrustBtn.hidden = true;
+    if (!guard.enabled) {
+      setHint(phishGuardStatus, '当前页面自动检测已在设置中关闭', '');
+      return;
+    }
+    if (guard.loading) {
+      setHint(phishGuardStatus, '正在检查当前页面…', '');
+      return;
+    }
+    if (guard.error) {
+      setHint(phishGuardStatus, guard.error, 'error');
+      return;
+    }
+    if (guard.trusted) {
+      setHint(phishGuardStatus, '当前站点已在可信名单中，不再自动检测', 'ok');
+      return;
+    }
+    if (guard.skipped || !guard.verdict) {
+      setHint(phishGuardStatus, '当前页面不是公网 HTTP(S) 页面，跳过自动检测', '');
+      return;
+    }
+    const verdict = guard.verdict;
+    const host = String(verdict.host || '');
+    const score = Number(verdict.score) || 0;
+    if (verdict.level === 'high') {
+      setHint(phishGuardStatus, `自动检测：高度可疑（${score} 分）${host}`, 'error');
+    } else if (verdict.level === 'suspicious') {
+      setHint(phishGuardStatus, `自动检测：可疑（${score} 分）${host}`, 'warn');
+    } else if (verdict.level === 'low') {
+      setHint(phishGuardStatus, `自动检测：低风险特征（${score} 分）${host}`, '');
+    } else {
+      setHint(phishGuardStatus, `自动检测：未发现明显风险${host ? `（${host}）` : ''}`, 'ok');
+    }
+    if ((verdict.level === 'high' || verdict.level === 'suspicious') && normalizeTrustedHost(host)) {
+      phishTrustBtn.hidden = false;
+    }
+  }
+
+  async function refreshGuardStatus(options = {}) {
+    const seq = ++guardRequestSeq;
+    if (!options.silent) {
+      state.guard.loading = true;
+      state.guard.error = '';
+      renderGuardStatus();
+    }
+    try {
+      const tab = await activeTabQuery();
+      const result = await sendBg({ type: 'rb:phish-guard-status', tabId: tab?.id }, 12000);
+      if (seq !== guardRequestSeq) return;
+      if (!result || result.ok === false) {
+        state.guard = {
+          ...state.guard,
+          enabled: true,
+          verdict: null,
+          trusted: false,
+          skipped: false,
+          loading: false,
+          error: result?.error || '读取自动检测状态失败'
+        };
+        renderGuardStatus();
+        return;
+      }
+      state.guard = {
+        enabled: result.enabled !== false,
+        verdict: result.verdict && typeof result.verdict === 'object' ? result.verdict : null,
+        trusted: result.trusted === true,
+        skipped: result.skipped === true,
+        loading: false,
+        error: ''
+      };
+      renderGuardStatus();
+    } catch {
+      if (seq !== guardRequestSeq) return;
+      state.guard = { ...state.guard, loading: false, error: '读取自动检测状态失败' };
+      renderGuardStatus();
+    }
+  }
+
+  async function trustCurrentHost() {
+    if (state.guardBusy) return;
+    const verdict = state.guard.verdict;
+    const host = normalizeTrustedHost(verdict?.host || '');
+    if (!host) return;
+    state.guardBusy = true;
+    phishTrustBtn.disabled = true;
+    try {
+      const saved = await patchSettings((draft) => {
+        const current = sanitizeTrustedHosts(draft.security?.trustedHosts);
+        draft.security = {
+          ...(draft.security || {}),
+          trustedHosts: addTrustedHost(current, host)
+        };
+        return draft;
+      });
+      const trustedHosts = sanitizeTrustedHosts(saved?.security?.trustedHosts);
+      if (!matchTrustedHost(host, trustedHosts)) {
+        setHint(phishHint, '可信站点已达上限或保存失败', 'error');
+        return;
+      }
+      setHint(phishHint, `已将 ${host} 加入可信站点，后续访问不再自动检测`, 'ok');
+      void sendBg({ type: 'rb:sync' }, 3000);
+      await refreshGuardStatus({ silent: true });
+    } catch {
+      setHint(phishHint, '保存可信站点失败，请重试', 'error');
+    } finally {
+      state.guardBusy = false;
+      phishTrustBtn.disabled = false;
     }
   }
 
@@ -1033,6 +1165,7 @@ export function createSecurityPanel({ root, activeSection = 'phish', onChange = 
       state.hasVtKey = false;
     }
     renderVtStatus();
+    void refreshGuardStatus({ silent: true });
   }
 
   function setActiveSection(id, options = {}) {
@@ -1048,6 +1181,7 @@ export function createSecurityPanel({ root, activeSection = 'phish', onChange = 
     }
     titleNode.textContent = `安全检测 / ${SECTION_META[target].label}`;
     if (!options.silent) onChange({ activeSection: target });
+    if (target === 'phish') void refreshGuardStatus({ silent: true });
   }
 
   function clearCurrent() {
@@ -1090,6 +1224,7 @@ export function createSecurityPanel({ root, activeSection = 'phish', onChange = 
   setActiveSection(state.activeSection, { silent: true });
   renderVtStatus();
   void refreshStatus();
+  void refreshGuardStatus();
 
   return {
     element: root,

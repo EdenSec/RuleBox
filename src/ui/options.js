@@ -32,6 +32,7 @@ import { PROVIDERS, getProvider, getProviderModels } from '../core/providers.js'
 import { SEARCH_PROVIDERS, SEARCH_PAGE_SIZES } from '../core/search-providers.js';
 import { LOOKUP_PROVIDERS } from '../core/hash-lookup.js';
 import { resolveUpdateState } from '../core/update-check.js';
+import { sanitizeTrustedHosts } from '../core/tab-guard.js';
 import { testConnection, hasEndpointPermission, DEFAULT_SYSTEM_PROMPT, endpointOrigin, isOfficialEndpoint, needsEndpointConfirmation } from '../core/ai-client.js';
 import { loadAll, invalidateCache } from '../core/data.js';
 import { applyTheme, nextTheme, themeMeta } from './theme.js';
@@ -1440,6 +1441,8 @@ function fillAll() {
   $('#opt-github-image-preview').checked = settings.features.githubImagePreview !== false;
   $('#opt-ai-feature').checked = Boolean(settings.features.ai);
   $('#opt-update-check').checked = settings.features.updateCheck !== false;
+  const autoPhishGuard = $('#opt-auto-phish-guard');
+  if (autoPhishGuard) autoPhishGuard.checked = settings.features.autoPhishGuard !== false;
 
   $('#opt-cyber-enabled').checked = settings.search.enabled !== false;
   $('#opt-cyber-prompt').checked = settings.search.promptAfterCopy !== false;
@@ -1462,6 +1465,8 @@ function fillAll() {
   $('#opt-translate-libre-key').value = translate.libreApiKey || '';
   const securityVtKey = $('#opt-security-vt-key');
   if (securityVtKey) securityVtKey.value = settings.security?.virustotalApiKey || '';
+  const trustedHostsArea = $('#opt-phish-trusted-hosts');
+  if (trustedHostsArea) trustedHostsArea.value = (settings.security?.trustedHosts || []).join('\n');
 
   syncAiSwitches();
   renderProviderOptions();
@@ -1545,6 +1550,7 @@ function bindGeneral() {
   bindCheckbox('#opt-show-risk', (draft, checked) => { draft.ui.showRiskBadges = checked; });
   bindCheckbox('#opt-side-panel', (draft, checked) => { draft.features.sidePanel = checked; }, () => notifyBackground());
   bindCheckbox('#opt-context-menu', (draft, checked) => { draft.features.contextMenu = checked; }, () => notifyBackground());
+  bindCheckbox('#opt-auto-phish-guard', (draft, checked) => { draft.features.autoPhishGuard = checked; }, () => notifyBackground());
   // 内容脚本监听 storage 变化，切换后已打开的 GitHub 标签页立即生效
   bindCheckbox('#opt-github-image-preview', (draft, checked) => { draft.features.githubImagePreview = checked; });
   // 双开关：features.ai 控制界面展示，ai.enabled 控制是否发起请求，两者保持同步
@@ -1899,7 +1905,38 @@ function describeSecurityVtError(response) {
   return response?.error || '检查失败，请稍后重试';
 }
 
+function bindPhishTrustedHosts() {
+  const area = $('#opt-phish-trusted-hosts');
+  const saveBtn = $('#btn-phish-trusted-save');
+  const status = $('#phish-trusted-status');
+  if (!area || !saveBtn || !status) return;
+  saveBtn.addEventListener('click', async () => {
+    const rawLines = String(area.value || '').split(/[\r\n,;]+/).map((line) => line.trim()).filter(Boolean);
+    const cleaned = sanitizeTrustedHosts(rawLines);
+    const dropped = rawLines.length - cleaned.length;
+    saveBtn.disabled = true;
+    try {
+      const saved = await updateSettings((draft) => {
+        draft.security = { ...(draft.security || {}), trustedHosts: cleaned };
+      }, { silent: true });
+      if (!saved) {
+        status.textContent = '保存失败，请重试';
+        return;
+      }
+      const stored = saved.security?.trustedHosts || [];
+      area.value = stored.join('\n');
+      status.textContent = dropped > 0
+        ? `已保存 ${stored.length} 条，忽略 ${dropped} 条重复或无效项`
+        : `已保存 ${stored.length} 条可信站点`;
+      notifyBackground();
+    } finally {
+      saveBtn.disabled = false;
+    }
+  });
+}
+
 function bindSecurity() {
+  bindPhishTrustedHosts();
   const input = $('#opt-security-vt-key');
   const button = $('#btn-security-vt-check');
   const status = $('#security-vt-key-status');

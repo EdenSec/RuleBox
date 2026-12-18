@@ -248,6 +248,133 @@ function tokenSequenceMatch(tokens, keyword) {
   return false;
 }
 
+/* ---------------------- IDN / 同形字与近似域名辅助 ---------------------- */
+
+// 常见西里尔、希腊字母及带音标拉丁字母的字形折叠表，用于识别视觉上接近拉丁品牌词的域名
+const CONFUSABLE_CHAR_MAP = new Map([
+  ['а', 'a'], ['в', 'b'], ['е', 'e'], ['ё', 'e'], ['к', 'k'], ['м', 'm'], ['н', 'h'], ['о', 'o'], ['р', 'p'],
+  ['с', 'c'], ['т', 't'], ['у', 'y'], ['х', 'x'], ['і', 'i'], ['ї', 'i'], ['ј', 'j'], ['ѕ', 's'], ['ԁ', 'd'],
+  ['ԛ', 'q'], ['ԝ', 'w'], ['һ', 'h'], ['ӏ', 'l'],
+  ['α', 'a'], ['β', 'b'], ['ε', 'e'], ['ι', 'i'], ['κ', 'k'], ['μ', 'm'], ['ν', 'v'], ['ο', 'o'], ['ρ', 'p'],
+  ['τ', 't'], ['υ', 'u'], ['χ', 'x'], ['ω', 'w'],
+  ['ı', 'i'], ['ł', 'l'], ['ø', 'o'], ['đ', 'd'], ['ð', 'd'], ['æ', 'ae']
+]);
+const CYRILLIC_PATTERN = /[\u0400-\u052f]/;
+const GREEK_PATTERN = /[\u0370-\u03ff\u1f00-\u1fff]/;
+
+/** 按 RFC 3492 解码单个 xn-- 标签；格式非法时返回空字符串 */
+export function decodePunycodeLabel(label) {
+  const input = String(label || '').toLowerCase();
+  if (!input.startsWith('xn--') || input.length <= 4) return '';
+  const encoded = input.slice(4);
+  const base = 36;
+  const tMin = 1;
+  const tMax = 26;
+  const skew = 38;
+  const damp = 700;
+  const initialBias = 72;
+  const initialN = 128;
+  const adapt = (delta, numPoints, firstTime) => {
+    let value = firstTime ? Math.floor(delta / damp) : Math.floor(delta / 2);
+    value += Math.floor(value / numPoints);
+    let k = 0;
+    while (value > Math.floor(((base - tMin) * tMax) / 2)) {
+      value = Math.floor(value / (base - tMin));
+      k += base;
+    }
+    return k + Math.floor(((base - tMin + 1) * value) / (value + skew));
+  };
+  const decodeDigit = (code) => {
+    if (code >= 48 && code <= 57) return code - 22;
+    if (code >= 97 && code <= 122) return code - 97;
+    if (code >= 65 && code <= 90) return code - 65;
+    return base;
+  };
+  const output = [];
+  let index = 0;
+  let n = initialN;
+  let i = 0;
+  let bias = initialBias;
+  const delimiter = encoded.lastIndexOf('-');
+  if (delimiter > 0) {
+    for (let j = 0; j < delimiter; j += 1) {
+      const code = encoded.charCodeAt(j);
+      if (code >= 128) return '';
+      output.push(encoded[j]);
+    }
+    index = delimiter + 1;
+  }
+  while (index < encoded.length) {
+    const oldI = i;
+    let weight = 1;
+    for (let k = base; ; k += base) {
+      if (index >= encoded.length) return '';
+      const digit = decodeDigit(encoded.charCodeAt(index));
+      index += 1;
+      if (digit >= base) return '';
+      if (digit > Math.floor((0x7fffffff - i) / weight)) return '';
+      i += digit * weight;
+      const threshold = k <= bias ? tMin : (k >= bias + tMax ? tMax : k - bias);
+      if (digit < threshold) break;
+      if (weight > Math.floor(0x7fffffff / (base - threshold))) return '';
+      weight *= base - threshold;
+    }
+    const outLength = output.length + 1;
+    bias = adapt(i - oldI, outLength, oldI === 0);
+    if (Math.floor(i / outLength) > 0x10ffff - n) return '';
+    n += Math.floor(i / outLength);
+    i %= outLength;
+    output.splice(i, 0, String.fromCodePoint(n));
+    i += 1;
+  }
+  return output.join('');
+}
+
+/** 解码域名中的 xn-- 标签；无法解码的标签保持原样 */
+export function decodePunycodeHost(host) {
+  return String(host || '').toLowerCase().split('.').map((label) => {
+    if (!label.startsWith('xn--')) return label;
+    return decodePunycodeLabel(label) || label;
+  }).join('.');
+}
+
+/** 折叠同形字符并去掉拉丁变音符号，便于比较视觉上相同的域名 */
+export function foldConfusables(value) {
+  const normalized = String(value || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  let result = '';
+  for (const ch of normalized) result += CONFUSABLE_CHAR_MAP.get(ch) || ch;
+  return result;
+}
+
+/** 域名同时混用拉丁与西里尔/希腊字母，或混用西里尔与希腊字母 */
+export function hasMixedScript(value) {
+  const text = String(value || '');
+  const cyrillic = CYRILLIC_PATTERN.test(text);
+  const greek = GREEK_PATTERN.test(text);
+  const latin = /[a-z]/i.test(text);
+  return (cyrillic || greek) && (latin || (cyrillic && greek));
+}
+
+/** 限定最大距离的 Levenshtein 编辑距离，超过 max 时返回 max + 1 */
+function editDistanceAtMost(a, b, max) {
+  if (a === b) return 0;
+  if (Math.abs(a.length - b.length) > max) return max + 1;
+  let prev = Array.from({ length: b.length + 1 }, (_, idx) => idx);
+  for (let i = 1; i <= a.length; i += 1) {
+    const current = [i];
+    let rowMin = i;
+    for (let j = 1; j <= b.length; j += 1) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      const value = Math.min(prev[j] + 1, current[j - 1] + 1, prev[j - 1] + cost);
+      current.push(value);
+      if (value < rowMin) rowMin = value;
+    }
+    if (rowMin > max) return max + 1;
+    prev = current;
+  }
+  return prev[b.length];
+}
+
 /**
  * 计算候选品牌：优先返回主域名匹配到关键词的品牌。
  * 官方域名直接标记 official，后续跳过品牌仿冒类命中。
@@ -298,29 +425,10 @@ function looksLikeTypoBrand(label, keywords) {
     if (keyword.length < 5) continue;
     if (label === keyword) continue;
     if (normalized === skeleton(keyword)) return keyword;
-    const diff = Math.abs(label.length - keyword.length);
-    if (diff > 1) continue;
-    let i = 0;
-    let j = 0;
-    let edits = 0;
-    while (i < label.length && j < keyword.length) {
-      if (label[i] === keyword[j]) {
-        i += 1;
-        j += 1;
-        continue;
-      }
-      edits += 1;
-      if (edits > 1) break;
-      if (label.length > keyword.length) i += 1;
-      else if (label.length < keyword.length) j += 1;
-      else {
-        i += 1;
-        j += 1;
-      }
-    }
-    if (edits <= 1 && (label.length !== keyword.length || i < label.length || j < keyword.length)) {
-      return keyword;
-    }
+    const maxDistance = keyword.length >= 10 ? 2 : 1;
+    const distance = editDistanceAtMost(label, keyword, maxDistance);
+    if (distance <= 1) return keyword;
+    if (maxDistance === 2 && distance <= 2) return keyword;
   }
   return '';
 }
@@ -330,6 +438,23 @@ function fileExtension(pathname) {
   const dot = last.lastIndexOf('.');
   if (dot < 0) return '';
   return last.slice(dot + 1).toLowerCase();
+}
+
+// 常见的两段式公共后缀，用于比较两个主机是否属于同一站点
+const TWO_PART_SUFFIXES = new Set([
+  'com.cn', 'net.cn', 'org.cn', 'gov.cn', 'edu.cn', 'ac.cn', 'com.hk', 'com.tw', 'com.au', 'co.uk',
+  'co.jp', 'co.kr', 'com.br', 'com.sg', 'com.my', 'co.in', 'com.tr', 'com.mx', 'com.ru', 'com.ar',
+  'co.nz', 'co.za'
+]);
+
+/** 取主机名对应的可注册站点，如 login.wps.cn 与 account.wps.cn 同属 wps.cn */
+export function siteOfHost(host) {
+  const normalized = normalizeHost(host);
+  const labels = normalized.split('.').filter(Boolean);
+  if (labels.length <= 2) return normalized;
+  const lastTwo = labels.slice(-2).join('.');
+  if (TWO_PART_SUFFIXES.has(lastTwo) && labels.length >= 3) return labels.slice(-3).join('.');
+  return lastTwo;
 }
 
 function decodeUrlForText(url) {
@@ -421,6 +546,10 @@ function analyzeDomain(url, rawInput, hits) {
     allowWeak: hasWeakToken && hasWeakBrandContext(url, host, tokens)
   });
   const officialOnly = brandMatches.some((item) => item.official);
+  const decodedHost = decodePunycodeHost(host);
+  const foldedHost = foldConfusables(decodedHost);
+  const mixedScriptHost = hasMixedScript(decodedHost);
+  const scriptDisguised = decodedHost !== host || foldedHost !== host;
 
   let hostHasZeroWidth = false;
   let rawHasZeroWidth = false;
@@ -440,7 +569,12 @@ function analyzeDomain(url, rawInput, hits) {
   }
 
   if (host.includes('xn--')) {
-    pushHit(hits, 'punycode', '域名使用 Punycode 编码', 14, '中文或特殊字符域名会被转码显示，可能借相近字形仿冒品牌', 'domain');
+    const readable = decodedHost !== host ? `，解码后为 ${Array.from(decodedHost).slice(0, 60).join('')}` : '';
+    pushHit(hits, 'punycode', '域名使用 Punycode 编码', 14, `中文或特殊字符域名会被转码显示，可能借相近字形仿冒品牌${readable}`, 'domain');
+  }
+
+  if (mixedScriptHost && !officialOnly) {
+    pushHit(hits, 'mixed-script', '域名混用多种文字脚本', 30, '域名同时混用拉丁字母与西里尔/希腊字母，是常见的同形字仿冒手法', 'domain');
   }
 
   if (url.port && !['80', '443', ''].includes(url.port)) {
@@ -471,7 +605,9 @@ function analyzeDomain(url, rawInput, hits) {
 
   const labels = host.split('.');
   const registrable = labels.slice(-3).join('.');
-  if ((registrable.match(/-/g) || []).length >= 2) {
+  // xn-- 是 IDN 的固定前缀，其中的连字符不代表拼接域名
+  const hyphenCount = (registrable.match(/-/g) || []).length - (registrable.match(/xn--/g) || []).length * 2;
+  if (hyphenCount >= 2) {
     pushHit(hits, 'many-hyphens', '域名包含多个连字符', 8, '连字符过多的域名看起来像拼接出来的下载站', 'domain');
   }
   // 只针对 www-xxx、www2、xxx-www 这类把 www 当域名一部分的形态，正常 www.example 不命中
@@ -529,7 +665,34 @@ function analyzeDomain(url, rawInput, hits) {
         if (brandIds.has(brand.id)) continue;
         const typo = looksLikeTypoBrand(segment, brand.keywords || []);
         if (!typo) continue;
-        pushHit(hits, `typo-${brand.id}`, `域名近似「${brand.name}」的拼写`, 22, `标签 ${segment} 与品牌词 ${typo} 仅差一个字符，疑似刻意混淆`, 'brand');
+        const typoDistance = editDistanceAtMost(segment, typo, 2);
+        const typoWeight = typoDistance <= 1 ? 22 : 18;
+        const typoDetail = typoDistance <= 1
+          ? `标签 ${segment} 与品牌词 ${typo} 仅差一个字符，疑似刻意混淆`
+          : `标签 ${segment} 与品牌词 ${typo} 相差两个字符，疑似刻意混淆`;
+        pushHit(hits, `typo-${brand.id}`, `域名近似「${brand.name}」的拼写`, typoWeight, typoDetail, 'brand');
+        brandIds.add(brand.id);
+        break;
+      }
+    }
+
+    // 同形字 / Punycode：解码并折叠后与官方域名或品牌词一致
+    if (scriptDisguised) {
+      const foldedTokens = hostTokens(foldedHost);
+      for (const brand of BRANDS) {
+        if (brandIds.has(brand.id)) continue;
+        const foldedOfficial = (brand.official || []).some((domain) => matchesHost(foldedHost, foldConfusables(domain)));
+        const foldedKeyword = (brand.keywords || []).some((keyword) => tokenSequenceMatch(foldedTokens, foldConfusables(keyword)));
+        if (!foldedOfficial && !foldedKeyword) continue;
+        pushHit(
+          hits,
+          `homoglyph-${brand.id}`,
+          `域名使用同形字或转码字符仿冒「${brand.name}」`,
+          foldedOfficial ? 36 : 32,
+          `解码并折叠同形字符后与 ${brand.name} ${foldedOfficial ? '官方域名一致' : '品牌词高度相似'}，真实主机为 ${host}`,
+          'brand'
+        );
+        brandMatches.push({ brand, official: false, hit: true, weak: false, strong: true, weakKeyword: '' });
         brandIds.add(brand.id);
         break;
       }
@@ -845,6 +1008,105 @@ export function analyzePageFeatures(features = {}) {
     pushHit(hits, 'page-obfuscated-script', '页面脚本疑似混淆', 10, '内联脚本包含 eval / atob 等解码执行特征且体积较大', 'page');
   }
 
+  // 凭据表单与框架：只依据结构特征判断，不读取任何输入内容
+  let pageProtocol = 'https:';
+  try {
+    pageProtocol = new URL(base.url).protocol;
+  } catch {
+    pageProtocol = 'https:';
+  }
+  const forms = Array.isArray(features.forms) ? features.forms.slice(0, 30) : [];
+  const rawPasswordCount = Number(features.passwordFieldCount);
+  const passwordForms = forms.filter((form) => form && form.hasPassword === true);
+  const passwordFieldCount = Number.isFinite(rawPasswordCount) && rawPasswordCount > 0
+    ? Math.min(Math.round(rawPasswordCount), 50)
+    : passwordForms.length;
+  const hasPassword = passwordForms.length > 0 || passwordFieldCount > 0;
+  const frames = Array.isArray(features.frames) ? features.frames.slice(0, 40) : [];
+
+  if (hasPassword) {
+    if (pageProtocol === 'http:') {
+      pushHit(hits, 'page-password-on-http', '页面在明文 HTTP 下要求输入密码', 32, '登录凭据会以明文经过网络传输，正常登录页应使用 HTTPS', 'page');
+    }
+    const pageSite = siteOfHost(host);
+    let crossOriginAction = '';
+    let badAction = '';
+    for (const form of passwordForms) {
+      const rawAction = String(form.action || '').trim();
+      if (!rawAction) continue;
+      let target;
+      try {
+        target = new URL(rawAction, base.url);
+      } catch {
+        badAction = '无法解析';
+        continue;
+      }
+      if (target.protocol === 'javascript:' || target.protocol === 'data:' || target.protocol === 'blob:') {
+        badAction = target.protocol;
+        continue;
+      }
+      if (!['http:', 'https:'].includes(target.protocol)) {
+        badAction = target.protocol;
+        continue;
+      }
+      if (target.protocol === 'http:' && pageProtocol === 'https:') {
+        badAction = 'http:';
+        continue;
+      }
+      const targetHost = normalizeHost(target.hostname);
+      if (siteOfHost(targetHost) !== pageSite) crossOriginAction = targetHost;
+    }
+    const contextScore = hits.reduce((sum, hit) => sum + hit.weight, 0);
+    const brandSignal = hits.some((hit) => hit.category === 'brand' || hit.id === 'page-brand' || hit.id === 'page-official-claim');
+    const riskyContext = brandSignal || contextScore >= 12;
+    if (badAction) {
+      pushHit(hits, 'page-credential-bad-action', '密码表单提交地址异常', 24, '密码表单提交到非 http(s) 协议、明文 HTTP 地址或无法解析的地址', 'page');
+    }
+    if (crossOriginAction) {
+      const targetIsIp = IPV4_PATTERN.test(crossOriginAction) || IPV6_PATTERN.test(crossOriginAction);
+      const targetBadTld = SUSPICIOUS_TLDS.some((tld) => crossOriginAction === tld || crossOriginAction.endsWith(`.${tld}`));
+      if (targetIsIp || targetBadTld) {
+        pushHit(hits, 'page-credential-cross-origin', '密码表单提交到高风险站点', 26, `密码表单的目标主机为 ${crossOriginAction}，与当前页面不属于同一站点`, 'page');
+      } else if (!official && riskyContext) {
+        pushHit(hits, 'page-credential-cross-origin', '密码表单提交到其他站点', 22, `密码表单将提交到 ${crossOriginAction}，但当前页面不在该站点官方域名内`, 'page');
+      }
+    }
+    if (!official && brandSignal) {
+      pushHit(hits, 'page-brand-credential', '疑似仿冒页面收集登录凭据', 18, '非官方域名页面展示品牌信息并要求输入密码，需警惕账号被窃取', 'page');
+    }
+    if (!official && riskyContext && frames.some((frame) => frame && frame.hidden === true && frame.crossOrigin !== false)) {
+      pushHit(hits, 'page-hidden-cross-frame', '密码页面嵌套隐藏跨站框架', 14, '页面要求输入密码，同时嵌入隐藏的跨站 iframe，可能用于窃取输入', 'page');
+    }
+  }
+
+  const frameFileLinks = [];
+  for (const frame of frames) {
+    const src = String(frame?.src || '');
+    if (!/^https?:\/\//i.test(src)) continue;
+    let frameUrl;
+    try {
+      frameUrl = new URL(src);
+    } catch {
+      continue;
+    }
+    const ext = fileExtension(frameUrl.pathname);
+    if (EXECUTABLE_EXTS.includes(ext) || ARCHIVE_EXTS.includes(ext)) {
+      frameFileLinks.push({ src: src.slice(0, 300), ext });
+    }
+  }
+  if (frameFileLinks.length) {
+    const hasExecutable = frameFileLinks.some((item) => EXECUTABLE_EXTS.includes(item.ext));
+    const uniqueExts = Array.from(new Set(frameFileLinks.map((item) => item.ext))).slice(0, 4);
+    pushHit(
+      hits,
+      'page-frame-download',
+      hasExecutable ? '页面框架直接嵌入可执行文件' : '页面框架直接嵌入压缩包',
+      22,
+      `页面内嵌框架指向 ${frameFileLinks.length} 个文件（${uniqueExts.map((ext) => `.${ext}`).join('、')}）`,
+      'page'
+    );
+  }
+
   const score = Math.max(0, Math.min(100, hits.reduce((sum, hit) => sum + hit.weight, 0)));
   const level = classifyRisk(score);
 
@@ -854,7 +1116,9 @@ export function analyzePageFeatures(features = {}) {
     counts: {
       links: links.length,
       fileLinks: fileLinks.length,
-      lureHits: lureHits.length
+      lureHits: lureHits.length,
+      passwordForms: passwordForms.length,
+      frames: frames.length
     },
     score,
     level: level.id,

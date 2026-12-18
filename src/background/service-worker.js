@@ -18,6 +18,17 @@ import { getSettings, patchSettings, getItems, setItems } from '../core/storage.
 import { translateAIBatch } from '../core/translate.js';
 import { looksLikePdf, isPdfContentType } from '../core/pdf-detect.js';
 import { isPrivateUrl, isPrivateHostname } from '../core/net-guard.js';
+import { analyzeUrl, analyzePageFeatures } from '../core/phish-detect.js';
+import {
+  normalizeTrustedHost,
+  sanitizeTrustedHosts,
+  matchTrustedHost,
+  addTrustedHost,
+  sanitizePageFeatures,
+  buildGuardVerdict,
+  shouldWarnVerdict,
+  badgeForVerdict
+} from '../core/tab-guard.js';
 import {
   UPDATE_ALARM_NAME,
   UPDATE_CHECK_INTERVAL_MINUTES,
@@ -54,6 +65,8 @@ let syncing = false;
 let syncPending = false;
 // 侧边栏开关的同步副本：openPanel 需要在用户手势的同步阶段读取，不能等 await getSettings()
 let sidePanelEnabled = true;
+// 更新角标是否显示：自动页面检测需要按标签页覆盖角标，风险消失时回退到这个全局状态
+let updateBadgeVisible = false;
 
 /**
  * 同步右键菜单与侧边栏配置（带并发保护，防止重复 removeAll/create 打架）
@@ -149,12 +162,14 @@ async function fetchRemoteVersion(source) {
 async function syncUpdateBadge(info) {
   if (!chrome.action?.setBadgeText) return;
   const show = Boolean(info?.hasUpdate && info.dismissedVersion !== info.latestVersion);
+  updateBadgeVisible = show;
   try {
     await chrome.action.setBadgeText({ text: show ? '新' : '' });
     if (show) await chrome.action.setBadgeBackgroundColor({ color: '#d93025' });
   } catch {
     /* 角标失败不影响功能 */
   }
+  await refreshAllTabBadges();
 }
 
 /**
@@ -277,6 +292,7 @@ chrome.runtime.onInstalled.addListener(async () => {
   ensureUpdateAlarm();
   await readUpdateInfo().then(syncUpdateBadge);
   await checkForUpdate();
+  await syncPhishGuard();
 });
 
 // 浏览器启动：补建定时任务并立即检查一次，保证长期不重装也能收到提醒
@@ -284,6 +300,7 @@ chrome.runtime.onStartup.addListener(() => {
   ensureUpdateAlarm();
   void readUpdateInfo().then(syncUpdateBadge);
   void checkForUpdate();
+  void syncPhishGuard();
 });
 
 // Service Worker 每次被唤醒都同步一次，保证菜单 / 侧边栏与存储设置一致
@@ -689,17 +706,33 @@ if (chrome.webRequest?.onBeforeSendHeaders) {
 
 if (chrome.tabs?.onUpdated) {
   chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
-    if (changeInfo?.url) rememberTabHost(tabId, changeInfo.url);
+    if (changeInfo?.url) {
+      rememberTabHost(tabId, changeInfo.url);
+      clearPhishVerdict(tabId);
+      scheduleAutoPhishScan(tabId);
+    }
     // 顶层导航后旧令牌已失效，立即清理，避免面板展示上一个页面的 Authorization
     if (changeInfo?.status === 'loading') {
       void chrome.storage.session.remove(authStorageKey(tabId)).catch(() => {});
     }
+    if (changeInfo?.status === 'complete') {
+      scheduleAutoPhishScan(tabId, { force: true });
+    }
+  });
+}
+
+if (chrome.tabs?.onActivated) {
+  chrome.tabs.onActivated.addListener((activeInfo) => {
+    const tabId = Number(activeInfo?.tabId);
+    if (!Number.isInteger(tabId) || tabId < 0) return;
+    scheduleAutoPhishScan(tabId, { delay: 0 });
   });
 }
 
 if (chrome.tabs?.onRemoved) {
   chrome.tabs.onRemoved.addListener((tabId) => {
     tabHosts.delete(tabId);
+    dropPhishTab(tabId);
     void chrome.storage.session.remove(authStorageKey(tabId)).catch(() => {});
   });
 }
@@ -1225,8 +1258,6 @@ async function handleFaviconDigests(message, sender) {
 
 const EXPAND_TIMEOUT_MS = 12000;
 const EXPAND_MAX_BYTES = 65536;
-const PAGE_FEATURE_TEXT_MAX = 20000;
-const PAGE_FEATURE_LINKS_MAX = 120;
 const VT_TIMEOUT_MS = 15000;
 const VT_API_BASE = 'https://www.virustotal.com/api/v3';
 const VT_ENGINE_LIMIT = 8;
@@ -1360,6 +1391,59 @@ function collectPageFeatures(mode) {
     if (scriptText.length >= 80000) break;
   }
   const bodyText = cleanText(document.body ? document.body.innerText : '', 20000);
+  // 只采集凭据表单的结构信息（提交地址、方法、是否有密码框），不读取任何输入值
+  const forms = [];
+  for (const form of document.querySelectorAll('form')) {
+    if (forms.length >= 20) break;
+    if (!form.querySelector('input[type="password" i]')) continue;
+    const rawAction = String(form.getAttribute('action') || '').trim();
+    let action = '';
+    if (rawAction) {
+      try {
+        action = new URL(rawAction, location.href).href;
+      } catch {
+        action = rawAction;
+      }
+    }
+    forms.push({
+      action: action.slice(0, 2048),
+      method: String(form.getAttribute('method') || 'get').toLowerCase().slice(0, 10),
+      hasPassword: true,
+      hasUsername: Boolean(
+        form.querySelector('input[type="text" i], input[type="email" i], input[type="tel" i], input:not([type])')
+      )
+    });
+  }
+  const passwordFieldCount = document.querySelectorAll('input[type="password" i]').length;
+  const frames = [];
+  for (const frame of document.querySelectorAll('iframe')) {
+    if (frames.length >= 20) break;
+    const rawSrc = String(frame.getAttribute('src') || '').trim();
+    if (!rawSrc) continue;
+    let resolved = '';
+    try {
+      resolved = new URL(rawSrc, location.href).href;
+    } catch {
+      continue;
+    }
+    if (!isHttp(resolved)) continue;
+    let hidden = false;
+    try {
+      const style = getComputedStyle(frame);
+      const rect = frame.getBoundingClientRect();
+      hidden = style.display === 'none' || style.visibility === 'hidden'
+        || Number(style.opacity) === 0 || rect.width <= 2 || rect.height <= 2;
+    } catch {
+      hidden = false;
+    }
+    let crossOrigin = true;
+    try {
+      crossOrigin = new URL(resolved).origin !== location.origin;
+    } catch {
+      crossOrigin = true;
+    }
+    frames.push({ src: resolved.slice(0, 2048), hidden, crossOrigin });
+  }
   return {
     url: location.href.slice(0, 2048),
     title: cleanText(document.title, 300),
@@ -1367,7 +1451,10 @@ function collectPageFeatures(mode) {
     links,
     scripts,
     metaRefresh,
-    scriptText: scriptText.slice(0, 80000)
+    scriptText: scriptText.slice(0, 80000),
+    forms,
+    passwordFieldCount,
+    frames
   };
 }
 
@@ -1405,24 +1492,7 @@ async function handlePhishPageScan(message, sender) {
     if (!data || typeof data !== 'object') return { ok: false, error: '未能读取页面内容' };
     return {
       ok: true,
-      features: {
-        url: String(data.url || tabUrl).slice(0, 2048),
-        title: String(data.title || '').slice(0, 300),
-        text: String(data.text || '').slice(0, PAGE_FEATURE_TEXT_MAX),
-        links: (Array.isArray(data.links) ? data.links : [])
-          .slice(0, PAGE_FEATURE_LINKS_MAX)
-          .map((link) => ({
-            href: String(link?.href || '').slice(0, 2048),
-            text: String(link?.text || '').slice(0, 120)
-          })),
-        scripts: (Array.isArray(data.scripts) ? data.scripts : [])
-          .slice(0, 60)
-          .map((src) => String(src || '').slice(0, 2048)),
-        metaRefresh: (Array.isArray(data.metaRefresh) ? data.metaRefresh : [])
-          .slice(0, 10)
-          .map((url) => String(url || '').slice(0, 2048)),
-        scriptText: String(data.scriptText || '').slice(0, 80000)
-      }
+      features: sanitizePageFeatures(data, tabUrl)
     };
   } catch (error) {
     const reason = String(error?.message || '');
@@ -1430,6 +1500,413 @@ async function handlePhishPageScan(message, sender) {
       return { ok: false, error: '无法访问当前页面，请确认页面已加载完成并重试' };
     }
     return { ok: false, error: '页面特征提取失败，请刷新页面后重试' };
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* 当前页面自动钓鱼检测                                                  */
+/* 仅在内存里保存每个标签页的最近判定，不写入存储，不采集任何输入内容       */
+/* ------------------------------------------------------------------ */
+
+const PHISH_GUARD_DEBOUNCE_MS = 450;
+const PHISH_VERDICT_TTL_MS = 10 * 60 * 1000;
+const PHISH_VERDICT_MAX = 200;
+const phishVerdicts = new Map(); // tabId -> { verdict, url, host, at }
+const phishScanTimers = new Map(); // tabId -> { timer, force }
+const phishScanSeq = new Map(); // tabId -> 最新扫描序号，防止过期结果覆盖新导航
+
+/** 从 http(s) 链接中提取规范化主机名，失败返回空串 */
+function hostFromUrl(url) {
+  try {
+    return new URL(String(url || '')).hostname.toLowerCase().replace(/\.$/, '');
+  } catch {
+    return '';
+  }
+}
+
+function clearPhishScanTimer(tabId) {
+  const pending = phishScanTimers.get(tabId);
+  if (!pending) return;
+  clearTimeout(pending.timer);
+  phishScanTimers.delete(tabId);
+}
+
+function nextPhishSeq(tabId) {
+  const seq = (phishScanSeq.get(tabId) || 0) + 1;
+  phishScanSeq.set(tabId, seq);
+  return seq;
+}
+
+/** 按标签页更新角标：风险页显示 !/?，无风险时回退到全局“新版本”角标 */
+async function applyTabBadge(tabId, verdict) {
+  if (!chrome.action?.setBadgeText) return;
+  const badge = badgeForVerdict(verdict);
+  try {
+    if (badge.text) {
+      await chrome.action.setBadgeText({ tabId, text: badge.text });
+      await chrome.action.setBadgeBackgroundColor({ tabId, color: badge.color });
+      return;
+    }
+    await chrome.action.setBadgeText({ tabId, text: updateBadgeVisible ? '新' : '' });
+    if (updateBadgeVisible) await chrome.action.setBadgeBackgroundColor({ tabId, color: '#d93025' });
+  } catch {
+    /* 标签页可能已关闭，忽略角标失败 */
+  }
+}
+
+async function refreshAllTabBadges() {
+  const ids = Array.from(phishVerdicts.keys());
+  for (const tabId of ids) {
+    const entry = phishVerdicts.get(tabId);
+    await applyTabBadge(tabId, entry?.verdict || null);
+  }
+}
+
+/** 清除某个标签页的判定、角标与页内警告条 */
+function clearPhishVerdict(tabId) {
+  clearPhishScanTimer(tabId);
+  nextPhishSeq(tabId);
+  const existing = phishVerdicts.get(tabId);
+  if (!existing) return;
+  phishVerdicts.delete(tabId);
+  void applyTabBadge(tabId, null);
+  if (shouldWarnVerdict(existing.verdict)) void syncTabWarning(tabId, null);
+}
+
+/** 标签页关闭时只清理内存记录，不再操作已失效的标签页 */
+function dropPhishTab(tabId) {
+  clearPhishScanTimer(tabId);
+  phishScanSeq.delete(tabId);
+  phishVerdicts.delete(tabId);
+}
+
+function prunePhishVerdicts() {
+  const now = Date.now();
+  for (const [tabId, entry] of Array.from(phishVerdicts.entries())) {
+    if (now - entry.at > PHISH_VERDICT_TTL_MS) clearPhishVerdict(tabId);
+  }
+  while (phishVerdicts.size > PHISH_VERDICT_MAX) {
+    const oldest = phishVerdicts.keys().next().value;
+    if (oldest === undefined) break;
+    clearPhishVerdict(oldest);
+  }
+}
+
+/** 把判定结果对应的顶部警告条注入页面；非风险判定时传入 null 移除已有提示 */
+async function syncTabWarning(tabId, verdict) {
+  if (!chrome.scripting?.executeScript) return;
+  const warn = shouldWarnVerdict(verdict);
+  const payload = warn
+    ? {
+      level: verdict.level,
+      levelLabel: verdict.levelLabel,
+      score: verdict.score,
+      host: verdict.host,
+      hits: (Array.isArray(verdict.hits) ? verdict.hits : [])
+        .slice(0, 3)
+        .map((hit) => ({ title: String(hit?.title || ''), detail: String(hit?.detail || '') }))
+    }
+    : null;
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      func: renderPhishWarning,
+      args: [payload]
+    });
+  } catch {
+    /* 受限页面无法注入警告条，角标仍然可见 */
+  }
+}
+
+/** 注入到页面上下文执行的警告条渲染函数：必须自包含，不引用扩展作用域变量 */
+function renderPhishWarning(payload) {
+  const HOST_ID = 'rb-phish-guard-host';
+  const existing = document.getElementById(HOST_ID);
+  if (existing) existing.remove();
+  if (!payload || !payload.level) return;
+  const high = payload.level === 'high';
+  const color = high ? '#b3261e' : '#8a5a00';
+  const root = document.createElement('div');
+  root.id = HOST_ID;
+  root.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:2147483647;';
+  const shadow = root.attachShadow({ mode: 'open' });
+  const css = [
+    ':host { all: initial; }',
+    '.bar { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;',
+    '  background: #ffffff; color: #1f2328; border-bottom: 2px solid ' + color + ';',
+    '  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12); padding: 10px 14px; display: flex; flex-wrap: wrap;',
+    '  align-items: center; gap: 8px 12px; font-size: 13px; line-height: 1.5; box-sizing: border-box; }',
+    '.main { flex: 1 1 260px; min-width: 0; }',
+    '.title { color: ' + color + '; font-weight: 600; overflow-wrap: anywhere; }',
+    '.detail { color: #4b5563; font-size: 12px; margin-top: 2px; overflow-wrap: anywhere; }',
+    '.actions { display: flex; gap: 8px; flex-shrink: 0; }',
+    'button { font: inherit; cursor: pointer; border-radius: 6px; padding: 5px 10px;',
+    '  border: 1px solid #d0d7de; background: #ffffff; color: #1f2328; white-space: nowrap; }',
+    'button.primary { border-color: ' + color + '; color: ' + color + '; }',
+    'button:hover { background: #f3f4f6; }',
+    '@media (max-width: 640px) { .bar { padding: 8px 10px; } .actions { width: 100%; }',
+    '  .actions button { flex: 1 1 0; } }'
+  ].join('\n');
+  let styleApplied = false;
+  try {
+    if ('adoptedStyleSheets' in shadow && typeof CSSStyleSheet === 'function') {
+      const sheet = new CSSStyleSheet();
+      sheet.replaceSync(css);
+      shadow.adoptedStyleSheets = [sheet];
+      styleApplied = true;
+    }
+  } catch {
+    styleApplied = false;
+  }
+  if (!styleApplied) {
+    const style = document.createElement('style');
+    style.textContent = css;
+    shadow.appendChild(style);
+  }
+  const bar = document.createElement('div');
+  bar.className = 'bar';
+  bar.setAttribute('role', 'alert');
+  bar.setAttribute('aria-live', 'assertive');
+  const main = document.createElement('div');
+  main.className = 'main';
+  const title = document.createElement('div');
+  title.className = 'title';
+  const prefix = high ? '疑似钓鱼或仿冒页面' : '网站存在可疑特征';
+  const host = String(payload.host || '');
+  title.textContent = prefix + (host ? '：' + host : '')
+    + '（' + String(payload.levelLabel || '') + ' ' + String(Number(payload.score) || 0) + ' 分）';
+  main.appendChild(title);
+  const hits = Array.isArray(payload.hits) ? payload.hits : [];
+  if (hits.length) {
+    const detail = document.createElement('div');
+    detail.className = 'detail';
+    detail.textContent = hits
+      .map((hit) => String(hit && hit.title ? hit.title : ''))
+      .filter(Boolean)
+      .join('；');
+    main.appendChild(detail);
+  }
+  const actions = document.createElement('div');
+  actions.className = 'actions';
+  const trustBtn = document.createElement('button');
+  trustBtn.type = 'button';
+  trustBtn.className = 'primary';
+  trustBtn.textContent = '信任此站点并关闭';
+  trustBtn.addEventListener('click', () => {
+    try {
+      chrome.runtime.sendMessage({ type: 'rb:phish-trust-host', host }, () => {
+        void chrome.runtime.lastError;
+        root.remove();
+      });
+    } catch {
+      root.remove();
+    }
+  });
+  const closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.textContent = '关闭提示';
+  closeBtn.addEventListener('click', () => root.remove());
+  actions.append(trustBtn, closeBtn);
+  bar.append(main, actions);
+  shadow.appendChild(bar);
+  document.documentElement.appendChild(root);
+}
+
+/** 合并短时间内的重复触发（导航、加载完成、切换标签） */
+function scheduleAutoPhishScan(tabId, { delay = PHISH_GUARD_DEBOUNCE_MS, force = false } = {}) {
+  if (!Number.isInteger(tabId) || tabId < 0) return;
+  if (!chrome.tabs?.get || !chrome.scripting?.executeScript) return;
+  const existing = phishScanTimers.get(tabId);
+  const mergedForce = Boolean(existing?.force || force);
+  if (existing) clearTimeout(existing.timer);
+  const timer = setTimeout(() => {
+    phishScanTimers.delete(tabId);
+    void runAutoPhishScan(tabId, { force: mergedForce }).catch(() => {});
+  }, Math.max(0, delay));
+  phishScanTimers.set(tabId, { timer, force: mergedForce });
+}
+
+/** 对指定标签页执行一次本地钓鱼检测：先采页面特征，失败时退回纯网址分析 */
+async function runAutoPhishScan(tabId, { force = false } = {}) {
+  if (!Number.isInteger(tabId) || tabId < 0) return null;
+  const settings = await getSettings();
+  if (settings.features?.autoPhishGuard === false) {
+    clearPhishVerdict(tabId);
+    return null;
+  }
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  const tabUrl = String(tab?.url || '');
+  const host = hostFromUrl(tabUrl);
+  if (!tab || tab.discarded || !host || !/^https?:\/\//i.test(tabUrl) || isPrivateUrl(tabUrl)) {
+    clearPhishVerdict(tabId);
+    return null;
+  }
+  const trustedList = sanitizeTrustedHosts(settings.security?.trustedHosts);
+  if (matchTrustedHost(host, trustedList)) {
+    clearPhishVerdict(tabId);
+    return null;
+  }
+  const existing = phishVerdicts.get(tabId);
+  if (!force && existing && existing.url === tabUrl && Date.now() - existing.at < PHISH_VERDICT_TTL_MS) {
+    return existing.verdict;
+  }
+  const seq = nextPhishSeq(tabId);
+  let verdict = null;
+  try {
+    const results = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: collectPageFeatures,
+      args: ['page']
+    });
+    if (phishScanSeq.get(tabId) !== seq) return phishVerdicts.get(tabId)?.verdict || null;
+    const latest = await chrome.tabs.get(tabId).catch(() => null);
+    if (!latest || String(latest.url || '') !== tabUrl) {
+      return phishVerdicts.get(tabId)?.verdict || null;
+    }
+    const data = results?.[0]?.result;
+    const features = data && typeof data === 'object' ? sanitizePageFeatures(data, tabUrl) : null;
+    const analysis = features && features.url ? analyzePageFeatures(features) : analyzeUrl(tabUrl);
+    verdict = buildGuardVerdict(analysis, { host, url: tabUrl });
+  } catch {
+    if (phishScanSeq.get(tabId) !== seq) return phishVerdicts.get(tabId)?.verdict || null;
+    try {
+      verdict = buildGuardVerdict(analyzeUrl(tabUrl), { host, url: tabUrl });
+    } catch {
+      verdict = null;
+    }
+  }
+  if (phishScanSeq.get(tabId) !== seq) return phishVerdicts.get(tabId)?.verdict || null;
+  if (!verdict) {
+    clearPhishVerdict(tabId);
+    return null;
+  }
+  phishVerdicts.set(tabId, { verdict, url: tabUrl, host, at: Date.now() });
+  prunePhishVerdicts();
+  await applyTabBadge(tabId, verdict);
+  await syncTabWarning(tabId, verdict);
+  return verdict;
+}
+
+/** 根据设置开关与可信白名单重新同步：关闭时清空判定，开启时扫描当前标签页 */
+async function syncPhishGuard() {
+  if (!chrome.tabs?.query) return;
+  try {
+    // Service Worker 可能被浏览器回收后重启，这里同步一下全局角标状态，避免回退错角标
+    const info = await readUpdateInfo().catch(() => null);
+    const nextUpdateVisible = Boolean(info?.hasUpdate && info.dismissedVersion !== info.latestVersion);
+    if (nextUpdateVisible !== updateBadgeVisible) {
+      updateBadgeVisible = nextUpdateVisible;
+      await refreshAllTabBadges();
+    }
+    const settings = await getSettings();
+    if (settings.features?.autoPhishGuard === false) {
+      for (const tabId of Array.from(phishVerdicts.keys())) clearPhishVerdict(tabId);
+      return;
+    }
+    const trustedList = sanitizeTrustedHosts(settings.security?.trustedHosts);
+    const allTabs = await chrome.tabs.query({}).catch(() => []);
+    for (const tab of Array.isArray(allTabs) ? allTabs : []) {
+      if (!Number.isInteger(tab?.id)) continue;
+      const host = hostFromUrl(tab.url || '');
+      if (host && matchTrustedHost(host, trustedList)) clearPhishVerdict(tab.id);
+    }
+    for (const [tabId, entry] of Array.from(phishVerdicts.entries())) {
+      if (entry && matchTrustedHost(entry.host, trustedList)) clearPhishVerdict(tabId);
+    }
+    const activeTabs = await chrome.tabs
+      .query({ active: true, lastFocusedWindow: true })
+      .catch(() => []);
+    const active = Array.isArray(activeTabs) ? activeTabs[0] : null;
+    if (active && Number.isInteger(active.id) && active.id >= 0) {
+      scheduleAutoPhishScan(active.id, { delay: 0 });
+    }
+  } catch (error) {
+    console.error('[RuleBox] 同步自动页面检测失败', error);
+  }
+}
+
+/** 面板查询当前标签页的自动检测状态 */
+async function handlePhishGuardStatus(message, sender) {
+  if (!guardSender(sender)) return { ok: false, error: '请求来源校验失败' };
+  try {
+    const settings = await getSettings();
+    const enabled = settings.features?.autoPhishGuard !== false;
+    let tabId = Number(sender?.tab?.id);
+    if (!Number.isInteger(tabId) || tabId < 0) tabId = Number(message?.tabId);
+    if ((!Number.isInteger(tabId) || tabId < 0) && chrome.tabs?.query) {
+      const tabs = await chrome.tabs
+        .query({ active: true, currentWindow: true })
+        .catch(() => []);
+      tabId = Number(Array.isArray(tabs) ? tabs[0]?.id : NaN);
+    }
+    if (!Number.isInteger(tabId) || tabId < 0) return { ok: true, enabled, verdict: null };
+    if (!enabled) return { ok: true, enabled: false, verdict: null };
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    const tabUrl = String(tab?.url || '');
+    const host = hostFromUrl(tabUrl);
+    if (!tab || !host || !/^https?:\/\//i.test(tabUrl) || isPrivateUrl(tabUrl)) {
+      return { ok: true, enabled: true, verdict: null, skipped: true };
+    }
+    const trustedList = sanitizeTrustedHosts(settings.security?.trustedHosts);
+    if (matchTrustedHost(host, trustedList)) {
+      return { ok: true, enabled: true, verdict: null, trusted: true };
+    }
+    const existing = phishVerdicts.get(tabId);
+    if (existing && existing.url === tabUrl && Date.now() - existing.at < PHISH_VERDICT_TTL_MS) {
+      return { ok: true, enabled: true, verdict: existing.verdict };
+    }
+    const verdict = await runAutoPhishScan(tabId, { force: false }).catch(() => null);
+    return { ok: true, enabled: true, verdict: verdict || null };
+  } catch {
+    return { ok: false, error: '读取自动检测状态失败' };
+  }
+}
+
+/** 页内警告条上的“信任此站点并关闭”：只允许把消息来源标签页的当前主机加入白名单 */
+async function handlePhishTrustHost(message, sender) {
+  if (!guardSender(sender)) return { ok: false, error: '请求来源校验失败' };
+  const tabId = Number(sender?.tab?.id);
+  if (!Number.isInteger(tabId) || tabId < 0) {
+    return { ok: false, error: '只能在网页提示条中加入可信站点' };
+  }
+  const senderHost = hostFromUrl(sender?.tab?.url || '');
+  const requested = normalizeTrustedHost(message?.host || '');
+  if (!senderHost || !requested || senderHost !== requested) {
+    return { ok: false, error: '域名校验失败，请刷新页面后重试' };
+  }
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  if (!tab || hostFromUrl(tab.url || '') !== senderHost) {
+    return { ok: false, error: '页面已跳转，请重新确认当前站点' };
+  }
+  try {
+    const saved = await patchSettings((draft) => {
+      const current = sanitizeTrustedHosts(draft.security?.trustedHosts);
+      draft.security = {
+        ...(draft.security || {}),
+        trustedHosts: addTrustedHost(current, senderHost)
+      };
+      return draft;
+    });
+    const trustedHosts = sanitizeTrustedHosts(saved?.security?.trustedHosts);
+    if (!matchTrustedHost(senderHost, trustedHosts)) {
+      return { ok: false, error: '可信站点已达上限或保存失败' };
+    }
+    const allTabs = await chrome.tabs.query({}).catch(() => []);
+    for (const item of Array.isArray(allTabs) ? allTabs : []) {
+      if (!Number.isInteger(item?.id)) continue;
+      const itemHost = hostFromUrl(item.url || '');
+      if (itemHost && (itemHost === senderHost || itemHost.endsWith(`.${senderHost}`))) {
+        clearPhishVerdict(item.id);
+      }
+    }
+    for (const [id, entry] of Array.from(phishVerdicts.entries())) {
+      if (entry && (entry.host === senderHost || entry.host.endsWith(`.${senderHost}`))) {
+        clearPhishVerdict(id);
+      }
+    }
+    return { ok: true, host: senderHost, trustedHosts };
+  } catch {
+    return { ok: false, error: '保存可信站点失败，请稍后重试' };
   }
 }
 
@@ -1623,6 +2100,7 @@ async function handleVtCheckKey(message, sender) {
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type === 'rb:sync') {
     void syncFeatures();
+    void syncPhishGuard();
     return;
   }
   if (message?.type === 'rb:check-update') {
@@ -1696,6 +2174,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     void handlePhishPageScan(message, sender).then(sendResponse);
     return true;
   }
+  if (message?.type === 'rb:phish-guard-status') {
+    void handlePhishGuardStatus(message, sender).then(sendResponse);
+    return true;
+  }
+  if (message?.type === 'rb:phish-trust-host') {
+    void handlePhishTrustHost(message, sender).then(sendResponse);
+    return true;
+  }
   if (message?.type === 'rb:vt-url') {
     void handleVtUrl(message, sender).then(sendResponse);
     return true;
@@ -1726,3 +2212,6 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
   });
   openPanel(tab.id);
 });
+
+// Service Worker 唤醒后补跑一次自动检测同步（常量与函数均已初始化）
+void syncPhishGuard();
