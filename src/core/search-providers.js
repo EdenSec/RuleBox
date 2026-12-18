@@ -376,8 +376,8 @@ export function buildProviderRequest(providerId, { query, page, size, apiKey }) 
         qbase64: base64Utf8(q),
         page: String(currentPage),
         size: String(pageSize),
-        // 字段顺序与 parseFofa 的解构顺序严格对应
-        fields: 'host,ip,port,protocol,domain,title,server,link,icon_hash',
+        // 基础字段所有账号可用；icon_hash 需要商业版权限，写入会令低权限账号整次查询失败
+        fields: 'host,ip,port,protocol,domain,title,server,link',
         full: 'false'
       });
       return {

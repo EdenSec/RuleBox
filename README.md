@@ -2,7 +2,7 @@
 
 <div align="center">
 
-![Version](https://img.shields.io/badge/version-2.11.12-blue) ![Chrome](https://img.shields.io/badge/Chrome-116%2B-green) ![Edge](https://img.shields.io/badge/Edge-116%2B-green) ![Manifest](https://img.shields.io/badge/Manifest-V3-3fb950) ![License](https://img.shields.io/badge/license-MIT-3fb950) ![Build](https://img.shields.io/badge/build-none-3fb950) ![Backend](https://img.shields.io/badge/backend-none-3fb950) ![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)
+![Version](https://img.shields.io/badge/version-2.11.13-blue) ![Chrome](https://img.shields.io/badge/Chrome-116%2B-green) ![Edge](https://img.shields.io/badge/Edge-116%2B-green) ![Manifest](https://img.shields.io/badge/Manifest-V3-3fb950) ![License](https://img.shields.io/badge/license-MIT-3fb950) ![Build](https://img.shields.io/badge/build-none-3fb950) ![Backend](https://img.shields.io/badge/backend-none-3fb950) ![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)
 
 **面向网络安全工程师的浏览器速取面板** — 测绘语法、安全测试 Payload、聚合查询、AI 助手、中英翻译与 PDF 对照阅读、加解密工具箱、笔记本、图片 OCR 标注与 GitHub 图片预览，收进一个面板，一键复制。
 
@@ -663,6 +663,13 @@ PDF 对照阅读功能使用 [PDF.js](https://github.com/mozilla/pdf.js)（Mozil
 ## 📝 更新日志
 
 > 按版本倒序排列，最新记录在最上面。
+
+### v2.11.13 修复：真实 FOFA 结果图片筛选不可用
+
+- **FOFA 查询字段兼容**：移除会要求商业版及以上权限的 `icon_hash` 请求字段，低权限账号查询不再整次返回 `[820001]`；解析器仍兼容可选第九列图标哈希
+- **自动补算站点图标摘要**：当前页结果缺少平台图标摘要时，选择或拖入图片后自动按结果页地址读取 `<link rel="icon">` 等候选图标，下载并校验图片文件头后计算 SHA-256、MD5 与 MMH3，回填当前页记录再与本地图片比对；过滤假 200 HTML 页面与内网地址，单次最多处理 12 个地址、失败静默跳过
+- **筛选面板状态**：补算期间显示进度并暂时禁用应用筛选按钮，换页、导入 JSON 或关闭面板后自动丢弃旧任务；补算完成后展示可比对数量与命中记录
+- **验证**：单元测试 215 项通过；真实 Edge 加载扩展后执行 FOFA 查询返回当前页 20 条，旧快照页面拖入图标后自动补算摘要并可精确命中目标记录
 
 ### v2.11.12 新增：图片 OCR 面板翻译、PDF 学术翻译术语保真
 

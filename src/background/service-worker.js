@@ -12,7 +12,8 @@
  */
 
 import { STORAGE_KEYS } from '../core/defaults.js';
-import { indexShodanSamples } from '../core/local-match.js';
+import { indexShodanSamples, imageDigests } from '../core/local-match.js';
+import { extractHtmlIconUrls, looksLikeImageBytes } from '../core/favicon.js';
 import { getSettings, patchSettings, getItems, setItems } from '../core/storage.js';
 import { translateAIBatch } from '../core/translate.js';
 import { looksLikePdf, isPdfContentType } from '../core/pdf-detect.js';
@@ -1015,6 +1016,208 @@ async function detectPdf(url) {
   }
 }
 
+/* ------------------------------------------------------------------ */
+/* 当前页站点图标摘要补算                                               */
+/* ------------------------------------------------------------------ */
+
+const FAVICON_MAX_URLS = 12;
+const FAVICON_CONCURRENCY = 4;
+const FAVICON_REDIRECT_LIMIT = 3;
+const FAVICON_PAGE_TIMEOUT_MS = 4500;
+const FAVICON_ICON_TIMEOUT_MS = 3500;
+const FAVICON_PAGE_MAX_BYTES = 256 * 1024;
+const FAVICON_ICON_MAX_BYTES = 512 * 1024;
+const FAVICON_SUCCESS_TTL_MS = 30 * 60 * 1000;
+const FAVICON_FAILURE_TTL_MS = 2 * 60 * 1000;
+const FAVICON_CACHE_MAX = 300;
+const faviconCache = new Map();
+
+/** 仅允许可公开访问的 http(s) 地址，拒绝本机、内网与带凭证的地址 */
+function normalizeFetchableUrl(value) {
+  const raw = typeof value === 'string' ? value.trim() : '';
+  if (!raw || raw.length > 2048) return '';
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    if (!parsed.hostname || parsed.username || parsed.password) return '';
+    if (isPrivateUrl(parsed.href) || isPrivateHostname(parsed.hostname)) return '';
+    parsed.hash = '';
+    return parsed.href;
+  } catch {
+    return '';
+  }
+}
+
+async function readGuardedResponse(response, maxBytes, finalUrl) {
+  const contentType = String(response.headers.get('content-type') || '').toLowerCase();
+  const declared = Number(response.headers.get('content-length') || 0);
+  if (declared > maxBytes) {
+    try { await response.body?.cancel(); } catch { /* 忽略取消异常 */ }
+    throw new Error('large');
+  }
+  const chunks = [];
+  let total = 0;
+  if (response.body) {
+    const reader = response.body.getReader();
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.length;
+      if (total > maxBytes) {
+        try { await reader.cancel(); } catch { /* 忽略取消异常 */ }
+        throw new Error('large');
+      }
+      chunks.push(value);
+    }
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return { bytes, contentType, finalUrl };
+}
+
+/**
+ * 带重定向校验的受限 GET：优先手工逐跳检查地址，限制总超时与响应体积。
+ * 浏览器对 manual 重定向只返回不透明响应（读不到 Location），此时回退为自动跟随，
+ * 并在读取正文前按最终地址重新校验，确保不会处理内网或本机响应。
+ * 返回最终地址，供相对路径图标按最终页面地址解析。
+ */
+async function fetchGuardedBytes(url, { timeoutMs, maxBytes, accept }) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    let current = normalizeFetchableUrl(url);
+    if (!current) throw new Error('blocked');
+    const baseInit = {
+      method: 'GET',
+      headers: accept ? { Accept: accept } : {},
+      credentials: 'omit',
+      cache: 'no-store',
+      signal: controller.signal
+    };
+    for (let hop = 0; hop <= FAVICON_REDIRECT_LIMIT; hop += 1) {
+      const response = await fetch(current, { ...baseInit, redirect: 'manual' });
+      if (response.type === 'opaqueredirect' || response.status === 0) {
+        try { await response.body?.cancel(); } catch { /* 忽略取消异常 */ }
+        const followed = await fetch(current, { ...baseInit, redirect: 'follow' });
+        const finalUrl = normalizeFetchableUrl(followed.url);
+        if (!finalUrl) {
+          try { await followed.body?.cancel(); } catch { /* 忽略取消异常 */ }
+          throw new Error('blocked');
+        }
+        if (!followed.ok) {
+          try { await followed.body?.cancel(); } catch { /* 忽略取消异常 */ }
+          throw new Error('status');
+        }
+        return await readGuardedResponse(followed, maxBytes, finalUrl);
+      }
+      if ([301, 302, 303, 307, 308].includes(response.status)) {
+        const location = response.headers.get('location');
+        try { await response.body?.cancel(); } catch { /* 忽略取消异常 */ }
+        if (!location || hop === FAVICON_REDIRECT_LIMIT) throw new Error('redirect');
+        current = normalizeFetchableUrl(new URL(location, current).href);
+        if (!current) throw new Error('blocked');
+        continue;
+      }
+      if (!response.ok) {
+        try { await response.body?.cancel(); } catch { /* 忽略取消异常 */ }
+        throw new Error('status');
+      }
+      return await readGuardedResponse(response, maxBytes, current);
+    }
+    throw new Error('redirect');
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** 读取页面 HTML 的图标候选，下载首个有效图片并计算 SHA-256 / MD5 / MMH3 */
+async function fetchSiteIconDigests(pageUrl) {
+  const clean = normalizeFetchableUrl(pageUrl);
+  if (!clean) return null;
+  const cached = faviconCache.get(clean);
+  if (cached) {
+    const ttl = cached.digests ? FAVICON_SUCCESS_TTL_MS : FAVICON_FAILURE_TTL_MS;
+    if (Date.now() - cached.at < ttl) return cached.digests;
+  }
+
+  let digests = null;
+  try {
+    const page = await fetchGuardedBytes(clean, {
+      timeoutMs: FAVICON_PAGE_TIMEOUT_MS,
+      maxBytes: FAVICON_PAGE_MAX_BYTES,
+      accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.1'
+    });
+    const type = page.contentType;
+    if (type && !/text\/html|application\/xhtml\+xml/i.test(type)) throw new Error('not-html');
+    const html = new TextDecoder('utf-8', { fatal: false }).decode(page.bytes);
+    for (const candidate of extractHtmlIconUrls(html, page.finalUrl)) {
+      try {
+        const icon = await fetchGuardedBytes(candidate, {
+          timeoutMs: FAVICON_ICON_TIMEOUT_MS,
+          maxBytes: FAVICON_ICON_MAX_BYTES,
+          accept: 'image/*,*/*;q=0.8'
+        });
+        // 部分站点对任意路径返回 200 HTML，必须按类型与文件头拦截
+        if (/^text\/|html/i.test(icon.contentType)) continue;
+        if (!looksLikeImageBytes(icon.bytes)) continue;
+        digests = await imageDigests(icon.bytes);
+        if (digests) break;
+      } catch {
+        /* 单个候选失败继续下一个 */
+      }
+    }
+  } catch {
+    digests = null;
+  }
+
+  faviconCache.set(clean, { at: Date.now(), digests });
+  if (faviconCache.size > FAVICON_CACHE_MAX) {
+    const oldest = faviconCache.keys().next().value;
+    if (oldest !== undefined) faviconCache.delete(oldest);
+  }
+  return digests;
+}
+
+/** 按批补算当前页站点图标摘要；单条失败静默忽略，不影响其他记录 */
+async function handleFaviconDigests(message, sender) {
+  if (!sender || sender.id !== chrome.runtime.id) {
+    return { ok: false, error: '请求来源校验失败' };
+  }
+  const raw = Array.isArray(message?.urls) ? message.urls : [];
+  const targets = [];
+  const seen = new Set();
+  for (const value of raw) {
+    if (typeof value !== 'string') continue;
+    const key = value.trim().slice(0, 2048);
+    const clean = normalizeFetchableUrl(key);
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    targets.push({ key, clean });
+    if (targets.length >= FAVICON_MAX_URLS) break;
+  }
+  if (!targets.length) return { ok: true, items: [], failed: 0 };
+
+  const items = [];
+  let failed = 0;
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < targets.length) {
+      const { key, clean } = targets[cursor++];
+      const digests = await fetchSiteIconDigests(clean);
+      if (digests) items.push({ url: key, digests });
+      else failed += 1;
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(FAVICON_CONCURRENCY, targets.length) }, () => worker())
+  );
+  return { ok: true, items, failed };
+}
+
 // 设置页修改开关后发来 rb:sync，同步菜单与侧边栏；面板发起测绘查询时走 rb:cyber-search
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type === 'rb:sync') {
@@ -1078,6 +1281,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
   if (message?.type === 'rb:ocr-image') {
     void handleOcrImage(message, sender).then(sendResponse);
+    return true;
+  }
+  if (message?.type === 'rb:favicon-digests') {
+    void handleFaviconDigests(message, sender).then(sendResponse);
     return true;
   }
 });

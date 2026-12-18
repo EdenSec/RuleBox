@@ -47,6 +47,16 @@ async function sha256(bytes) {
   return bytesToHex(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)));
 }
 
+/** 计算图片字节的图标指纹，供本地图片与本地补算的站点图标共用 */
+export async function imageDigests(bytes) {
+  if (!(bytes instanceof Uint8Array) || !bytes.length || bytes.length > MAX_BYTES) return null;
+  return {
+    icon: await sha256(bytes),
+    iconMd5: md5Hex(bytes),
+    iconMmh3: faviconHash(bytes)
+  };
+}
+
 // 与 parseShodan 保持同一行序。只处理原响应已有的内容，不跟随 URL，不保留原文。
 export async function indexShodanSamples(items, rows) {
   for (let i = 0; i < Math.min(items.length, 50); i++) {
@@ -99,10 +109,11 @@ export async function readLocalFile(file, mode) {
       (starts(82, 73, 70, 70) && String.fromCharCode(...bytes.slice(8, 12)) === 'WEBP');
     if (!supported) throw new Error('请使用 ICO、PNG、JPG 或 WebP 图片');
   }
+  const digests = mode === 'image' ? await imageDigests(bytes) : null;
   return {
-    sha256: await sha256(bytes),
-    md5: mode === 'image' ? md5Hex(bytes) : '',
-    mmh3: mode === 'image' ? faviconHash(bytes) : ''
+    sha256: digests?.icon || await sha256(bytes),
+    md5: digests?.iconMd5 || '',
+    mmh3: digests?.iconMmh3 || ''
   };
 }
 

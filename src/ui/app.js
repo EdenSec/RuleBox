@@ -1943,7 +1943,9 @@ function bindCyber() {
   const pickerButton = $('#cyber-providers-btn');
   if (!form || !input || !pickerButton) return;
   refreshLocalMatch = bindLocalMatch(() => state.cyber.results, {
-    onApply: applyCyberFilter
+    onApply: applyCyberFilter,
+    loadIconDigests: urls => sendRuntimeMessage({ type: 'rb:favicon-digests', urls }),
+    onDigestsUpdated: () => { void saveCyberSession(); }
   });
   $('#match-reset')?.addEventListener('click', clearCyberFilter);
 

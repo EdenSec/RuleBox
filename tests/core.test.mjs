@@ -103,6 +103,10 @@ test('平台请求构造：Key 不放 URL 的走请求头，厂商限制的才�
 
   const fofa = buildProviderRequest('fofa', { query: 'app="demo"', page: 1, size: 10, apiKey: 'K-2' });
   assert.ok(fofa.url.includes('qbase64='));
+  const fofaParams = new URL(fofa.url).searchParams;
+  // icon_hash 需要商业版权限，写入字段会让低权限账号整次查询失败
+  assert.equal(fofaParams.get('fields'), 'host,ip,port,protocol,domain,title,server,link');
+  assert.equal(fofa.url.includes('icon_hash'), false);
   assert.throws(() => buildProviderRequest('not-a-provider', { query: 'x', page: 1, size: 10, apiKey: '' }));
 });
 

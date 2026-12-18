@@ -5,7 +5,7 @@ import { readFile } from 'node:fs/promises';
 import { parseProviderResponse } from '../src/core/search-providers.js';
 import { getCyberSession, setCyberSession } from '../src/core/storage.js';
 import {
-  availableFields, cleanDigests, filterRows, indexShodanSamples, inventoryRows,
+  availableFields, cleanDigests, filterRows, imageDigests, indexShodanSamples, inventoryRows,
   matchList, matchSample, normalizeIconHash, normalizeIconMmh3, parseList, readLocalFile
 } from '../src/core/local-match.js';
 import { faviconHash, murmur3_32 } from '../src/core/mmh3.js';
@@ -136,6 +136,15 @@ test('FOFA 整数 icon_hash 可参与本地图片筛选', async () => {
   const excluded = matchSample(rows, 'image', sample, true);
   assert.deepEqual(excluded.matches.map(row => row.title), ['其他站点']);
   assert.equal((await readLocalFile(new Blob([png]), 'file')).mmh3, '');
+});
+
+test('图片摘要函数与本地选图结果一致，供站点图标补算复用', async () => {
+  assert.deepEqual(await imageDigests(png), {
+    icon: hash(png),
+    iconMd5: hash(png, 'md5'),
+    iconMmh3: faviconHash(png)
+  });
+  assert.equal(await imageDigests(new Uint8Array(0)), null);
 });
 
 test('Shodan 整数图标指纹与文件摘要共存', async () => {

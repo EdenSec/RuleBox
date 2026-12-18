@@ -2,6 +2,7 @@ import { $, $$, el, debounce } from '../core/utils.js';
 import { getSearchProvider } from '../core/search-providers.js';
 import {
   availableFields,
+  cleanDigests,
   filterRows,
   inventoryRows,
   matchList,
@@ -9,6 +10,16 @@ import {
   parseList,
   readLocalFile
 } from '../core/local-match.js';
+
+const ICON_FETCH_BATCH = 8;
+
+function hasIconDigest(row) {
+  return Boolean(row?.digests?.icon || row?.digests?.iconMd5 || row?.digests?.iconMmh3);
+}
+
+function needsIconDigest(row) {
+  return !hasIconDigest(row) && /^https?:\/\//i.test(String(row?.url || ''));
+}
 
 const MODES = {
   fields: ['按条件筛选当前页', '选择字段与条件 · 同时满足所有条件 · 仅筛选当前页', ''],
@@ -63,6 +74,15 @@ export function bindLocalMatch(getPage, handlers = {}) {
   let revision = 0;
   let fieldOptions = [];
   let fieldRules = [];
+  // 站点图标摘要补算状态：绑定到当前 rows 引用，换页或导入后自动失效
+  let digestInfo = { rows: null, status: 'idle', done: 0, total: 0 };
+  let digestRun = 0;
+  const canFetchIcons = typeof handlers.loadIconDigests === 'function';
+
+  function resetDigestInfo() {
+    digestRun += 1;
+    digestInfo = { rows: null, status: 'idle', done: 0, total: 0 };
+  }
 
   // 必须读取选中项，querySelector 默认拿到第一个保留项，会忽略用户切到排除项
   const actionMode = () => $('input[name="match-action"]:checked', dialog)?.value || 'keep';
@@ -232,7 +252,43 @@ export function bindLocalMatch(getPage, handlers = {}) {
 
     const label = mode === 'image' ? '图片' : '文件';
     const { available, matches } = matchSample(rows, mode, sample);
+    const iconState = mode === 'image' && digestInfo.rows === rows ? digestInfo : null;
+    const fetching = iconState?.status === 'running';
+    const progress = fetching && iconState.total ? `（${iconState.done}/${iconState.total}）` : '';
     if (!available) {
+      if (mode === 'image' && !imported && canFetchIcons) {
+        if (fetching) {
+          return {
+            ready: false,
+            fetching: true,
+            message: `正在获取当前页站点图标并计算指纹…${progress}`,
+            matchedRows: [],
+            keptRows: []
+          };
+        }
+        if (!sample) {
+          return {
+            ready: false,
+            message: '当前页结果没有平台返回的图标摘要；选择或拖入图片后会自动读取站点图标进行比对。',
+            matchedRows: [],
+            keptRows: []
+          };
+        }
+        if (iconState?.status === 'done') {
+          return {
+            ready: false,
+            message: '已尝试获取当前页站点图标，仍没有可比对的图片摘要，可导入含摘要的 JSON。',
+            matchedRows: [],
+            keptRows: []
+          };
+        }
+        return {
+          ready: false,
+          message: '正在准备获取当前页站点图标…',
+          matchedRows: [],
+          keptRows: []
+        };
+      }
       return {
         ready: false,
         message: `这些记录没有可比对的${label}摘要，请导入含摘要的 JSON。`,
@@ -248,7 +304,12 @@ export function bindLocalMatch(getPage, handlers = {}) {
         keptRows: []
       };
     }
-    return withAction(matches, `${available} 条可比对`);
+    const outcome = withAction(matches, `${available} 条可比对`);
+    if (fetching) {
+      outcome.fetching = true;
+      outcome.message += ` · 正在获取其余站点图标${progress}`;
+    }
+    return outcome;
   }
 
   function render() {
@@ -273,9 +334,70 @@ export function bindLocalMatch(getPage, handlers = {}) {
       return report(outcome.error, true);
     }
     info.title = info.textContent;
-    setApply(outcome.ready, outcome.message);
-    report(outcome.message || '');
+    setApply(outcome.ready && !outcome.fetching, outcome.fetching ? '正在获取站点图标，请稍候' : outcome.message);
+    report(outcome.message || '', Boolean(outcome.error));
     if (outcome.keptRows?.length) paintResults(outcome.keptRows);
+  }
+
+  /** 用户选择图片后，为缺少摘要的当前页记录自动读取站点图标并计算指纹 */
+  async function ensureIconDigests() {
+    if (mode !== 'image' || imported || !sample || !canFetchIcons) return;
+    const sourceRows = rows;
+    const targets = sourceRows.filter(needsIconDigest);
+    if (!targets.length) return;
+    if (digestInfo.rows === sourceRows && digestInfo.status === 'running') return;
+
+    const run = ++digestRun;
+    const urls = [...new Set(targets.map(row => row.url))];
+    digestInfo = { rows: sourceRows, status: 'running', done: 0, total: urls.length };
+    render();
+
+    let done = 0;
+    try {
+      for (let offset = 0; offset < urls.length; offset += ICON_FETCH_BATCH) {
+        if (run !== digestRun || sourceRows !== rows) return;
+        const batch = urls.slice(offset, offset + ICON_FETCH_BATCH);
+        let response = null;
+        try {
+          response = await handlers.loadIconDigests(batch);
+        } catch {
+          response = null;
+        }
+        if (run !== digestRun || sourceRows !== rows || imported || mode !== 'image' || !dialog.open) return;
+
+        const found = new Map();
+        if (response?.ok !== false && Array.isArray(response?.items)) {
+          for (const entry of response.items) {
+            if (typeof entry?.url !== 'string') continue;
+            const digests = cleanDigests(entry.digests);
+            if (digests) found.set(entry.url, digests);
+          }
+        }
+
+        let changed = false;
+        for (const row of sourceRows) {
+          const digests = found.get(row.url);
+          if (!digests) continue;
+          const merged = cleanDigests({ ...(row.digests || {}), ...digests });
+          if (!merged) continue;
+          row.digests = merged;
+          if (row.source && typeof row.source === 'object') {
+            row.source.digests = cleanDigests({ ...(row.source.digests || {}), ...digests });
+          }
+          changed = true;
+        }
+
+        done += batch.length;
+        digestInfo = { rows: sourceRows, status: 'running', done, total: urls.length };
+        if (changed) handlers.onDigestsUpdated?.();
+        render();
+      }
+    } finally {
+      if (run === digestRun && sourceRows === rows) {
+        digestInfo = { rows: sourceRows, status: 'done', done, total: urls.length };
+        render();
+      }
+    }
   }
 
   const refresh = debounce(render, 150);
@@ -298,6 +420,7 @@ export function bindLocalMatch(getPage, handlers = {}) {
   }
 
   function usePage() {
+    resetDigestInfo();
     imported = '';
     rows = inventoryRows({ results: getPage()?.results || [] }, { keepSource: true });
     if (mode === 'fields') ensureFields();
@@ -342,6 +465,7 @@ export function bindLocalMatch(getPage, handlers = {}) {
       if (id !== revision) return;
       if (kind === 'json') {
         if (!value.length) throw new Error('文件中没有可用的资产记录');
+        resetDigestInfo();
         // 导入行没有原始结果引用，用自身作为 source，保证排除预览与命中集合一致
         for (const row of value) row.source = row;
         rows = value;
@@ -363,6 +487,7 @@ export function bindLocalMatch(getPage, handlers = {}) {
         else sample = value;
       }
       render();
+      if (kind === 'image') void ensureIconDigests();
     } catch (error) {
       if (id === revision) report(error.message || '读取失败，请重新选择', true);
     }
@@ -394,6 +519,7 @@ export function bindLocalMatch(getPage, handlers = {}) {
   dialog.addEventListener('close', () => {
     // close 事件异步派发，用户可能已再次拖入文件并打开了新面板。
     if (dialog.open) return;
+    resetDigestInfo();
     clear();
     rows = [];
     imported = '';
@@ -432,7 +558,7 @@ export function bindLocalMatch(getPage, handlers = {}) {
   terms.oninput = () => { revision++; refresh(); };
   applyBtn.onclick = () => {
     const outcome = compute();
-    if (!outcome.ready || imported) return;
+    if (!outcome.ready || outcome.fetching || imported) return;
     const matched = new Set();
     for (const row of outcome.matchedRows) matched.add(row.source || row);
     const action = actionMode();
