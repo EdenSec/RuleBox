@@ -810,6 +810,7 @@ body.is-fluid {
   box-shadow: var(--rb-shadow);
   font-size: 12px;
   overflow-wrap: anywhere;
+  overflow-y: auto;
 }
 
 .rb-match::backdrop { background: rgba(0, 0, 0, .5); }
@@ -826,7 +827,8 @@ body.is-fluid {
 .rb-match span { color: var(--rb-fg-muted); font-size: 11px; }
 .rb-match-modes { padding: 3px; background: var(--rb-bg-input); border-radius: var(--rb-radius); }
 .rb-match-modes button { flex: 1; padding: 5px 0; border-radius: var(--rb-radius-sm); }
-.rb-match-source button, .rb-match-summary button, #match-results button {
+/* 主按钮继承 .rb-btn--primary 的白字和尺寸，不能被文本按钮样式覆盖 */
+.rb-match-source button, .rb-match-summary button:not(.rb-btn), #match-results button {
   flex: none;
   padding: 3px;
   color: var(--rb-accent);
@@ -858,6 +860,83 @@ body.is-fluid {
 #match-results { max-height: 34vh; overflow-y: auto; }
 #match-results:empty { display: none; }
 .rb-match-row { display: grid; padding: 7px 0; border-top: 1px solid var(--rb-border); }
+
+/* 字段筛选：条件行在 440px 弹窗内保持单行，窄屏自动压缩输入框而不是溢出 */
+#match-fields { display: grid; gap: 6px; }
+/* ID 选择器优先级高于 .rb-match [hidden]，隐藏状态必须显式声明 */
+#match-fields[hidden], #match-drop[hidden] { display: none; }
+#match-rules { display: grid; gap: 6px; }
+.rb-match-rule {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.85fr) minmax(0, 1.2fr) auto;
+  gap: 4px;
+  align-items: center;
+}
+
+.rb-match-rule .rb-input {
+  min-width: 0;
+  height: 28px;
+  padding: 2px 6px;
+  font-size: 11px;
+}
+
+.rb-match-rule > button {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  color: var(--rb-fg-muted);
+  border-radius: var(--rb-radius-sm);
+}
+
+.rb-match-rule > button:hover {
+  color: var(--rb-danger);
+  background: var(--rb-danger-weak);
+}
+
+.rb-match-empty {
+  margin: 0;
+  font-size: 11px;
+  color: var(--rb-fg-muted);
+}
+
+#match-add {
+  flex: none;
+  justify-self: start;
+  padding: 3px 8px;
+  color: var(--rb-accent);
+  font-size: 11px;
+  border-radius: var(--rb-radius-sm);
+}
+
+#match-add:hover {
+  background: var(--rb-accent-weak);
+}
+
+#match-info { line-height: 1.5; }
+#match-info:empty { display: none; }
+#match-action {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  font-size: 11px;
+  color: var(--rb-fg-muted);
+}
+
+#match-action label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+}
+
+#match-action input {
+  margin: 0;
+  accent-color: var(--rb-accent);
+}
+
+#match-apply:disabled { opacity: 0.5; cursor: not-allowed; }
 
 .rb-cyber-form-foot {
   display: flex;
@@ -909,10 +988,39 @@ body.is-fluid {
 .rb-cyber-statusbar {
   display: flex;
   align-items: flex-start;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 4px 8px;
   padding: 6px 10px;
   flex: 0 0 auto;
 }
+
+/* 筛选状态：出现筛选时在状态栏显示计数与清除入口，窄屏随状态文字换行 */
+#match-count {
+  flex: 0 0 auto;
+  align-self: center;
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: var(--rb-fg-subtle);
+  white-space: nowrap;
+}
+
+#match-count[hidden], #match-reset[hidden] { display: none; }
+
+#match-reset {
+  flex: 0 0 auto;
+  align-self: center;
+  padding: 2px 4px;
+  border: 0;
+  background: none;
+  color: var(--rb-accent);
+  font-size: 10.5px;
+  line-height: 1.5;
+  white-space: nowrap;
+  cursor: pointer;
+  border-radius: var(--rb-radius-sm);
+}
+
+#match-reset:hover { background: var(--rb-accent-weak); }
 
 .rb-cyber-status {
   flex: 1 1 auto;

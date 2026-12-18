@@ -8,12 +8,22 @@ const FIELDS = {
   robots: 'robots.txt', security: 'security.txt', file: '文件'
 };
 
+export function normalizeIconHash(value) {
+  if (typeof value !== 'string') return '';
+  const clean = value.trim().toLowerCase();
+  return /^[a-f0-9]{32}$/.test(clean) ? clean : '';
+}
+
 export function cleanDigests(raw) {
   const result = {};
   for (const key of Object.keys(FIELDS)) {
     const value = raw?.[key];
     if (typeof value === 'string' && value.length === (key === 'iconMd5' ? 32 : 64)
         && /^[a-f0-9]+$/i.test(value)) result[key] = value.toLowerCase();
+  }
+  if (!result.iconMd5) {
+    const iconMd5 = normalizeIconHash(raw?.iconHash ?? raw?.icon_hash);
+    if (iconMd5) result.iconMd5 = iconMd5;
   }
   return Object.keys(result).length ? result : null;
 }
@@ -95,7 +105,12 @@ export function inventoryRows(data, { keepSource = false } = {}) {
       }
       const provider = group.provider ?? item.provider;
       row.provider = typeof provider === 'string' ? provider.slice(0, 30) : '';
-      row.digests = cleanDigests(item.digests);
+      const rawDigests = item?.digests && typeof item.digests === 'object' ? item.digests : {};
+      row.digests = cleanDigests({
+        ...rawDigests,
+        ...(item?.iconHash ? { iconHash: item.iconHash } : {}),
+        ...(item?.icon_hash ? { icon_hash: item.icon_hash } : {})
+      });
       if (keepSource) row.source = item;
       rows.push(row);
     }
@@ -157,6 +172,12 @@ function fieldValue(row, key) {
   return row[key];
 }
 
+/** 端口、状态码在原始记录里可能是数字，筛选与统计统一按文本处理 */
+function fieldText(row, key) {
+  const value = fieldValue(row, key);
+  return value === null || value === undefined ? '' : String(value);
+}
+
 export function availableFields(rows) {
   const fields = [];
   for (const [key, label] of Object.entries(FILTER_FIELDS)) {
@@ -164,7 +185,7 @@ export function availableFields(rows) {
     const choices = ['provider', 'protocol', 'port', 'status'].includes(key) ? new Map() : null;
     let count = 0;
     for (const row of rows) {
-      const value = fieldValue(row, key);
+      const value = fieldText(row, key);
       if (!value) continue;
       count++;
       if (choices) choices.set(value, (choices.get(value) || 0) + 1);
@@ -176,16 +197,16 @@ export function availableFields(rows) {
 
 export function filterRows(rows, rules) {
   return rules.reduce((items, { field, op, value = '' }) => {
-    const needle = value.trim().toLowerCase();
+    const needle = String(value ?? '').trim().toLowerCase();
     return items.filter(row => {
-      const text = (fieldValue(row, field) || '').toLowerCase();
+      const text = fieldText(row, field).toLowerCase();
       switch (op) {
         case 'present': return !!text;
         case 'missing': return !text;
-        case 'equals': return text === needle;
-        case 'differs': return text !== needle;
-        case 'contains': return text.includes(needle);
-        case 'excludes': return !text.includes(needle);
+        case 'equals': return !!text && text === needle;
+        case 'differs': return !!text && text !== needle;
+        case 'contains': return !!text && text.includes(needle);
+        case 'excludes': return !!text && !text.includes(needle);
         default: return false;
       }
     });

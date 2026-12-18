@@ -140,6 +140,8 @@ const state = {
     pageSize: 20,
     loading: false,
     results: null,
+    // 本地筛选状态：{ visible: Set<条目>, mode: 'keep'|'exclude', matched, total }
+    filter: null,
     pickerOpen: false,
     guideTimer: null,
     // 结果来自上次会话快照时为 true，状态栏会标注“上次查询”，避免误以为是刚查的
@@ -1940,7 +1942,10 @@ function bindCyber() {
   const input = $('#cyber-query');
   const pickerButton = $('#cyber-providers-btn');
   if (!form || !input || !pickerButton) return;
-  refreshLocalMatch = bindLocalMatch(() => state.cyber.results);
+  refreshLocalMatch = bindLocalMatch(() => state.cyber.results, {
+    onApply: applyCyberFilter
+  });
+  $('#match-reset')?.addEventListener('click', clearCyberFilter);
 
   form.addEventListener('submit', (event) => {
     event.preventDefault();
@@ -2293,6 +2298,8 @@ async function runCyberSearch({ page = 1, providers: onlyProviders = null, query
   state.cyber.query = query;
   state.cyber.page = Math.max(1, Number(page) || 1);
   state.cyber.loading = true;
+  // 新查询或单平台重试都会替换结果对象，旧筛选集合里的条目引用随即失效，统一清空
+  state.cyber.filter = null;
   if (!mergeResults) state.cyber.results = null;
   renderCyber();
 
@@ -2360,6 +2367,7 @@ function applyCyberSession(session) {
   state.cyber.page = session.page || 1;
   if (SEARCH_PAGE_SIZES.includes(session.pageSize)) state.cyber.pageSize = session.pageSize;
   state.cyber.savedAt = session.savedAt || 0;
+  state.cyber.filter = null;
 
   const input = $('#cyber-query');
   if (input) input.value = session.query;
@@ -2406,6 +2414,7 @@ function formatSessionStamp(time) {
 function renderCyber() {
   updateCyberControls();
   updateCyberActions();
+  updateCyberMatchBar();
   renderCyberNotice();
   // 面板隐藏时不必重建结果 DOM：语法库每次输入都会触发 renderAll，
   // 无谓地重建几十条结果会让输入变卡
@@ -2422,8 +2431,8 @@ function updateCyberActions() {
   holder.hidden = !cyberHasItems();
 }
 
-/** 当前结果里成功平台的全部条目（未去重） */
-function collectCyberItems() {
+/** 当前结果里成功平台的全部条目（未去重、忽略本地筛选） */
+function allCyberItems() {
   const groups = state.cyber.results?.results;
   if (!Array.isArray(groups)) return [];
   const items = [];
@@ -2436,11 +2445,94 @@ function collectCyberItems() {
   return items;
 }
 
+/** 当前结果里成功平台的可见条目（未去重，应用本地筛选后只返回命中项） */
+function collectCyberItems() {
+  const items = allCyberItems();
+  const filter = state.cyber.filter;
+  return filter ? items.filter((item) => filter.visible.has(item)) : items;
+}
+
 function cyberHasItems() {
   if (state.cyber.loading) return false;
   const data = state.cyber.results;
   if (!data || data.error) return false;
   return collectCyberItems().length > 0;
+}
+
+/** 预留筛选条件：keep 只保留命中项，exclude 排除命中项 */
+function applyCyberFilter(matched, action) {
+  const all = allCyberItems();
+  if (!all.length) {
+    toast('当前页没有可筛选的条目', 'warn');
+    return;
+  }
+  const hits = matched instanceof Set ? matched : new Set(matched || []);
+  const visible = new Set();
+  let excluded = 0;
+  for (const item of all) {
+    const hit = hits.has(item);
+    if (action === 'exclude') {
+      if (hit) excluded++;
+      else visible.add(item);
+    } else if (hit) {
+      visible.add(item);
+    }
+  }
+  state.cyber.filter = {
+    visible,
+    mode: action === 'exclude' ? 'exclude' : 'keep',
+    matched: action === 'exclude' ? excluded : visible.size,
+    total: all.length
+  };
+  renderCyber();
+  toast(
+    action === 'exclude' ? `已排除 ${excluded} 条，保留 ${visible.size} 条` : `已筛选，保留 ${visible.size} 条`,
+    'success',
+    2600
+  );
+}
+
+function clearCyberFilter() {
+  if (!state.cyber.filter) return;
+  state.cyber.filter = null;
+  renderCyber();
+  toast('已清除筛选，恢复当前页全部结果', 'info', 2200);
+}
+
+/** 状态栏里的筛选计数与清除按钮：无筛选时不占位置 */
+function updateCyberMatchBar() {
+  const count = $('#match-count');
+  const reset = $('#match-reset');
+  if (!count || !reset) return;
+  const filter = state.cyber.filter;
+  const data = state.cyber.results;
+  if (!filter || !data || data.error) {
+    count.textContent = '';
+    count.hidden = true;
+    reset.hidden = true;
+    return;
+  }
+  count.hidden = false;
+  count.textContent = `筛选后 ${formatCyberCount(collectCyberItems().length)} / ${formatCyberCount(allCyberItems().length)} 条`;
+  reset.hidden = false;
+}
+
+/** 按筛选状态生成可见分组：失败组原样保留，筛选后没有可见条目的成功组不展示 */
+function visibleCyberGroups(groups) {
+  if (!Array.isArray(groups)) return [];
+  const filter = state.cyber.filter;
+  if (!filter) return groups;
+  const visible = [];
+  for (const group of groups) {
+    if (!group) continue;
+    if (!group.ok || !Array.isArray(group.items)) {
+      visible.push(group);
+      continue;
+    }
+    const items = group.items.filter((item) => item && filter.visible.has(item));
+    if (items.length) visible.push({ ...group, items });
+  }
+  return visible;
 }
 
 /** 资产地址：优先页面地址，其次 IP:端口 */
@@ -2497,12 +2589,14 @@ function mdInlineCode(value) {
 function cyberExportRecords() {
   const groups = state.cyber.results?.results;
   if (!Array.isArray(groups)) return [];
+  const filter = state.cyber.filter;
   const records = [];
   for (const group of groups) {
     if (!group?.ok || !Array.isArray(group.items)) continue;
     const providerName = getSearchProvider(group.provider)?.name || group.provider;
     for (const item of group.items) {
       if (!item) continue;
+      if (filter && !filter.visible.has(item)) continue;
       records.push({
         // 原始条目引用：导出 JSON 时按去重结果回筛各组 items，避免结构变形
         source: item,
@@ -2738,7 +2832,19 @@ function renderCyberResults() {
   }
 
   const groups = Array.isArray(data.results) ? data.results : [];
-  holder.replaceChildren(...groups.map((group) => cyberGroupNode(group)));
+  const visibleGroups = visibleCyberGroups(groups);
+  if (state.cyber.filter && !collectCyberItems().length) {
+    const nodes = [emptyState({
+      iconName: 'search',
+      title: '筛选后没有匹配条目',
+      desc: '点击状态栏的「清除」恢复当前页全部结果，或重新打开本地筛选调整条件。'
+    })];
+    // 失败组仍要保留，方便直接重试或去配置
+    nodes.push(...visibleGroups.filter((group) => !group.ok));
+    holder.replaceChildren(...nodes);
+    return;
+  }
+  holder.replaceChildren(...visibleGroups.map((group) => cyberGroupNode(group)));
 }
 
 function cyberGroupNode(group) {
@@ -2750,7 +2856,12 @@ function cyberGroupNode(group) {
     }),
     el('h3', { className: 'rb-cyber-group-title', text: provider?.name || group.provider }),
     group.ok
-      ? el('span', { className: 'rb-cyber-group-total', text: `共 ${formatCyberCount(group.total)} 条` })
+      ? el('span', {
+        className: 'rb-cyber-group-total',
+        text: state.cyber.filter
+          ? `筛选后 ${formatCyberCount(group.items?.length || 0)} / 共 ${formatCyberCount(group.total)} 条`
+          : `共 ${formatCyberCount(group.total)} 条`
+      })
       : el('span', { className: 'rb-cyber-group-total', text: '(失败)' }),
     group.ok ? null : badge('失败', 'danger')
   ]);
@@ -3030,6 +3141,7 @@ function openCyberWithQuery(providerId, code) {
   state.cyber.query = code;
   state.cyber.page = 1;
   state.cyber.results = null;
+  state.cyber.filter = null;
 
   const input = $('#cyber-query');
   if (input) input.value = code;

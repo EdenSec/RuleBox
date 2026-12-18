@@ -5,7 +5,8 @@ import { readFile } from 'node:fs/promises';
 import { parseProviderResponse } from '../src/core/search-providers.js';
 import { getCyberSession, setCyberSession } from '../src/core/storage.js';
 import {
-  cleanDigests, indexShodanSamples, inventoryRows, matchList, matchSample, parseList, readLocalFile
+  availableFields, cleanDigests, filterRows, indexShodanSamples, inventoryRows,
+  matchList, matchSample, normalizeIconHash, parseList, readLocalFile
 } from '../src/core/local-match.js';
 
 const hash = (data, algorithm = 'sha256') => createHash(algorithm).update(data).digest('hex');
@@ -80,6 +81,105 @@ test('导入 JSON 和恢复快照仅接受合法摘要，丢弃原文件及额�
   await setCyberSession({ providers: ['shodan'], query: 'test', results });
   assert.deepEqual((await getCyberSession()).results[0].items[0].digests, rows[0].digests);
   assert.doesNotMatch(data, /secret|invalid|private/);
+});
+
+test('图标哈希统一为小写 MD5，拒绝 SHA-256 和非法值', () => {
+  const md5 = hash(png, 'md5');
+  assert.equal(normalizeIconHash(`  ${md5.toUpperCase()}  `), md5);
+  assert.equal(normalizeIconHash(hash(png)), '');
+  assert.equal(normalizeIconHash('z'.repeat(32)), '');
+  assert.equal(normalizeIconHash(''), '');
+  assert.equal(normalizeIconHash(null), '');
+  assert.deepEqual(cleanDigests({ iconHash: md5.toUpperCase() }), { iconMd5: md5 });
+  assert.deepEqual(cleanDigests({ icon_hash: md5 }), { iconMd5: md5 });
+  assert.deepEqual(cleanDigests({ iconMd5: md5, iconHash: 'f'.repeat(32) }), { iconMd5: md5 });
+  assert.deepEqual(cleanDigests({ icon: hash(png), iconHash: 'bad' }), { icon: hash(png) });
+});
+
+test('FOFA 解析与查询快照保留合法 icon_hash，不保留额外私有字段', async t => {
+  const md5 = hash(png, 'md5');
+  const { items } = parseProviderResponse('fofa', {
+    results: [
+      ['https://example.test', '192.0.2.1', '443', 'https', 'example.test', '示例站点', 'nginx',
+        'https://example.test', md5.toUpperCase()],
+      ['https://bad.example.test', '192.0.2.2', '80', 'http', 'bad.example.test', '异常图标', 'nginx',
+        'https://bad.example.test', 'not-a-hash']
+    ],
+    total: 2
+  });
+  assert.deepEqual(items[0].digests, { iconMd5: md5 });
+  assert.equal(items[1].digests, undefined);
+
+  let data;
+  globalThis.window = { localStorage: {
+    setItem: (_, value) => { data = value; }, getItem: () => data
+  } };
+  t.after(() => { delete globalThis.window; });
+  const snapshotItem = {
+    title: '含图标', ip: '192.0.2.9',
+    iconHash: md5.toUpperCase(), icon_hash: 'f'.repeat(32),
+    digests: { extra: 'private-field', icon: 'invalid' }
+  };
+  await setCyberSession({ providers: ['fofa'], query: 'icon_hash=1', results: [
+    { ok: true, provider: 'fofa', items: [snapshotItem] }
+  ] });
+  const session = await getCyberSession();
+  assert.deepEqual(session.results[0].items[0].digests, { iconMd5: md5 });
+  assert.doesNotMatch(data, /private-field|invalid/);
+});
+
+test('字段筛选支持多条件、大小写忽略，缺失值不算命中', () => {
+  const rows = inventoryRows([
+    { title: 'Alpha 门户', provider: 'shodan', ip: '192.0.2.1', port: 443, status: 200, server: 'nginx' },
+    { title: 'Beta 管理台', provider: 'fofa', ip: '192.0.2.2', port: '8080' },
+    { title: 'Gamma', provider: 'fofa', ip: '192.0.2.3' }
+  ]);
+  assert.deepEqual(filterRows(rows, [{ field: 'title', op: 'contains', value: '管理' }]), [rows[1]]);
+  assert.deepEqual(filterRows(rows, [{ field: 'server', op: 'equals', value: ' NGINX ' }]), [rows[0]]);
+  assert.deepEqual(filterRows(rows, [{ field: 'port', op: 'equals', value: '443' }]), [rows[0]]);
+  assert.deepEqual(filterRows(rows, [{ field: 'provider', op: 'differs', value: 'fofa' }]), [rows[0]]);
+  // 缺失值对 equals/differs/contains/excludes 都不算命中，只有 missing 才匹配缺失
+  assert.deepEqual(filterRows(rows, [{ field: 'server', op: 'differs', value: 'nginx' }]), []);
+  assert.deepEqual(filterRows(rows, [{ field: 'server', op: 'excludes', value: 'ng' }]), []);
+  assert.deepEqual(filterRows(rows, [{ field: 'server', op: 'missing' }]), [rows[1], rows[2]]);
+  assert.deepEqual(filterRows(rows, [{ field: 'server', op: 'present' }]), [rows[0]]);
+  assert.deepEqual(filterRows(rows, [
+    { field: 'provider', op: 'equals', value: 'fofa' },
+    { field: 'port', op: 'missing' }
+  ]), [rows[2]]);
+  assert.deepEqual(filterRows(rows, [{ field: 'title', op: 'unknown', value: 'A' }]), []);
+});
+
+test('字段选项统计出现次数与可选值，图标哈希兼容顶层字段', async () => {
+  const md5 = hash(png, 'md5');
+  const rows = inventoryRows({ results: [{
+    ok: true,
+    provider: 'fofa',
+    items: [
+      { title: 'Alpha 门户', url: 'https://alpha.example.test/', ip: '192.0.2.1', port: 443, status: 200,
+        iconHash: md5.toUpperCase() },
+      { title: 'Beta 管理台', domain: 'beta.example.test', ip: '192.0.2.2', port: '8080', icon_hash: md5 },
+      { title: 'Gamma', ip: '192.0.2.3', digests: { iconMd5: hash('other', 'md5') } }
+    ]
+  }] });
+  const fields = Object.fromEntries(availableFields(rows).map(item => [item.key, item]));
+  assert.equal(fields.title.count, 3);
+  assert.equal(fields.provider.choices.get('fofa'), 3);
+  assert.equal(fields.port.choices.get('443'), 1);
+  assert.equal(fields.port.choices.get('8080'), 1);
+  assert.equal(fields.status.choices.get('200'), 1);
+  assert.equal(fields.icon.count, 3);
+  assert.equal(fields.domain.count, 1);
+  assert.equal(fields.server, undefined);
+  assert.equal(rows[0].digests.iconMd5, md5);
+  assert.equal(rows[1].digests.iconMd5, md5);
+  const image = await readLocalFile(new Blob([png]), 'image');
+  const matched = matchSample(rows, 'image', image);
+  assert.equal(matched.available, 3);
+  assert.deepEqual(matched.matches.map(row => row.title), ['Alpha 门户', 'Beta 管理台']);
+  assert.deepEqual(matched.matches.map(row => row.reason), ['图标 (MD5)', '图标 (MD5)']);
+  assert.deepEqual(filterRows(rows, [{ field: 'file', op: 'missing' }]), rows);
+  assert.deepEqual(filterRows(rows, [{ field: 'icon', op: 'contains', value: md5.slice(0, 8) }]), [rows[0], rows[1]]);
 });
 
 test('拒绝空文件、伪图片、损坏的文本和超限文件', async () => {

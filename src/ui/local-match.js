@@ -1,12 +1,33 @@
 import { $, $$, el, debounce } from '../core/utils.js';
 import { getSearchProvider } from '../core/search-providers.js';
-import { inventoryRows, matchList, matchSample, parseList, readLocalFile } from '../core/local-match.js';
+import {
+  availableFields,
+  filterRows,
+  inventoryRows,
+  matchList,
+  matchSample,
+  parseList,
+  readLocalFile
+} from '../core/local-match.js';
 
 const MODES = {
+  fields: ['按条件筛选当前页', '选择字段与条件 · 同时满足所有条件 · 仅筛选当前页', ''],
   list: ['选择或拖入 TXT 清单', 'UTF-8 · 每行一条 · 自动去重', '.txt'],
   file: ['选择或拖入文件', 'robots.txt、security.txt 等 · 原文比对 · ≤ 4 MiB', ''],
   image: ['选择、粘贴或拖入图片', 'ICO、PNG、JPG、WebP · 原文件精确比对 · ≤ 4 MiB', '.ico,.png,.jpg,.jpeg,.webp']
 };
+
+const OPS = [
+  ['contains', '包含', true],
+  ['excludes', '不包含', true],
+  ['equals', '等于', true],
+  ['differs', '不等于', true],
+  ['present', '有值', false],
+  ['missing', '无值', false]
+];
+const OP_NEEDS_VALUE = Object.fromEntries(OPS.map(([value, , needs]) => [value, needs]));
+
+let ruleSeq = 0;
 
 function modeForFile(file) {
   if (/\.(ico|png|jpe?g|webp)$/i.test(file.name) || file.type.startsWith('image/')) return 'image';
@@ -14,11 +35,11 @@ function modeForFile(file) {
   return 'file';
 }
 
-export function bindLocalMatch(getPage) {
+export function bindLocalMatch(getPage, handlers = {}) {
   const dialog = $('#cyber-match');
   const drop = $('#match-drop');
   const input = $('#match-input');
-  const json = $('#match-json');
+  const jsonInput = $('#match-json');
   const terms = $('#match-terms');
   const preview = $('#match-preview');
   const status = $('#match-status');
@@ -26,7 +47,25 @@ export function bindLocalMatch(getPage) {
   const filename = $('#match-name');
   const scope = $('#match-scope');
   const restore = $('#match-restore');
-  let mode, rows = [], sample, imported = '', revision = 0;
+  const fieldsBox = $('#match-fields');
+  const rulesBox = $('#match-rules');
+  const addRuleBtn = $('#match-add');
+  const info = $('#match-info');
+  const dropHelp = $('#match-help');
+  const applyBtn = $('#match-apply');
+  const clearBtn = $('#match-clear');
+  const openBtn = $('#match-open');
+
+  let mode = 'fields';
+  let rows = [];
+  let sample = null;
+  let imported = '';
+  let revision = 0;
+  let fieldOptions = [];
+  let fieldRules = [];
+
+  // 必须读取选中项，querySelector 默认拿到第一个保留项，会忽略用户切到排除项
+  const actionMode = () => $('input[name="match-action"]:checked', dialog)?.value || 'keep';
 
   function report(message, error = false) {
     results.replaceChildren();
@@ -34,28 +73,18 @@ export function bindLocalMatch(getPage) {
     status.classList.toggle('is-error', error);
   }
 
-  function render() {
-    scope.textContent = (imported || '当前页') + ' · ' + rows.length + ' 条';
-    scope.title = scope.textContent;
-    restore.hidden = !imported;
-    if (!rows.length) return report('没有可检索的记录，请导入资产 JSON 或使用已有查询结果。');
-    let hits;
-    if (mode === 'list') {
-      let keys;
-      try { keys = parseList(terms.value); } catch (error) { return report(error.message, true); }
-      if (!keys.length) return report('IP、域名和网址完整匹配，普通关键词可部分匹配。');
-      hits = matchList(rows, keys);
-      report('去重后 ' + keys.length + ' 项 · 匹配 ' + hits.length + ' 条');
-    } else {
-      const { available, matches } = matchSample(rows, mode, sample);
-      if (!available) return report('这些记录没有可比对的' + (mode === 'image' ? '图片' : '文件') + '摘要，请导入含摘要的 JSON。');
-      hits = matches;
-      report(available + ' 条可比对' + (sample ? ' · 匹配 ' + hits.length + ' 条' : ''));
-    }
-    // 导入文件可能较大，按需追加，不为所有记录同时创建 DOM。
+  function setApply(ready, reason) {
+    const blocked = Boolean(imported) || !ready;
+    applyBtn.disabled = blocked;
+    applyBtn.title = imported
+      ? '导入的 JSON 仅用于本地预览，返回当前页后再应用筛选'
+      : !ready ? (reason || '请先设置筛选条件或选择文件') : '';
+  }
+
+  function paintResults(items) {
     let offset = 0;
     function more() {
-      for (const row of hits.slice(offset, offset + 50)) {
+      for (const row of items.slice(offset, offset + 50)) {
         const source = getSearchProvider(row.provider)?.name || row.provider;
         results.append(el('div', { className: 'rb-match-row' }, [
           el('strong', { text: row.title || row.domain || row.ip || row.url }),
@@ -63,7 +92,7 @@ export function bindLocalMatch(getPage) {
         ]));
       }
       offset += 50;
-      if (offset < hits.length) {
+      if (offset < items.length) {
         const button = el('button', { text: '显示更多', attrs: { type: 'button' } });
         button.onclick = () => { button.remove(); more(); };
         results.append(button);
@@ -72,7 +101,185 @@ export function bindLocalMatch(getPage) {
     more();
   }
 
+  function fillValueList(list, key) {
+    const def = fieldOptions.find(item => item.key === key);
+    const choices = def?.choices instanceof Map ? [...def.choices.keys()] : [];
+    list.replaceChildren(...choices.slice(0, 100).map(choice => new Option(String(choice), String(choice))));
+  }
+
+  function paintRules() {
+    rulesBox.replaceChildren();
+    if (!fieldOptions.length) {
+      rulesBox.append(el('p', { className: 'rb-match-empty', text: '当前记录没有可筛选字段。' }));
+      return;
+    }
+    if (!fieldRules.length) fieldRules.push({ field: fieldOptions[0].key, op: 'contains', value: '' });
+
+    for (const rule of fieldRules) {
+      const fieldSelect = el('select', { className: 'rb-input rb-match-rule-field', attrs: { 'aria-label': '条件字段' } });
+      for (const def of fieldOptions) fieldSelect.append(new Option(`${def.label} (${def.count})`, def.key));
+      fieldSelect.value = rule.field;
+
+      const opSelect = el('select', { className: 'rb-input rb-match-rule-op', attrs: { 'aria-label': '条件关系' } });
+      for (const [value, label] of OPS) opSelect.append(new Option(label, value));
+      opSelect.value = rule.op;
+
+      const valueInput = el('input', {
+        className: 'rb-input rb-match-rule-value',
+        attrs: { type: 'text', autocomplete: 'off', spellcheck: 'false', 'aria-label': '条件值' }
+      });
+      valueInput.value = rule.value || '';
+
+      const listId = `match-values-${++ruleSeq}`;
+      const dataList = el('datalist', { attrs: { id: listId } });
+      valueInput.setAttribute('list', listId);
+
+      const removeBtn = el('button', {
+        className: 'rb-match-rule-remove',
+        text: '×',
+        attrs: { type: 'button', 'aria-label': '删除条件', title: '删除条件' }
+      });
+
+      const syncValue = () => {
+        const needs = OP_NEEDS_VALUE[rule.op] !== false;
+        valueInput.disabled = !needs;
+        valueInput.placeholder = needs ? '输入值' : '无需填写';
+        if (needs) fillValueList(dataList, rule.field);
+        else dataList.replaceChildren();
+      };
+      syncValue();
+
+      fieldSelect.onchange = () => {
+        rule.field = fieldSelect.value;
+        syncValue();
+        refresh();
+      };
+      opSelect.onchange = () => {
+        rule.op = opSelect.value;
+        syncValue();
+        refresh();
+      };
+      valueInput.oninput = () => {
+        rule.value = valueInput.value;
+        refresh();
+      };
+      removeBtn.onclick = () => {
+        fieldRules = fieldRules.filter(item => item !== rule);
+        paintRules();
+        render();
+      };
+
+      rulesBox.append(el('div', { className: 'rb-match-rule' }, [
+        fieldSelect,
+        opSelect,
+        valueInput,
+        dataList,
+        removeBtn
+      ]));
+    }
+  }
+
+  function ensureFields() {
+    fieldOptions = availableFields(rows);
+    const available = new Set(fieldOptions.map(item => item.key));
+    for (const rule of fieldRules) {
+      if (!available.has(rule.field)) rule.field = fieldOptions[0]?.key || '';
+    }
+    paintRules();
+  }
+
+  function compute() {
+    const action = actionMode();
+    // 匹配结果可能是带 reason 的副本，用 source 映射回当前行，排除模式才能准确筛掉命中项
+    const rowKey = row => row?.source || row;
+    const withAction = (matchedRows, summary) => {
+      const matched = new Set(matchedRows.map(rowKey));
+      const keptRows = action === 'exclude' ? rows.filter(row => !matched.has(rowKey(row))) : matchedRows;
+      const detail = action === 'exclude'
+        ? `${summary} · 排除 ${matchedRows.length} 条 · 保留 ${keptRows.length} 条`
+        : `${summary} · 匹配 ${matchedRows.length} 条`;
+      return { ready: true, matchedRows, keptRows, message: detail };
+    };
+
+    if (mode === 'fields') {
+      if (!fieldOptions.length) return { ready: false, message: '当前记录没有可筛选字段。', matchedRows: [], keptRows: [] };
+      const active = fieldRules.filter(rule => rule.field
+        && (OP_NEEDS_VALUE[rule.op] ? String(rule.value || '').trim() !== '' : true));
+      if (!active.length) return { ready: false, message: '请填写至少一条有效条件。', matchedRows: [], keptRows: [] };
+      const matchedRows = filterRows(rows, active.map(rule => ({
+        field: rule.field,
+        op: rule.op,
+        value: String(rule.value || '')
+      })));
+      return withAction(matchedRows, `${active.length} 个条件`);
+    }
+
+    if (mode === 'list') {
+      let keys;
+      try { keys = parseList(terms.value); } catch (error) {
+        return { ready: false, error: error.message, matchedRows: [], keptRows: [] };
+      }
+      if (!keys.length) {
+        return {
+          ready: false,
+          message: 'IP、域名和网址完整匹配，普通关键词可部分匹配。',
+          matchedRows: [],
+          keptRows: []
+        };
+      }
+      return withAction(matchList(rows, keys), `去重后 ${keys.length} 项`);
+    }
+
+    const label = mode === 'image' ? '图片' : '文件';
+    const { available, matches } = matchSample(rows, mode, sample);
+    if (!available) {
+      return {
+        ready: false,
+        message: `这些记录没有可比对的${label}摘要，请导入含摘要的 JSON。`,
+        matchedRows: [],
+        keptRows: []
+      };
+    }
+    if (!sample) {
+      return {
+        ready: false,
+        message: `${available} 条可比对，请选择${mode === 'image' ? '图片' : '文件'}。`,
+        matchedRows: [],
+        keptRows: []
+      };
+    }
+    return withAction(matches, `${available} 条可比对`);
+  }
+
+  function render() {
+    scope.textContent = (imported || '当前页') + ' · ' + rows.length + ' 条';
+    scope.title = scope.textContent;
+    restore.hidden = !imported;
+    if (mode === 'fields') {
+      info.textContent = fieldOptions.length
+        ? '可用字段：' + fieldOptions.map(item => item.label).join('、')
+        : '';
+    } else {
+      info.textContent = '';
+    }
+    if (!rows.length) {
+      setApply(false, '没有可筛选的记录');
+      return report('没有可检索的记录，请导入资产 JSON 或使用已有查询结果。');
+    }
+
+    const outcome = compute();
+    if (outcome.error) {
+      setApply(false, '请检查筛选输入');
+      return report(outcome.error, true);
+    }
+    info.title = info.textContent;
+    setApply(outcome.ready, outcome.message);
+    report(outcome.message || '');
+    if (outcome.keptRows?.length) paintResults(outcome.keptRows);
+  }
+
   const refresh = debounce(render, 150);
+
   function clear() {
     revision++;
     refresh.cancel();
@@ -80,31 +287,46 @@ export function bindLocalMatch(getPage) {
     terms.value = '';
     preview.hidden = true;
     preview.removeAttribute('src');
-    filename.textContent = MODES[mode][0];
+    filename.textContent = MODES[mode]?.[0] || '';
+    fieldRules = [];
+    rulesBox.replaceChildren();
+    fieldOptions = [];
+    info.textContent = '';
     dialog.classList.remove('is-dragging');
     report('');
+    setApply(false);
   }
 
   function usePage() {
     imported = '';
-    rows = inventoryRows({ results: getPage()?.results || [] });
+    rows = inventoryRows({ results: getPage()?.results || [] }, { keepSource: true });
+    if (mode === 'fields') ensureFields();
     render();
   }
 
   function open(next) {
+    if (!MODES[next]) next = 'fields';
     mode = next;
     clear();
     for (const button of $$('[data-match]', dialog)) {
       button.setAttribute('aria-pressed', String(button.dataset.match === mode));
     }
+    fieldsBox.hidden = mode !== 'fields';
     terms.hidden = mode !== 'list';
-    $('#match-help').textContent = MODES[mode][1];
+    drop.hidden = !['file', 'image'].includes(mode);
+    dropHelp.textContent = MODES[mode][1];
     input.accept = MODES[mode][2];
     if (!dialog.open) {
       usePage();
       dialog.showModal();
-    } else render();
-    (terms.hidden ? drop : terms).focus();
+    } else if (!imported) {
+      usePage();
+    } else {
+      if (mode === 'fields') ensureFields();
+      render();
+    }
+    if (mode === 'fields') (rulesBox.querySelector('select, input') || addRuleBtn)?.focus();
+    else if (mode === 'list') terms.focus();
   }
 
   async function load(files, kind) {
@@ -120,8 +342,11 @@ export function bindLocalMatch(getPage) {
       if (id !== revision) return;
       if (kind === 'json') {
         if (!value.length) throw new Error('文件中没有可用的资产记录');
+        // 导入行没有原始结果引用，用自身作为 source，保证排除预览与命中集合一致
+        for (const row of value) row.source = row;
         rows = value;
         imported = file.name;
+        if (mode === 'fields') ensureFields();
       } else {
         if (kind === 'image') {
           const url = URL.createObjectURL(file);
@@ -143,41 +368,84 @@ export function bindLocalMatch(getPage) {
     }
   }
 
+  function acceptFiles(files) {
+    if (!files.length) return;
+    const only = files.length === 1;
+    if (only && /\.json$/i.test(files[0].name)) {
+      if (!dialog.open) open(mode);
+      void load(files, 'json');
+      return;
+    }
+    const target = modeForFile(files[0]);
+    if (!dialog.open || mode !== target) open(target);
+    void load(files, target);
+  }
+
   for (const button of $$('#panel-cyber [data-match]')) {
     button.addEventListener('click', () => {
       if (!dialog.open || mode !== button.dataset.match) open(button.dataset.match);
     });
   }
+  openBtn.onclick = () => open('fields');
   $('#match-close').onclick = () => dialog.close();
+  dialog.addEventListener('click', event => {
+    if (event.target === dialog) dialog.close();
+  });
   dialog.addEventListener('close', () => {
     // close 事件异步派发，用户可能已再次拖入文件并打开了新面板。
     if (dialog.open) return;
     clear();
     rows = [];
-    imported = scope.title = scope.textContent = '';
+    imported = '';
+    scope.title = scope.textContent = '';
   });
-  $('#match-clear').onclick = () => { clear(); render(); };
+  clearBtn.onclick = () => {
+    clear();
+    if (mode === 'fields') ensureFields();
+    render();
+  };
   restore.onclick = () => { revision++; usePage(); };
-  $('#match-import').onclick = () => json.click();
+  $('#match-import').onclick = () => jsonInput.click();
   drop.onclick = () => input.click();
-  for (const picker of [input, json]) {
+  addRuleBtn.onclick = () => {
+    if (!fieldOptions.length) return;
+    fieldRules.push({ field: fieldOptions[0].key, op: 'contains', value: '' });
+    paintRules();
+    rulesBox.querySelector('.rb-match-rule:last-child .rb-match-rule-value')?.focus();
+  };
+  for (const radio of $$('input[name="match-action"]', dialog)) {
+    radio.onchange = () => render();
+  }
+  for (const picker of [input, jsonInput]) {
     picker.onchange = () => {
-      void load([...picker.files], picker === json ? 'json' : mode);
+      const files = [...picker.files];
       picker.value = '';
+      if (!files.length) return;
+      if (picker === jsonInput) {
+        if (!dialog.open) open(mode);
+        void load(files, 'json');
+      } else {
+        void load(files, mode);
+      }
     };
   }
   terms.oninput = () => { revision++; refresh(); };
+  applyBtn.onclick = () => {
+    const outcome = compute();
+    if (!outcome.ready || imported) return;
+    const matched = new Set();
+    for (const row of outcome.matchedRows) matched.add(row.source || row);
+    const action = actionMode();
+    dialog.close();
+    handlers.onApply?.(matched, action);
+  };
 
   for (const area of [$('#cyber-form'), dialog]) {
-    const accept = files => {
-      if (!dialog.open) open(modeForFile(files[0]));
-      void load(files, mode);
-    };
     area.addEventListener('paste', event => {
       const files = event.clipboardData?.files;
       if (!files?.length) return;
       event.preventDefault();
-      accept([...files]);
+      acceptFiles([...files]);
     });
     area.addEventListener('dragover', event => {
       if (!event.dataTransfer.types.includes('Files')) return;
@@ -191,9 +459,10 @@ export function bindLocalMatch(getPage) {
       area.classList.remove('is-dragging');
       if (!event.dataTransfer.types.includes('Files')) return;
       event.preventDefault();
-      if (event.dataTransfer.files.length) accept([...event.dataTransfer.files]);
+      if (event.dataTransfer.files.length) acceptFiles([...event.dataTransfer.files]);
     });
   }
+
   // 打开面板时可能还有查询在途，只更新当前页，保留用户导入的数据源。
   return () => {
     if (dialog.open && !imported) usePage();
