@@ -3203,7 +3203,7 @@ function renderFilterFacets(holder, draft) {
 }
 
 /** 图片列表与「缺少可比对信息」提示；图片只保存 MD5，不上传 */
-function renderFilterImages(holder, draft, warnNode) {
+function renderFilterImages(holder, draft, warnNode, countNode = null) {
   if (!draft.images.length) {
     holder.replaceChildren(el('span', { className: 'rb-filter-hint', text: '还没有添加图片。' }));
   } else {
@@ -3220,7 +3220,7 @@ function renderFilterImages(holder, draft, warnNode) {
       }, [icon('close')]);
       remove.addEventListener('click', () => {
         draft.images = draft.images.filter((entry) => entry !== image);
-        renderFilterImages(holder, draft, warnNode);
+        renderFilterImages(holder, draft, warnNode, countNode);
       });
       return el('div', {
         className: 'rb-filter-image',
@@ -3231,9 +3231,12 @@ function renderFilterImages(holder, draft, warnNode) {
 
   const comparable = cyberResultItems().some((item) => Boolean(itemIconHash(item)));
   warnNode.hidden = !(draft.images.length && !comparable);
+  if (countNode) {
+    countNode.textContent = draft.images.length ? `${draft.images.length} 张` : '未添加';
+  }
 }
 
-async function addFilterImages(files, { draft, imageList, imageWarn }) {
+async function addFilterImages(files, { draft, imageList, imageWarn, imageCount }) {
   let skipped = 0;
   for (const file of files) {
     if (!isFilterImage(file) || Number(file.size) > FILTER_IMAGE_MAX_BYTES) {
@@ -3251,7 +3254,7 @@ async function addFilterImages(files, { draft, imageList, imageWarn }) {
     draft.images.push({ name: file.name || '粘贴的图片', hash, url: URL.createObjectURL(file) });
   }
   if (skipped) toast(`已跳过 ${skipped} 个文件：只支持 8MB 以内的 ICO / PNG / JPG / WebP`, 'warn');
-  renderFilterImages(imageList, draft, imageWarn);
+  renderFilterImages(imageList, draft, imageWarn, imageCount);
 }
 
 function closeCyberFilterDialog() {
@@ -3290,12 +3293,13 @@ function openCyberFilterDialog() {
 
   const facetsHolder = el('div', { className: 'rb-filter-facets' });
   const imageList = el('div', { className: 'rb-filter-images' });
+  const imageCount = el('span', { className: 'rb-filter-count' });
   const imageWarn = el('p', {
     className: 'rb-filter-warn',
     text: '当前结果缺少可比对图片信息',
     attrs: { hidden: true }
   });
-  const imageCtx = { draft, imageList, imageWarn };
+  const imageCtx = { draft, imageList, imageWarn, imageCount };
 
   /* ---------------- 字段条件 ---------------- */
   const facetsSection = el('section', { className: 'rb-filter-section' }, [
@@ -3361,17 +3365,24 @@ function openCyberFilterDialog() {
     }
   });
 
-  const batchSection = el('section', { className: 'rb-filter-section' }, [
-    el('div', { className: 'rb-filter-section-head' }, [
+  // 折叠区：在 420×580 的 popup 里，三个来源全部展开会把字段行挤出视口，
+  // 用户会以为弹窗被裁切。默认收起，标题上直接显示条数，需要时再展开。
+  const batchSection = el('details', {
+    className: 'rb-filter-section rb-filter-details',
+    attrs: { open: Boolean(draft.batchText.trim()) }
+  }, [
+    el('summary', { className: 'rb-filter-section-head' }, [
       el('h3', { text: '批量条件' }),
       batchCount
     ]),
-    el('p', {
-      className: 'rb-filter-hint',
-      text: '每行一条域名、IP 或“主机:端口”，也支持直接粘贴或导入 TXT；自动去重，忽略 # 开头的注释行。'
-    }),
-    el('div', { className: 'rb-filter-row' }, [batchMode, txtButton, txtInput]),
-    batchInput
+    el('div', { className: 'rb-filter-details-body' }, [
+      el('p', {
+        className: 'rb-filter-hint',
+        text: '每行一条域名、IP 或“主机:端口”，也支持直接粘贴或导入 TXT；自动去重，忽略 # 开头的注释行。'
+      }),
+      el('div', { className: 'rb-filter-row' }, [batchMode, txtButton, txtInput]),
+      batchInput
+    ])
   ]);
 
   /* ---------------- 图标 / 图片 ---------------- */
@@ -3413,19 +3424,24 @@ function openCyberFilterDialog() {
   imageMode.value = draft.imageMode;
   imageMode.addEventListener('change', () => { draft.imageMode = imageMode.value; });
 
-  const imageSection = el('section', { className: 'rb-filter-section' }, [
-    el('div', { className: 'rb-filter-section-head' }, [
+  const imageSection = el('details', {
+    className: 'rb-filter-section rb-filter-details',
+    attrs: { open: draft.images.length > 0 }
+  }, [
+    el('summary', { className: 'rb-filter-section-head' }, [
       el('h3', { text: '图标 / 图片' }),
-      el('span', { className: 'rb-filter-count', text: '按平台返回的图标 MD5 精确匹配' })
+      imageCount
     ]),
-    el('p', {
-      className: 'rb-filter-hint',
-      text: '图片只在本地计算 MD5 后与结果里的图标哈希比对，不会上传到任何平台。'
-    }),
-    el('div', { className: 'rb-filter-row' }, [imageMode, imageInput]),
-    dropzone,
-    imageList,
-    imageWarn
+    el('div', { className: 'rb-filter-details-body' }, [
+      el('p', {
+        className: 'rb-filter-hint',
+        text: '按平台返回的图标 MD5 精确匹配；图片只在本地计算 MD5 后比对，不会上传到任何平台。'
+      }),
+      el('div', { className: 'rb-filter-row' }, [imageMode, imageInput]),
+      dropzone,
+      imageList,
+      imageWarn
+    ])
   ]);
 
   /* ---------------- 本地 JSON ---------------- */
@@ -3462,7 +3478,7 @@ function openCyberFilterDialog() {
       // 导入后可能出现新字段：回写已填条件并重建筛选项
       syncFilterDraft(draft);
       renderFilterFacets(facetsHolder, draft);
-      renderFilterImages(imageList, draft, imageWarn);
+      renderFilterImages(imageList, draft, imageWarn, imageCount);
       renderCyber();
       toast(`已导入 ${items.length} 条本地结果，仅在本机参与筛选`, 'success');
     } catch (error) {
@@ -3476,21 +3492,26 @@ function openCyberFilterDialog() {
     jsonClear.hidden = true;
     syncFilterDraft(draft);
     renderFilterFacets(facetsHolder, draft);
-    renderFilterImages(imageList, draft, imageWarn);
+    renderFilterImages(imageList, draft, imageWarn, imageCount);
     renderCyber();
     toast('已移除本地导入的结果', 'success');
   });
 
-  const localSection = el('section', { className: 'rb-filter-section' }, [
-    el('div', { className: 'rb-filter-section-head' }, [
+  const localSection = el('details', {
+    className: 'rb-filter-section rb-filter-details',
+    attrs: { open: state.cyber.localItems.length > 0 }
+  }, [
+    el('summary', { className: 'rb-filter-section-head' }, [
       el('h3', { text: '本地 JSON' }),
       localStatus
     ]),
-    el('p', {
-      className: 'rb-filter-hint',
-      text: '支持本扩展导出的结果 JSON，或条目数组 / { items: [...] }；文件只在本地读取。'
-    }),
-    el('div', { className: 'rb-filter-row' }, [jsonButton, jsonClear, jsonInput])
+    el('div', { className: 'rb-filter-details-body' }, [
+      el('p', {
+        className: 'rb-filter-hint',
+        text: '支持本扩展导出的结果 JSON，或条目数组 / { items: [...] }；文件只在本地读取。'
+      }),
+      el('div', { className: 'rb-filter-row' }, [jsonButton, jsonClear, jsonInput])
+    ])
   ]);
 
   /* ---------------- 组装弹窗 ---------------- */
@@ -3620,7 +3641,7 @@ function openCyberFilterDialog() {
   cyberFilterDialog = { overlay, onKeydown, onPaste, releaseFocus };
 
   renderFilterFacets(facetsHolder, draft);
-  renderFilterImages(imageList, draft, imageWarn);
+  renderFilterImages(imageList, draft, imageWarn, imageCount);
   applyButton.focus();
 }
 
