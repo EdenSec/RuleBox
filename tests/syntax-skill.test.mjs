@@ -10,6 +10,12 @@ import { readFileSync } from 'node:fs';
 import { extractVars } from '../src/core/template.js';
 import { retrieveExamples } from '../src/core/retrieve.js';
 import { FORCED_RULES, buildSystemPrompt } from '../src/core/ai-client.js';
+import {
+  looksLikeCyberQuery,
+  inferProviderFromContext,
+  inferProviderFromSyntax,
+  resolveAiCodeTarget
+} from '../src/core/cyber-link.js';
 
 const PLATFORMS = ['fofa', 'hunter', 'quake', 'zoomeye', 'shodan', 'zerozone', 'daydaymap'];
 const readJson = (relativePath) => JSON.parse(readFileSync(new URL('../' + relativePath, import.meta.url), 'utf8'));
@@ -86,6 +92,7 @@ test('AI 底线要求包含检索字段区分、平台互不通用与平台限�
   assert.match(text, /互不通用/);
   assert.match(text, /默认时间范围/);
   assert.match(text, /积分/);
+  assert.match(text, /测绘平台语法代码块的语言标记必须写对应平台名小写/);
   const prompt = buildSystemPrompt({ ai: {} }, null, [{
     title: '标题匹配', desc: '按标题匹配关键词', code: 'title="demo"'
   }]);
@@ -95,12 +102,81 @@ test('AI 底线要求包含检索字段区分、平台互不通用与平台限�
 
 test('AI 代码块提供去查询入口并复用联合查询已有能力', () => {
   const source = readFileSync(new URL('../src/ui/app.js', import.meta.url), 'utf8');
-  assert.match(source, /AI_CODE_PROVIDER_ALIASES/);
+  assert.match(source, /resolveAiCodeTarget/);
   assert.match(source, /'data-action': 'query-cyber'/);
   assert.match(source, /dataset\.action === 'query-cyber'/);
   assert.match(source, /openCyberWithQuery\(/);
   assert.match(source, /同一语法会原样发往/);
   assert.match(source, /dismissCopyGuide\(\)/);
+  assert.match(source, /当前为多选，请切换单选并选择对应平台后再查询/);
+});
+
+test('通用目标下的 text 代码块可按前文或语法特征识别测绘查询', () => {
+  const fofaQuery = 'title="办公系统" && country="CN" && status="200"';
+  assert.equal(looksLikeCyberQuery(fofaQuery), true);
+
+  // 截图场景：通用目标 + text 代码块 + 前文标注 FOFA
+  const byContext = resolveAiCodeTarget({
+    lang: 'text',
+    code: fofaQuery,
+    context: '2. FOFA 语法（直接复制）：\n',
+    activePlatform: 'all'
+  });
+  assert.deepEqual(byContext, { providerId: 'fofa', generic: false });
+
+  // 前文同时提到多个平台时不猜平台，但保留去查询入口
+  const ambiguous = resolveAiCodeTarget({
+    lang: 'text',
+    code: fofaQuery,
+    context: '1. Google / FOFA / Shodan 标准语法：\n',
+    activePlatform: 'all'
+  });
+  assert.deepEqual(ambiguous, { providerId: '', generic: true });
+
+  // 搜索引擎语法与 SQL payload 不出现去查询
+  assert.equal(resolveAiCodeTarget({
+    lang: 'text',
+    code: 'site:example.com filetype:pdf inurl:download',
+    context: '搜索引擎语法：',
+    activePlatform: 'all'
+  }), null);
+  assert.equal(resolveAiCodeTarget({
+    lang: 'text',
+    code: "' AND 1=2-- -",
+    context: 'SQL payload：',
+    activePlatform: 'all'
+  }), null);
+  assert.equal(resolveAiCodeTarget({
+    lang: 'sql',
+    code: "' AND 1=2-- -",
+    context: '',
+    activePlatform: 'all'
+  }), null);
+
+  // 明确平台语言标记仍按标记走
+  assert.deepEqual(resolveAiCodeTarget({
+    lang: 'shodan',
+    code: 'http.title:"登录"',
+    context: '',
+    activePlatform: 'all'
+  }), { providerId: 'shodan', generic: false });
+
+  // 目标是具体平台时沿用目标平台
+  assert.deepEqual(resolveAiCodeTarget({
+    lang: '',
+    code: fofaQuery,
+    context: '',
+    activePlatform: 'zoomeye'
+  }), { providerId: 'zoomeye', generic: false });
+
+  // 语法特征能区分零零信安、Shodan、FOFA 独占写法
+  assert.equal(inferProviderFromSyntax('title==登录 && country==中国'), 'zerozone');
+  assert.equal(inferProviderFromSyntax('company=empty'), 'zerozone');
+  assert.equal(inferProviderFromSyntax('http.title:"后台"'), 'shodan');
+  assert.equal(inferProviderFromSyntax('status_code="200" && icon_hash="123"'), 'fofa');
+  assert.equal(inferProviderFromSyntax(fofaQuery), '');
+  assert.equal(inferProviderFromContext('可参考 FOFA 与 ZoomEye 的写法'), '');
+  assert.equal(inferProviderFromContext('2. FOFA 语法：'), 'fofa');
 });
 
 test('平台上下文与提问示例已按技能修正矛盾描述', () => {

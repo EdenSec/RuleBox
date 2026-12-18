@@ -52,6 +52,7 @@ import {
   translateOnline
 } from '../core/translate-providers.js';
 import { retrieveExamples } from '../core/retrieve.js';
+import { resolveAiCodeTarget } from '../core/cyber-link.js';
 import { getProvider } from '../core/providers.js';
 import { applyVars } from '../core/template.js';
 import {
@@ -3150,8 +3151,12 @@ function showCopyGuide(provider, code) {
 }
 
 function openCyberWithQuery(providerId, code) {
-  state.cyber.providers = [providerId];
-  state.cyber.multi = false;
+  const provider = getSearchProvider(providerId);
+  if (provider) {
+    state.cyber.providers = [provider.id];
+    state.cyber.multi = false;
+  }
+  // 无法识别平台时保留联合查询当前选中的平台，只把语法带过去由用户确认
   state.cyber.query = code;
   state.cyber.page = 1;
   state.cyber.results = null;
@@ -3159,19 +3164,33 @@ function openCyberWithQuery(providerId, code) {
 
   const input = $('#cyber-query');
   if (input) input.value = code;
-  persistCyberProviders();
+  if (provider) persistCyberProviders();
   switchTab('cyber');
   renderCyber();
 
-  if (cyberProviderConfigured(providerId) && !/\{\{\s*[a-zA-Z0-9_.-]+\s*\}\}/.test(code)) {
+  if (!provider) {
+    input?.focus();
+    input?.select();
+    const multi = state.cyber.multi || state.cyber.providers.length > 1;
+    toast(
+      multi
+        ? '已带入语法，当前为多选，请切换单选并选择对应平台后再查询'
+        : '已带入语法，请确认目标平台与 API Key 后查询',
+      'info',
+      3200
+    );
+    return;
+  }
+
+  if (cyberProviderConfigured(provider.id) && !/\{\{\s*[a-zA-Z0-9_.-]+\s*\}\}/.test(code)) {
     void runCyberSearch({ page: 1 });
     return;
   }
 
   input?.focus();
   input?.select();
-  if (!cyberProviderConfigured(providerId)) {
-    toast(`${getSearchProvider(providerId)?.name || providerId} 尚未配置 API Key`, 'warn', 2600);
+  if (!cyberProviderConfigured(provider.id)) {
+    toast(`${provider.name || provider.id} 尚未配置 API Key`, 'warn', 2600);
   } else {
     toast('语法中还包含未填写的变量，请补全后再查询', 'info', 2600);
   }
@@ -3616,7 +3635,7 @@ function aiWelcome() {
     '点「本地资料库」浏览目录。输入“Shodan 的 Banner 是什么？”后，点「本地查资料」离线查阅，点「发送」可让 AI 选取资料。',
     '在上方选择目标平台，AI 会按该平台的字段与运算符生成语句。',
     '用一句话描述需求；已知的域名、IP、端口、关键词请直接写出来，生成结果会直接使用这些值。',
-    '语法代码块可点「去查询」直接带入联合查询，已配置 Key 时会立即检索；字段无法确认时 AI 会标注“需在平台确认”，不要直接当成有效语法。'
+    '语法代码块可点「去查询」直接带入联合查询；已配置 Key 且能识别平台时会立即检索，识别不了平台时会带入语法让你确认平台。字段无法确认时 AI 会标注“需在平台确认”，不要直接当成有效语法。'
   ];
 
   const box = el('div', { className: 'rb-ai-welcome' }, [
@@ -3721,8 +3740,10 @@ function renderRichText(container, text) {
   };
 
   while ((match = pattern.exec(source)) !== null) {
-    addText(source.slice(last, match.index));
-    container.appendChild(aiCodeBlock(match[1], match[2].replace(/\s+$/, '')));
+    // 代码块前的说明文字用于在“通用”模式下判断所属平台（如“2. FOFA 语法：”）
+    const before = source.slice(last, match.index);
+    addText(before);
+    container.appendChild(aiCodeBlock(match[1], match[2].replace(/\s+$/, ''), before));
     last = match.index + match[0].length;
   }
   addText(source.slice(last));
@@ -3732,46 +3753,27 @@ function renderRichText(container, text) {
   }
 }
 
-// 代码块语言标记到测绘平台的映射：只认明确写出的平台别名，
-// 识别不了就不给 SQL / XSS 等 payload 代码块误加“去查询”
-const AI_CODE_PROVIDER_ALIASES = {
-  fofa: 'fofa',
-  hunter: 'hunter',
-  quake: 'quake',
-  zoomeye: 'zoomeye',
-  shodan: 'shodan',
-  zerozone: 'zerozone',
-  '0zone': 'zerozone',
-  daydaymap: 'daydaymap',
-  ddm: 'daydaymap'
-};
-
-function aiCodeProvider(lang) {
-  if (state.settings?.search?.enabled === false) return '';
-  const key = String(lang || '').trim().toLowerCase();
-  let providerId = AI_CODE_PROVIDER_ALIASES[key] || '';
-  // 语言标记缺失或写成 text 时沿用当前选定的目标平台
-  if (!providerId && (!key || key === 'text' || key === 'plaintext' || key === 'txt')) {
-    providerId = getSearchProvider(state.ai.platform) ? state.ai.platform : '';
-  }
-  return getSearchProvider(providerId) ? providerId : '';
-}
-
-function aiCodeBlock(lang, code) {
+function aiCodeBlock(lang, code, context = '') {
   const copy = el('button', {
     className: 'rb-btn rb-btn--ghost rb-btn--sm',
     attrs: { type: 'button', 'data-action': 'copy-code' }
   }, [icon('copy'), el('span', { text: '复制' })]);
   copy.dataset.code = code;
 
-  const providerId = aiCodeProvider(lang);
+  const target = state.settings?.search?.enabled === false
+    ? null
+    : resolveAiCodeTarget({ lang, code, context, activePlatform: state.ai.platform });
   const actions = [];
-  if (providerId) {
+  if (target) {
     const query = el('button', {
       className: 'rb-btn rb-btn--primary rb-btn--sm',
-      attrs: { type: 'button', 'data-action': 'query-cyber', title: '带入联合查询并直接检索' }
+      attrs: {
+        type: 'button',
+        'data-action': 'query-cyber',
+        title: target.providerId ? '带入联合查询并直接检索' : '带入联合查询，选择平台后检索'
+      }
     }, [icon('search'), el('span', { text: '去查询' })]);
-    query.dataset.provider = providerId;
+    query.dataset.provider = target.providerId || '';
     query.dataset.code = code;
     actions.push(query);
   }
@@ -3796,10 +3798,10 @@ async function onAiMessageClick(event) {
   }
 
   if (button.dataset.action === 'query-cyber') {
-    const providerId = button.dataset.provider || '';
-    if (!getSearchProvider(providerId)) return;
+    const code = button.dataset.code || '';
+    if (!code.trim()) return;
     dismissCopyGuide();
-    openCyberWithQuery(providerId, button.dataset.code || '');
+    openCyberWithQuery(button.dataset.provider || '', code);
     return;
   }
 
