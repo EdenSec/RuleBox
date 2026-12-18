@@ -1,0 +1,15 @@
+{
+  "name": "rulebox-guide-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "RuleBox 本地资料目录和来源复核统计，只读 stdio 服务",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test check-stdio.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.3"
+  }
+}

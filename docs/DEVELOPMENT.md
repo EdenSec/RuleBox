@@ -332,6 +332,12 @@ app.js bindAi → sendAi → requestAI（ai-client.js）
 - `rb.aiHistory` 中资料问答双方都有 `guideIds` 数组。普通历史组装排除这些消息，链接由 `guideLinks` 从当前目录重建。复用到网页或只读 MCP 工具时使用同一目录和函数，结构化结果限于编号、释义、出处与审核日期。
 - 维护时按现有平台 ID 补充别名、术语和独立编号。仅将可核实的公开帮助链接放入 `sources`，并在记录上注明 `source`。仅有原稿行号 `lines` 的结论属于待复核摘录。复核时区分搜索框、API 响应和导出列，删除菜单标签、重复段落、示例身份及鉴权数据，避免整页拷贝。重新核对目录后更新 `reviewedOn`（UTC），运行 `node --test tests/platform-guide.test.mjs` 和 `node scripts/privacy-scan.mjs`。
 
+#### 可选的资料目录 MCP
+
+- [独立子项目](../tools/guide-mcp/README.md) 通过官方 SDK 的 stdio 传输运行。浏览器端不导入此目录，根项目无需安装其依赖。发布包仍由 `scripts/privacy-scan.mjs --runtime` 的清单决定。
+- `inventory.mjs` 使用 `validateGuide` 校验同一份快照，只投影标题、平台、日期与出处状态。`server.mjs` 把同一份统计提供给无参数工具 `guide_inventory` 和按平台登记的只读资源。客户端 URI 不能决定磁盘路径。统计值描述当前目录，不能当作原稿的覆盖率。
+- 运行根目录测试核对字段范围和打包隔离。安装可选依赖后运行 `npm test --prefix tools/guide-mcp` 验证客户端握手、工具调用、资源读取和拒绝未知地址。协议进程的标准输出只用于 MCP 消息。
+
 ### 6.4 设置页自动保存
 
 每个控件 change 即调 `updateSettings(mutator)` → `patchSettings(draft => { mutator(draft); return draft; })`。updater 建议显式 `return draft`；即使忘记返回，`patchSettings` 也会回退到被修改过的 draft，并且 `saveSettings` 拒绝非对象写入——这两层兜底是为修复“updater 返回 undefined → `mergeSettings` 当成新配置 → 本地 API Key 与默认标签页被整体重置”的事故，不要回退。

@@ -210,6 +210,8 @@ Cookie 提取只读取当前标签页，可搜索、隐藏值，并复制为请�
 
 [独立 Skill](skills/rulebox-platform-guide/SKILL.md) 和扩展共用[资料目录](skills/rulebox-platform-guide/references/catalog.json)。扩展读取随版本发布的快照，选条时使用独立提示词。设置 → AI 助手 → 平台资料库可查看日期、收录数量和待复核数量。标为“摘录待复核”的条目仅提供复核入口。原稿行号供维护者核对，原始文件不随扩展分发。
 
+支持本地 stdio 的桌面客户端可以通过[可选的只读 MCP 服务](tools/guide-mcp/README.md)查看各平台收录的文档标题和出处统计。服务独立安装，扩展不包含 MCP 依赖，内置聊天也不会自动连接该服务。
+
 <p align="center">
   <img src="assets/demo-ai-ask.gif" alt="AI 助手 · 自然语言生成 FOFA 语法" width="420">
   <br><sub>AI 助手演示 — 用自然语言描述查询需求，流式返回可一键复制的语法或 Payload</sub>
