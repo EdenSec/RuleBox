@@ -211,6 +211,16 @@
               title="按所选格式导出当前页结果">导出</button>
           </div>
         </div>
+        <!-- 结果区工具条：筛选只作用于已加载的结果与本地导入的 JSON，与“发起查询”完全分开 -->
+        <div id="cyber-filterbar" class="rb-cyber-filterbar" hidden>
+          <button id="cyber-filter-open" class="rb-btn rb-btn--ghost rb-btn--sm rb-cyber-filter-open"
+            type="button" aria-haspopup="dialog" aria-controls="cyber-filter-dialog"
+            title="筛选当前已加载的结果与本地导入的 JSON，不会向任何平台上传文件">
+            筛选结果
+          </button>
+          <span id="cyber-filter-summary" class="rb-cyber-filter-summary" role="status" aria-live="polite"></span>
+          <button id="cyber-filter-clear" class="rb-btn rb-btn--ghost rb-btn--sm" type="button" hidden>清除筛选</button>
+        </div>
         <div id="cyber-results" class="rb-cyber-results"></div>
         <div id="cyber-pager" class="rb-cyber-pager" hidden></div>
       </section>

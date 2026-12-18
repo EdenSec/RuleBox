@@ -70,8 +70,18 @@ import {
   toast,
   confirmDialog,
   copyWithVariables,
-  downloadWithVariables
+  downloadWithVariables,
+  manageDialogFocus
 } from './components.js';
+import {
+  collectFacets,
+  filterItems,
+  importLocalItems,
+  itemIconHash,
+  parseBatchText,
+  parseConditionValues
+} from '../core/local-match.js';
+import { md5Hex } from '../core/md5.js';
 import { createToolsPanel } from './tools-panel.js';
 import { createNotebook } from './notebook.js';
 import {
@@ -137,6 +147,17 @@ const state = {
     results: null,
     pickerOpen: false,
     guideTimer: null,
+    // 结果区「筛选结果」：只在本地筛选已加载的结果与导入的 JSON，不发起任何请求
+    filter: {
+      active: false,
+      conditions: [],
+      batch: { mode: 'keep', text: '' },
+      imageMode: 'keep',
+      images: []
+    },
+    // 本地导入的结果条目，参与筛选与展示，但不写入查询快照
+    localItems: [],
+    localSource: '',
     // 结果来自上次会话快照时为 true，状态栏会标注“上次查询”，避免误以为是刚查的
     restored: false,
     savedAt: 0
@@ -1984,6 +2005,13 @@ function bindCyber() {
   const exportButton = $('#cyber-export');
   if (exportButton) exportButton.addEventListener('click', () => exportCyberResults());
 
+  // 筛选入口在结果区，和「查询」按钮分开：它不发起请求，只处理已加载的结果
+  const filterButton = $('#cyber-filter-open');
+  if (filterButton) filterButton.addEventListener('click', () => openCyberFilterDialog());
+
+  const filterClear = $('#cyber-filter-clear');
+  if (filterClear) filterClear.addEventListener('click', () => clearCyberFilter(true));
+
   // 点击选择面板外部时收起；选择面板本身不关闭，方便连续勾选多个平台
   document.addEventListener('click', (event) => {
     if (!state.cyber.pickerOpen) return;
@@ -2277,6 +2305,8 @@ async function runCyberSearch({ page = 1, providers: onlyProviders = null, query
   state.cyber.query = query;
   state.cyber.page = Math.max(1, Number(page) || 1);
   state.cyber.loading = true;
+  // 新一轮查询会整体换掉结果，旧筛选条件不再适用（本地导入的 JSON 保留）
+  if (!mergeResults) resetCyberFilterState();
   if (!mergeResults) state.cyber.results = null;
   renderCyber();
 
@@ -2389,6 +2419,7 @@ function formatSessionStamp(time) {
 function renderCyber() {
   updateCyberControls();
   updateCyberActions();
+  updateCyberFilterBar();
   renderCyberNotice();
   // 面板隐藏时不必重建结果 DOM：语法库每次输入都会触发 renderAll，
   // 无谓地重建几十条结果会让输入变卡
@@ -2405,18 +2436,68 @@ function updateCyberActions() {
   holder.hidden = !cyberHasItems();
 }
 
-/** 当前结果里成功平台的全部条目（未去重） */
-function collectCyberItems() {
+/**
+ * 当前可参与筛选的全部条目：平台返回的结果 + 本地导入的 JSON。
+ * 顺序保持平台分组顺序，本地导入排在最后。
+ */
+function cyberResultItems() {
   const groups = state.cyber.results?.results;
-  if (!Array.isArray(groups)) return [];
   const items = [];
-  for (const group of groups) {
-    if (!group?.ok || !Array.isArray(group.items)) continue;
-    for (const item of group.items) {
-      if (item) items.push(item);
+  if (Array.isArray(groups)) {
+    for (const group of groups) {
+      if (!group?.ok || !Array.isArray(group.items)) continue;
+      for (const item of group.items) {
+        if (item) items.push(item);
+      }
     }
   }
+  for (const item of state.cyber.localItems) {
+    if (item) items.push(item);
+  }
   return items;
+}
+
+/** 本地导入的条目单独成组，避免和平台返回的结果混在一起 */
+function cyberLocalGroup() {
+  if (!state.cyber.localItems.length) return null;
+  return {
+    provider: 'local',
+    name: '本地 JSON',
+    ok: true,
+    total: state.cyber.localItems.length,
+    items: state.cyber.localItems,
+    local: true
+  };
+}
+
+/** 展示与导出用的分组：平台分组 + 本地导入分组 */
+function cyberDisplayGroups() {
+  const groups = Array.isArray(state.cyber.results?.results) ? state.cyber.results.results.slice() : [];
+  const local = cyberLocalGroup();
+  if (local) groups.push(local);
+  return groups;
+}
+
+/**
+ * 应用当前筛选条件，返回可见条目。
+ * 没有筛选条件时 result 为 null，调用方按“未筛选”处理。
+ */
+function cyberVisibleItems() {
+  const all = cyberResultItems();
+  const filter = state.cyber.filter;
+  if (!filter?.active) return { items: all, result: null };
+  const result = filterItems(all, {
+    conditions: filter.conditions,
+    batch: filter.batch,
+    imageHashes: filter.images.map((image) => image.hash),
+    imageMode: filter.imageMode
+  });
+  return { items: result.items, result };
+}
+
+/** 当前结果里成功平台的全部条目（已应用筛选，未去重） */
+function collectCyberItems() {
+  return cyberVisibleItems().items;
 }
 
 function cyberHasItems() {
@@ -2476,16 +2557,15 @@ function mdInlineCode(value) {
   return text.replace(/\r?\n/g, ' ').replace(/`/g, "'").trim();
 }
 
-/** 导出用的扁平记录：成功平台的全部条目 + 平台名，供 CSV / MD / JSON 共用 */
+/** 导出用的扁平记录：可见条目 + 平台名，供 CSV / MD / JSON 共用 */
 function cyberExportRecords() {
-  const groups = state.cyber.results?.results;
-  if (!Array.isArray(groups)) return [];
+  const keep = new Set(cyberVisibleItems().items);
   const records = [];
-  for (const group of groups) {
+  for (const group of cyberDisplayGroups()) {
     if (!group?.ok || !Array.isArray(group.items)) continue;
-    const providerName = getSearchProvider(group.provider)?.name || group.provider;
+    const providerName = group.name || getSearchProvider(group.provider)?.name || group.provider;
     for (const item of group.items) {
-      if (!item) continue;
+      if (!item || !keep.has(item)) continue;
       records.push({
         // 原始条目引用：导出 JSON 时按去重结果回筛各组 items，避免结构变形
         source: item,
@@ -2550,7 +2630,6 @@ function exportCyberResults() {
     toast('当前没有可导出的结果', 'warn');
     return;
   }
-  const groups = Array.isArray(data.results) ? data.results : [];
   // 默认去重：多平台同时返回同一资产时只保留首次出现的一条；
   // 关闭后按各平台原始条目导出，便于对比平台之间的差异
   const dedupe = state.settings?.search?.dedupeExport !== false;
@@ -2654,9 +2733,9 @@ function exportCyberResults() {
       pageSize: state.cyber.pageSize,
       providers: state.cyber.providers,
       deduped,
-      results: groups.map((group) => ({
+      results: cyberDisplayGroups().map((group) => ({
         provider: group.provider,
-        providerName: getSearchProvider(group.provider)?.name || group.provider,
+        providerName: group.name || getSearchProvider(group.provider)?.name || group.provider,
         ok: group.ok === true,
         total: Number(group.total) || 0,
         error: group.error || '',
@@ -2706,8 +2785,22 @@ function renderCyberResults() {
   }
 
   const data = state.cyber.results;
+  const keep = state.cyber.filter.active ? new Set(cyberVisibleItems().items) : null;
+
+  if (keep && !keep.size) {
+    holder.replaceChildren(cyberFilterEmptyNode());
+    return;
+  }
+
   if (!data) {
-    holder.replaceChildren(cyberEmptyState());
+    // 只有本地导入的 JSON 时也要能看到条目，否则导入后没有任何反馈
+    const local = cyberLocalGroup();
+    if (!local) {
+      holder.replaceChildren(cyberEmptyState());
+      return;
+    }
+    const node = cyberGroupNode(local, keep);
+    holder.replaceChildren(...(node ? [node] : []));
     return;
   }
 
@@ -2720,20 +2813,49 @@ function renderCyberResults() {
     return;
   }
 
-  const groups = Array.isArray(data.results) ? data.results : [];
-  holder.replaceChildren(...groups.map((group) => cyberGroupNode(group)));
+  holder.replaceChildren(
+    ...cyberDisplayGroups()
+      .map((group) => cyberGroupNode(group, keep))
+      .filter(Boolean)
+  );
 }
 
-function cyberGroupNode(group) {
+/** 筛选后没有任何命中时的空状态，带一键清除 */
+function cyberFilterEmptyNode() {
+  const action = el('button', {
+    className: 'rb-btn rb-btn--ghost rb-btn--sm',
+    text: '清除筛选',
+    attrs: { type: 'button' }
+  });
+  action.addEventListener('click', () => clearCyberFilter(true));
+  return emptyState({
+    iconName: 'search',
+    title: '没有符合筛选条件的结果',
+    desc: '筛选只作用于当前已加载的结果与本地导入的 JSON，可调整条件后重试。',
+    action
+  });
+}
+
+function cyberGroupNode(group, keep = null) {
   const provider = getSearchProvider(group.provider);
+  const sourceItems = Array.isArray(group.items) ? group.items.filter(Boolean) : [];
+  const items = keep ? sourceItems.filter((item) => keep.has(item)) : sourceItems;
+  // 开启筛选后，有结果但被整组筛掉的平台不再占位；查询失败的平台仍保留错误与重试入口
+  if (keep && group.ok && !items.length) return null;
+
   const head = el('header', { className: 'rb-cyber-group-head' }, [
     el('span', {
       className: 'rb-cyber-dot',
-      style: { '--rb-dot-color': provider?.color || 'var(--rb-fg-subtle)' }
+      style: { '--rb-dot-color': provider?.color || 'var(--rb-accent)' }
     }),
-    el('h3', { className: 'rb-cyber-group-title', text: provider?.name || group.provider }),
+    el('h3', { className: 'rb-cyber-group-title', text: group.name || provider?.name || group.provider }),
     group.ok
-      ? el('span', { className: 'rb-cyber-group-total', text: `共 ${formatCyberCount(group.total)} 条` })
+      ? el('span', {
+        className: 'rb-cyber-group-total',
+        text: keep
+          ? `筛选 ${formatCyberCount(items.length)} / ${formatCyberCount(sourceItems.length)} 条`
+          : `共 ${formatCyberCount(group.total)} 条`
+      })
       : el('span', { className: 'rb-cyber-group-total', text: '(失败)' }),
     group.ok ? null : badge('失败', 'danger')
   ]);
@@ -2768,10 +2890,10 @@ function cyberGroupNode(group) {
       el('span', { text: group.error || '查询失败' }),
       actions
     ]);
-  } else if (!group.items?.length) {
+  } else if (!items.length) {
     body = el('div', { className: 'rb-cyber-group-empty', text: '没有匹配结果，可调整语法或换一页。' });
   } else {
-    body = el('div', { className: 'rb-cyber-items' }, group.items.map((item) => cyberItemNode(item)));
+    body = el('div', { className: 'rb-cyber-items' }, items.map((item) => cyberItemNode(item)));
   }
 
   return el('section', { className: 'rb-cyber-group' }, [head, body]);
@@ -2929,13 +3051,577 @@ function renderCyberPager() {
   );
 }
 
+/* ------------------------------------------------------------------ */
+/* 结果筛选：只处理已加载的结果与本地导入的 JSON                         */
+/* ------------------------------------------------------------------ */
+
+const FILTER_IMAGE_TYPE = /^image\/(?:png|jpe?g|webp|x-icon|vnd\.microsoft\.icon)$/i;
+const FILTER_IMAGE_NAME = /\.(?:ico|png|jpe?g|webp)$/i;
+// 单张图片上限：再大只会让弹窗卡顿，直接跳过并提示
+const FILTER_IMAGE_MAX_BYTES = 8 * 1024 * 1024;
+
+// 当前打开的筛选弹窗：关闭时统一回收焦点与事件监听
+let cyberFilterDialog = null;
+
+/** 结果区筛选状态条：未筛选时明确说明「只本地筛选、不上传文件」 */
+function updateCyberFilterBar() {
+  const bar = $('#cyber-filterbar');
+  if (!bar) return;
+  // 查询进行中结果会被换掉，筛选条件没有意义，先收起入口
+  bar.hidden = state.cyber.loading;
+  if (bar.hidden) return;
+
+  const total = cyberResultItems().length;
+  const summary = $('#cyber-filter-summary');
+  const clear = $('#cyber-filter-clear');
+  const filter = state.cyber.filter;
+  if (filter.active) {
+    const { result } = cyberVisibleItems();
+    summary.textContent = `已筛选 ${result?.matched ?? 0} / ${total} 条 · ${result?.conditionCount || 0} 个条件`;
+    summary.dataset.state = 'active';
+    clear.hidden = false;
+  } else if (total) {
+    summary.textContent = `仅本地筛选这 ${total} 条结果，不会向任何平台上传文件`;
+    summary.dataset.state = '';
+    clear.hidden = true;
+  } else {
+    // 还没有结果时也保留入口，用户可以导入本地 JSON 后再筛选
+    summary.textContent = '可导入本地 JSON 后筛选，不会向任何平台上传文件';
+    summary.dataset.state = '';
+    clear.hidden = true;
+  }
+}
+
+/** 只重置筛选状态（含图片预览地址回收），不触发渲染 */
+function resetCyberFilterState() {
+  for (const image of state.cyber.filter.images) {
+    if (image?.url) URL.revokeObjectURL(image.url);
+  }
+  state.cyber.filter = {
+    active: false,
+    conditions: [],
+    batch: { mode: 'keep', text: '' },
+    imageMode: 'keep',
+    images: []
+  };
+}
+
+function clearCyberFilter(notify = false) {
+  resetCyberFilterState();
+  renderCyber();
+  if (notify) toast('已清除筛选条件', 'success');
+}
+
+function isFilterImage(file) {
+  if (!file) return false;
+  return FILTER_IMAGE_TYPE.test(file.type || '') || FILTER_IMAGE_NAME.test(file.name || '');
+}
+
+/** 把输入框里的值回写到草稿，重建筛选项时不会丢用户已经填好的条件 */
+function syncFilterDraft(draft) {
+  for (const row of draft.rows) {
+    const value = row.input.value.trim();
+    if (!value) {
+      draft.conditions.delete(row.field);
+      continue;
+    }
+    draft.conditions.set(row.field, {
+      mode: row.modeSelect.value === 'exclude' ? 'exclude' : 'keep',
+      value
+    });
+  }
+}
+
+/** 按当前数据动态生成筛选项：整批都没有值的字段不会出现 */
+function renderFilterFacets(holder, draft) {
+  const facets = collectFacets(cyberResultItems());
+  const available = new Set(facets.map((facet) => facet.key));
+  for (const field of [...draft.conditions.keys()]) {
+    if (!available.has(field)) draft.conditions.delete(field);
+  }
+
+  draft.rows = [];
+  if (!facets.length) {
+    holder.replaceChildren(el('p', {
+      className: 'rb-filter-hint',
+      text: '当前结果没有可用于筛选的字段。'
+    }));
+    return;
+  }
+
+  const nodes = facets.map((facet) => {
+    const saved = draft.conditions.get(facet.key) || { mode: 'keep', value: '' };
+    const modeSelect = el('select', {
+      className: 'rb-select rb-filter-mode',
+      attrs: { 'aria-label': `${facet.label}条件模式` }
+    }, [
+      el('option', { attrs: { value: 'keep' }, text: '保留' }),
+      el('option', { attrs: { value: 'exclude' }, text: '排除' })
+    ]);
+    modeSelect.value = saved.mode === 'exclude' ? 'exclude' : 'keep';
+
+    const listId = `rb-filter-values-${facet.key}`;
+    const input = el('input', {
+      className: 'rb-input rb-filter-value',
+      attrs: {
+        type: 'text',
+        value: saved.value,
+        list: listId,
+        placeholder: '留空表示不启用',
+        'aria-label': `${facet.label}筛选值`
+      }
+    });
+    const datalist = el('datalist', { attrs: { id: listId } },
+      facet.values.map((entry) => el('option', { attrs: { value: entry.value } })));
+
+    draft.rows.push({ field: facet.key, modeSelect, input });
+
+    return el('div', { className: 'rb-filter-row' }, [
+      el('span', { className: 'rb-filter-field' }, [
+        el('span', { className: 'rb-filter-field-label', text: facet.label }),
+        el('span', {
+          className: 'rb-filter-field-count',
+          text: `${facet.coverage}`,
+          title: `${facet.coverage} 条结果有该字段，共 ${facet.distinct} 种取值`
+        })
+      ]),
+      modeSelect,
+      input,
+      datalist
+    ]);
+  });
+
+  holder.replaceChildren(...nodes);
+}
+
+/** 图片列表与「缺少可比对信息」提示；图片只保存 MD5，不上传 */
+function renderFilterImages(holder, draft, warnNode) {
+  if (!draft.images.length) {
+    holder.replaceChildren(el('span', { className: 'rb-filter-hint', text: '还没有添加图片。' }));
+  } else {
+    holder.replaceChildren(...draft.images.map((image) => {
+      const thumb = image.url
+        ? el('img', {
+          className: 'rb-filter-thumb',
+          attrs: { src: image.url, alt: image.name || '已添加图片' }
+        })
+        : el('span', { className: 'rb-filter-thumb rb-filter-thumb--empty', text: '?' });
+      const remove = el('button', {
+        className: 'rb-btn rb-btn--ghost rb-btn--icon rb-filter-image-remove',
+        attrs: { type: 'button', title: '移除这张图片', 'aria-label': `移除 ${image.name || '图片'}` }
+      }, [icon('close')]);
+      remove.addEventListener('click', () => {
+        draft.images = draft.images.filter((entry) => entry !== image);
+        renderFilterImages(holder, draft, warnNode);
+      });
+      return el('div', {
+        className: 'rb-filter-image',
+        attrs: { title: `${image.name || '图片'} · MD5 ${image.hash}` }
+      }, [thumb, remove]);
+    }));
+  }
+
+  const comparable = cyberResultItems().some((item) => Boolean(itemIconHash(item)));
+  warnNode.hidden = !(draft.images.length && !comparable);
+}
+
+async function addFilterImages(files, { draft, imageList, imageWarn }) {
+  let skipped = 0;
+  for (const file of files) {
+    if (!isFilterImage(file) || Number(file.size) > FILTER_IMAGE_MAX_BYTES) {
+      skipped += 1;
+      continue;
+    }
+    let hash = '';
+    try {
+      hash = md5Hex(new Uint8Array(await file.arrayBuffer()));
+    } catch {
+      skipped += 1;
+      continue;
+    }
+    if (!hash || draft.images.some((image) => image.hash === hash)) continue;
+    draft.images.push({ name: file.name || '粘贴的图片', hash, url: URL.createObjectURL(file) });
+  }
+  if (skipped) toast(`已跳过 ${skipped} 个文件：只支持 8MB 以内的 ICO / PNG / JPG / WebP`, 'warn');
+  renderFilterImages(imageList, draft, imageWarn);
+}
+
+function closeCyberFilterDialog() {
+  if (!cyberFilterDialog) return;
+  const { overlay, onKeydown, onPaste, releaseFocus } = cyberFilterDialog;
+  cyberFilterDialog = null;
+  document.removeEventListener('keydown', onKeydown);
+  document.removeEventListener('paste', onPaste);
+  releaseFocus?.();
+  overlay.remove();
+}
+
+/**
+ * 打开「筛选结果」弹窗。
+ * 弹窗只读当前已加载的结果与本地导入的 JSON：不发请求、不调用任何平台接口。
+ */
+function openCyberFilterDialog() {
+  closeCyberFilterDialog();
+
+  const applied = state.cyber.filter;
+  const draft = {
+    // field -> { mode, value }，输入框是唯一来源，重建筛选项前先回写
+    conditions: new Map(),
+    batchMode: applied.batch.mode === 'exclude' ? 'exclude' : 'keep',
+    batchText: applied.batch.text || '',
+    imageMode: applied.imageMode === 'exclude' ? 'exclude' : 'keep',
+    images: applied.images.slice(),
+    rows: []
+  };
+  for (const condition of applied.conditions) {
+    draft.conditions.set(condition.field, {
+      mode: condition.mode,
+      value: condition.values.join(', ')
+    });
+  }
+
+  const facetsHolder = el('div', { className: 'rb-filter-facets' });
+  const imageList = el('div', { className: 'rb-filter-images' });
+  const imageWarn = el('p', {
+    className: 'rb-filter-warn',
+    text: '当前结果缺少可比对图片信息',
+    attrs: { hidden: true }
+  });
+  const imageCtx = { draft, imageList, imageWarn };
+
+  /* ---------------- 字段条件 ---------------- */
+  const facetsSection = el('section', { className: 'rb-filter-section' }, [
+    el('div', { className: 'rb-filter-section-head' }, [
+      el('h3', { text: '按字段筛选' }),
+      el('span', { className: 'rb-filter-count', text: `${cyberResultItems().length} 条结果` })
+    ]),
+    el('p', {
+      className: 'rb-filter-hint',
+      text: '筛选项按这批结果里真实存在的字段生成；组合多个条件时，需要同时满足才会保留。'
+    }),
+    facetsHolder
+  ]);
+
+  /* ---------------- 批量条件 ---------------- */
+  const batchInput = el('textarea', {
+    className: 'rb-input rb-textarea rb-filter-batch',
+    attrs: {
+      rows: '3',
+      placeholder: 'example.com\n203.0.113.10:8443',
+      spellcheck: 'false',
+      'aria-label': '批量条件'
+    }
+  });
+  batchInput.value = draft.batchText;
+
+  const batchMode = el('select', {
+    className: 'rb-select rb-filter-mode',
+    attrs: { 'aria-label': '批量条件模式' }
+  }, [
+    el('option', { attrs: { value: 'keep' }, text: '保留' }),
+    el('option', { attrs: { value: 'exclude' }, text: '排除' })
+  ]);
+  batchMode.value = draft.batchMode;
+  batchMode.addEventListener('change', () => { draft.batchMode = batchMode.value; });
+
+  const batchCount = el('span', { className: 'rb-filter-count' });
+  const updateBatchCount = () => {
+    draft.batchText = batchInput.value;
+    batchCount.textContent = `${parseBatchText(batchInput.value).length} 条`;
+  };
+  batchInput.addEventListener('input', updateBatchCount);
+  updateBatchCount();
+
+  const txtInput = el('input', { attrs: { type: 'file', accept: '.txt,text/plain', hidden: true } });
+  const txtButton = el('button', {
+    className: 'rb-btn rb-btn--ghost rb-btn--sm',
+    text: '导入 TXT',
+    attrs: { type: 'button' }
+  });
+  txtButton.addEventListener('click', () => txtInput.click());
+  txtInput.addEventListener('change', async () => {
+    const file = txtInput.files?.[0];
+    txtInput.value = '';
+    if (!file) return;
+    try {
+      const merged = parseBatchText(`${batchInput.value}\n${await file.text()}`);
+      batchInput.value = merged.join('\n');
+      updateBatchCount();
+      toast(`已导入 ${merged.length} 条批量条件`, 'success');
+    } catch {
+      toast('读取 TXT 失败，请重试', 'danger');
+    }
+  });
+
+  const batchSection = el('section', { className: 'rb-filter-section' }, [
+    el('div', { className: 'rb-filter-section-head' }, [
+      el('h3', { text: '批量条件' }),
+      batchCount
+    ]),
+    el('p', {
+      className: 'rb-filter-hint',
+      text: '每行一条域名、IP 或“主机:端口”，也支持直接粘贴或导入 TXT；自动去重，忽略 # 开头的注释行。'
+    }),
+    el('div', { className: 'rb-filter-row' }, [batchMode, txtButton, txtInput]),
+    batchInput
+  ]);
+
+  /* ---------------- 图标 / 图片 ---------------- */
+  const dropzone = el('button', {
+    className: 'rb-filter-drop',
+    attrs: { type: 'button', 'aria-label': '添加图标或图片用于筛选' }
+  }, [
+    el('strong', { text: '添加图标 / 图片' }),
+    el('span', { text: '拖拽、点击选择，或直接 Ctrl+V 粘贴（ICO / PNG / JPG / WebP）' })
+  ]);
+  const imageInput = el('input', {
+    attrs: { type: 'file', accept: '.ico,.png,.jpg,.jpeg,.webp,image/*', multiple: true, hidden: true }
+  });
+  dropzone.addEventListener('click', () => imageInput.click());
+  dropzone.addEventListener('dragover', (event) => {
+    event.preventDefault();
+    dropzone.classList.add('is-over');
+  });
+  dropzone.addEventListener('dragleave', () => dropzone.classList.remove('is-over'));
+  dropzone.addEventListener('drop', (event) => {
+    event.preventDefault();
+    dropzone.classList.remove('is-over');
+    const files = Array.from(event.dataTransfer?.files || []);
+    if (files.length) void addFilterImages(files, imageCtx);
+  });
+  imageInput.addEventListener('change', () => {
+    const files = Array.from(imageInput.files || []);
+    imageInput.value = '';
+    if (files.length) void addFilterImages(files, imageCtx);
+  });
+
+  const imageMode = el('select', {
+    className: 'rb-select rb-filter-mode',
+    attrs: { 'aria-label': '图片条件模式' }
+  }, [
+    el('option', { attrs: { value: 'keep' }, text: '保留' }),
+    el('option', { attrs: { value: 'exclude' }, text: '排除' })
+  ]);
+  imageMode.value = draft.imageMode;
+  imageMode.addEventListener('change', () => { draft.imageMode = imageMode.value; });
+
+  const imageSection = el('section', { className: 'rb-filter-section' }, [
+    el('div', { className: 'rb-filter-section-head' }, [
+      el('h3', { text: '图标 / 图片' }),
+      el('span', { className: 'rb-filter-count', text: '按平台返回的图标 MD5 精确匹配' })
+    ]),
+    el('p', {
+      className: 'rb-filter-hint',
+      text: '图片只在本地计算 MD5 后与结果里的图标哈希比对，不会上传到任何平台。'
+    }),
+    el('div', { className: 'rb-filter-row' }, [imageMode, imageInput]),
+    dropzone,
+    imageList,
+    imageWarn
+  ]);
+
+  /* ---------------- 本地 JSON ---------------- */
+  const localStatus = el('span', {
+    className: 'rb-filter-count',
+    text: state.cyber.localItems.length ? `已导入 ${state.cyber.localItems.length} 条` : '未导入'
+  });
+  const jsonInput = el('input', {
+    attrs: { type: 'file', accept: '.json,application/json', hidden: true }
+  });
+  const jsonButton = el('button', {
+    className: 'rb-btn rb-btn--ghost rb-btn--sm',
+    text: '导入 JSON',
+    attrs: { type: 'button' }
+  });
+  const jsonClear = el('button', {
+    className: 'rb-btn rb-btn--ghost rb-btn--sm',
+    text: '移除已导入',
+    attrs: { type: 'button' }
+  });
+  jsonClear.hidden = !state.cyber.localItems.length;
+
+  jsonButton.addEventListener('click', () => jsonInput.click());
+  jsonInput.addEventListener('change', async () => {
+    const file = jsonInput.files?.[0];
+    jsonInput.value = '';
+    if (!file) return;
+    try {
+      const items = importLocalItems(JSON.parse(await file.text()));
+      state.cyber.localItems = items;
+      state.cyber.localSource = file.name || '';
+      localStatus.textContent = `已导入 ${items.length} 条`;
+      jsonClear.hidden = false;
+      // 导入后可能出现新字段：回写已填条件并重建筛选项
+      syncFilterDraft(draft);
+      renderFilterFacets(facetsHolder, draft);
+      renderFilterImages(imageList, draft, imageWarn);
+      renderCyber();
+      toast(`已导入 ${items.length} 条本地结果，仅在本机参与筛选`, 'success');
+    } catch (error) {
+      toast(`导入失败：${error?.message || 'JSON 解析失败'}`, 'danger');
+    }
+  });
+  jsonClear.addEventListener('click', () => {
+    state.cyber.localItems = [];
+    state.cyber.localSource = '';
+    localStatus.textContent = '未导入';
+    jsonClear.hidden = true;
+    syncFilterDraft(draft);
+    renderFilterFacets(facetsHolder, draft);
+    renderFilterImages(imageList, draft, imageWarn);
+    renderCyber();
+    toast('已移除本地导入的结果', 'success');
+  });
+
+  const localSection = el('section', { className: 'rb-filter-section' }, [
+    el('div', { className: 'rb-filter-section-head' }, [
+      el('h3', { text: '本地 JSON' }),
+      localStatus
+    ]),
+    el('p', {
+      className: 'rb-filter-hint',
+      text: '支持本扩展导出的结果 JSON，或条目数组 / { items: [...] }；文件只在本地读取。'
+    }),
+    el('div', { className: 'rb-filter-row' }, [jsonButton, jsonClear, jsonInput])
+  ]);
+
+  /* ---------------- 组装弹窗 ---------------- */
+  const applyButton = el('button', {
+    className: 'rb-btn rb-btn--primary',
+    text: '应用筛选',
+    attrs: { type: 'button' }
+  });
+  const clearButton = el('button', {
+    className: 'rb-btn rb-btn--ghost',
+    text: '清除筛选',
+    attrs: { type: 'button' }
+  });
+  const cancelButton = el('button', {
+    className: 'rb-btn rb-btn--ghost',
+    text: '取消',
+    attrs: { type: 'button' }
+  });
+  const closeButton = el('button', {
+    className: 'rb-btn rb-btn--ghost rb-btn--icon',
+    attrs: { type: 'button', 'aria-label': '关闭' }
+  }, [icon('close')]);
+
+  const dialog = el('div', {
+    className: 'rb-dialog rb-dialog--wide rb-filter-dialog',
+    attrs: {
+      role: 'dialog',
+      'aria-modal': 'true',
+      'aria-label': '筛选结果',
+      id: 'cyber-filter-dialog'
+    }
+  }, [
+    el('div', { className: 'rb-dialog-head' }, [
+      el('h2', { className: 'rb-dialog-title', text: '筛选结果' }),
+      closeButton
+    ]),
+    el('div', { className: 'rb-dialog-body rb-filter-body' }, [
+      el('p', {
+        className: 'rb-filter-notice',
+        text: '只作用于当前已加载的结果和本地导入的 JSON；不会向任何平台上传文件，也不会发起新的查询。'
+      }),
+      facetsSection,
+      batchSection,
+      imageSection,
+      localSection
+    ]),
+    el('div', { className: 'rb-dialog-foot' }, [clearButton, cancelButton, applyButton])
+  ]);
+
+  const overlay = el('div', { className: 'rb-overlay' }, [dialog]);
+  overlay.addEventListener('mousedown', (event) => {
+    if (event.target === overlay) closeCyberFilterDialog();
+  });
+
+  const onKeydown = (event) => {
+    if (event.key !== 'Escape') return;
+    const overlays = document.querySelectorAll('.rb-overlay');
+    if (overlays[overlays.length - 1] !== overlay) return;
+    event.preventDefault();
+    event.stopPropagation();
+    closeCyberFilterDialog();
+  };
+  // 直接粘贴剪贴板里的截图 / 图标也能加入筛选
+  const onPaste = (event) => {
+    const files = Array.from(event.clipboardData?.files || []);
+    if (!files.length) return;
+    event.preventDefault();
+    void addFilterImages(files, imageCtx);
+  };
+
+  closeButton.addEventListener('click', () => closeCyberFilterDialog());
+  cancelButton.addEventListener('click', () => closeCyberFilterDialog());
+  clearButton.addEventListener('click', () => {
+    closeCyberFilterDialog();
+    clearCyberFilter(true);
+  });
+  applyButton.addEventListener('click', () => {
+    syncFilterDraft(draft);
+    const conditions = [];
+    for (const [field, entry] of draft.conditions) {
+      const values = parseConditionValues(entry.value);
+      if (values.length) conditions.push({ field, mode: entry.mode, values });
+    }
+    const images = draft.images.slice();
+    if (!conditions.length && !parseBatchText(draft.batchText).length && !images.length) {
+      toast('没有可应用的条件', 'warn');
+      return;
+    }
+
+    // 先试算一次，拿到真实的命中数与「缺少可比对图片信息」的结论
+    const probe = filterItems(cyberResultItems(), {
+      conditions,
+      batch: { mode: draft.batchMode, text: draft.batchText },
+      imageHashes: images.map((image) => image.hash),
+      imageMode: draft.imageMode
+    });
+    if (!probe.applied) {
+      // 图片条件因为缺信息没生效、又没有其他条件时，不把界面标成“已筛选”
+      toast(
+        images.length && !probe.image.comparable
+          ? '当前结果缺少可比对图片信息，图片条件未生效'
+          : '没有可应用的条件',
+        'warn'
+      );
+      return;
+    }
+    if (images.length && !probe.image.comparable) {
+      toast('当前结果缺少可比对图片信息，图片条件未生效', 'warn');
+    }
+
+    state.cyber.filter = {
+      active: true,
+      conditions,
+      batch: { mode: draft.batchMode, text: draft.batchText },
+      imageMode: draft.imageMode,
+      images
+    };
+    closeCyberFilterDialog();
+    renderCyber();
+    toast(`已筛选 ${probe.matched} / ${probe.total} 条结果`, 'success');
+  });
+
+  document.body.appendChild(overlay);
+  document.addEventListener('keydown', onKeydown);
+  document.addEventListener('paste', onPaste);
+  const releaseFocus = manageDialogFocus(dialog);
+  cyberFilterDialog = { overlay, onKeydown, onPaste, releaseFocus };
+
+  renderFilterFacets(facetsHolder, draft);
+  renderFilterImages(imageList, draft, imageWarn);
+  applyButton.focus();
+}
+
 /**
  * 复制语法后的一站式查询提示。
  * 只在语法库复制、对应平台支持 API 查询、且设置里未关闭时出现；
  * 出现期间不自动关闭弹窗（否则用户来不及点击）。
  */
-function maybeShowCopyGuide(item) {
-  if (item.kind !== 'snippet') return false;
+function maybeShowCopyGuide(item) {  if (item.kind !== 'snippet') return false;
   if (state.settings?.search?.enabled === false) return false;
   if (state.settings?.search?.promptAfterCopy === false) return false;
   const provider = getSearchProvider(item.platform);

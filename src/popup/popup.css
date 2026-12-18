@@ -873,6 +873,240 @@ body.is-fluid {
   color: var(--rb-danger);
 }
 
+/* 结果区筛选入口：与「查询」按钮分开，明确只对本批结果做本地筛选 */
+.rb-cyber-filterbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px 6px;
+  flex: 0 0 auto;
+}
+
+.rb-cyber-filterbar[hidden] {
+  display: none;
+}
+
+.rb-cyber-filter-open {
+  flex: 0 0 auto;
+  border-color: var(--rb-border-strong);
+  white-space: nowrap;
+}
+
+.rb-cyber-filter-summary {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 10px;
+  line-height: 1.4;
+  color: var(--rb-fg-subtle);
+  overflow-wrap: anywhere;
+}
+
+.rb-cyber-filter-summary[data-state="active"] {
+  color: var(--rb-accent);
+}
+
+.rb-cyber-filterbar .rb-btn[hidden] {
+  display: none;
+}
+
+/* ---------------- 筛选结果弹窗 ---------------- */
+.rb-filter-dialog {
+  max-width: 460px;
+}
+
+.rb-filter-body {
+  gap: 14px;
+}
+
+.rb-filter-notice {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--rb-accent-border);
+  border-radius: var(--rb-radius-sm);
+  background: var(--rb-accent-weak);
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--rb-fg-muted);
+}
+
+.rb-filter-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.rb-filter-section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.rb-filter-section-head h3 {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.rb-filter-count {
+  font-size: 10px;
+  color: var(--rb-fg-subtle);
+  white-space: nowrap;
+}
+
+.rb-filter-hint {
+  margin: 0;
+  font-size: 10.5px;
+  line-height: 1.6;
+  color: var(--rb-fg-subtle);
+}
+
+.rb-filter-facets {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.rb-filter-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+/* .rb-btn 的 inline-flex 会覆盖 UA 的 [hidden]，未导入时需真正隐藏「移除已导入」 */
+.rb-filter-row .rb-btn[hidden] {
+  display: none;
+}
+
+.rb-filter-field {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  flex: 0 0 62px;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--rb-fg);
+}
+
+.rb-filter-field-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rb-filter-field-count {
+  flex: 0 0 auto;
+  font-size: 9px;
+  color: var(--rb-fg-subtle);
+}
+
+.rb-filter-mode {
+  flex: 0 0 58px;
+  width: 58px;
+  height: 26px;
+  padding: 0 4px;
+  font-size: 11px;
+}
+
+.rb-filter-value {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 26px;
+  font-size: 11px;
+}
+
+.rb-filter-batch {
+  min-height: 58px;
+  font-size: 11px;
+}
+
+.rb-filter-drop {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px;
+  border: 1px dashed var(--rb-border-strong);
+  border-radius: var(--rb-radius-sm);
+  background: var(--rb-bg-input);
+  color: var(--rb-fg-subtle);
+  font-size: 10.5px;
+  line-height: 1.5;
+  text-align: left;
+  cursor: pointer;
+}
+
+.rb-filter-drop strong {
+  font-size: 11.5px;
+  color: var(--rb-fg);
+}
+
+.rb-filter-drop:hover,
+.rb-filter-drop.is-over {
+  border-color: var(--rb-accent);
+  background: var(--rb-accent-weak);
+}
+
+.rb-filter-images {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.rb-filter-image {
+  position: relative;
+  width: 40px;
+  height: 40px;
+  border: 1px solid var(--rb-border);
+  border-radius: var(--rb-radius-sm);
+  background: var(--rb-bg-input);
+  overflow: hidden;
+}
+
+.rb-filter-thumb {
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 3px;
+  box-sizing: border-box;
+  object-fit: contain;
+}
+
+.rb-filter-thumb--empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--rb-fg-subtle);
+}
+
+.rb-filter-image-remove {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border-radius: 0 0 0 4px;
+  background: rgba(1, 4, 9, 0.66);
+  color: #fff;
+}
+
+.rb-filter-image-remove:hover {
+  background: var(--rb-danger);
+}
+
+.rb-filter-warn {
+  margin: 0;
+  font-size: 10.5px;
+  line-height: 1.6;
+  color: var(--rb-danger);
+}
+
+.rb-filter-warn[hidden] {
+  display: none;
+}
+
 .rb-cyber-results {
   flex: 1 1 auto;
   min-height: 0;

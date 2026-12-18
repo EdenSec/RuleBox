@@ -10,6 +10,8 @@
  * - 本模块不保存、不打印 API Key，错误信息返回前会剔除 Key。
  */
 
+import { normalizeIconHash } from './local-match.js';
+
 export const SEARCH_PAGE_SIZES = [10, 20, 50];
 export const SEARCH_QUERY_MAX = 512;
 
@@ -284,7 +286,9 @@ function buildItem(input) {
     server: text(input.server, 120),
     location: text(input.location, 160),
     updatedAt: text(input.updatedAt, 40),
-    status: toNumber(input.status)
+    status: toNumber(input.status),
+    // 站点图标 MD5：只用于本地「按图标筛选结果」，拿不到时为空串（不参与比较）
+    iconHash: normalizeIconHash(input.iconHash)
   };
   if (!item.title) item.title = item.domain || item.ip || item.url || '未命名资产';
   return item;
@@ -369,7 +373,8 @@ export function buildProviderRequest(providerId, { query, page, size, apiKey }) 
         qbase64: base64Utf8(q),
         page: String(currentPage),
         size: String(pageSize),
-        fields: 'host,ip,port,protocol,domain,title,server,link',
+        // 字段顺序与 parseFofa 的解构顺序严格对应；icon_hash 是站点图标 MD5
+        fields: 'host,ip,port,protocol,domain,title,server,link,icon_hash',
         full: 'false'
       });
       return {
@@ -537,7 +542,7 @@ function parseFofa(json) {
   const rows = Array.isArray(json.results) ? json.results : [];
   const items = rows.map((row) => {
     const cells = Array.isArray(row) ? row : [];
-    const [host, ip, port, protocol, domain, title, server, link] = cells;
+    const [host, ip, port, protocol, domain, title, server, link, iconHash] = cells;
     return buildItem({
       title: title || domain || host,
       url: link || host,
@@ -546,7 +551,8 @@ function parseFofa(json) {
       port,
       protocol,
       domain,
-      server
+      server,
+      iconHash
     });
   });
 
@@ -574,7 +580,8 @@ function parseHunter(json) {
     server: row.header_server || row.component,
     location: joinLocation(row.country, row.province, row.city),
     updatedAt: row.updated_at,
-    status: row.status_code
+    status: row.status_code,
+    iconHash: row.icon_hash || row.iconHash || row.favicon
   }));
 
   return {
@@ -604,7 +611,9 @@ function parseQuake(json) {
       server: nameOf(http.server) || nameOf(row.service?.name),
       location: joinLocation(location.country_cn, location.province_cn, location.city_cn),
       updatedAt: row.time,
-      status: http.status_code
+      status: http.status_code,
+      // Quake 的 favicon.hash 是图标 MD5；字段缺失时为空，不参与比较
+      iconHash: http.favicon?.hash ?? http.favicon
     });
   });
 
@@ -638,7 +647,8 @@ function parseZoomEye(json) {
       server: nameOf(row.product) || nameOf(http.header?.server?.name) || nameOf(http.server),
       location: joinLocation(row.geoinfo?.country?.names?.en, row.geoinfo?.province?.names?.en, row.geoinfo?.city?.names?.en),
       updatedAt: row.update_time,
-      status: row.http?.status_code || http.status_code
+      status: row.http?.status_code || http.status_code,
+      iconHash: row.icon_hash || row.iconHash || row.icon || row.favicon
     });
   });
 
@@ -667,7 +677,9 @@ function parseShodan(json) {
       server: nameOf(http.server) || nameOf(row.product),
       location: joinLocation(location.country_name, location.city),
       updatedAt: row.timestamp,
-      status: http.status
+      status: http.status,
+      // Shodan 的 favicon.hash 是整数（mmh3），与文件 MD5 不同源，normalizeIconHash 会丢弃
+      iconHash: http.favicon?.md5 ?? http.favicon?.hash ?? http.favicon
     });
   });
 
@@ -697,7 +709,8 @@ function parseZerozone(json) {
     server: row.component || row.cms,
     location: joinLocation(row.country, row.province, row.city),
     updatedAt: row.timestamp,
-    status: row.status_code
+    status: row.status_code,
+    iconHash: row.icon_hash || row.iconHash || row.icon || row.favicon
   }));
 
   return {
@@ -727,7 +740,8 @@ function parseDaydaymap(json) {
     server: row.server || row.service,
     location: joinLocation(row.country, row.province, row.city),
     updatedAt: row.time_stamp || row.timestamp,
-    status: row.status_code
+    status: row.status_code,
+    iconHash: row.icon_hash || row.iconHash || row.icon || row.favicon
   }));
 
   return {
