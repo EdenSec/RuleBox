@@ -1057,10 +1057,10 @@ test('网络地址守卫：识别本机与内网地址', () => {
 });
 
 test('日志脱敏：覆盖 URL Key、Authorization 与 Cookie', () => {
-  assert.equal(mask('https://fofa.info/api?key=abcdef123456&q=x'), 'https://fofa.info/api?key=[已隐藏]&q=x');
-  assert.equal(mask('Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload'), 'Authorization: Bearer [已隐藏]');
+  assert.equal(mask('https://fofa.info/api?key=abc123&q=x'), 'https://fofa.info/api?key=[已隐藏]&q=x');
+  assert.equal(mask('Authorization: Bearer abc123def'), 'Authorization: Bearer [已隐藏]');
   assert.equal(mask('X-Api-Key: 0123456789abcdef'), 'X-Api-Key: [已隐藏]');
-  assert.match(mask('Cookie: session=abcdefgh12345678'), /Cookie: \[已隐藏\]/);
+  assert.match(mask('Cookie: session=abc123'), /Cookie: \[已隐藏\]/);
   assert.equal(mask('普通日志 host=example.com'), '普通日志 host=example.com');
 });
 
