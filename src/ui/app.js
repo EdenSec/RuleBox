@@ -34,6 +34,7 @@ import {
   getHidden,
   setHidden
 } from '../core/storage.js';
+import { answerGuide, guideLinks, isGuideCommand, lookupGuide, validateGuide } from '../core/platform-guide.js';
 import { requestAI, AIError, getActiveProfile } from '../core/ai-client.js';
 import {
   MAX_INPUT_CHARS,
@@ -125,6 +126,7 @@ const state = {
     busy: false,
     controller: null,
     platform: 'all',
+    guide: null,
     promptGroup: ''
   },
   cyber: {
@@ -256,18 +258,20 @@ async function init() {
   }
   await openPendingNotebook();
 
-  const [data, favorites, variables, recents, history] = await Promise.all([
+  const [data, favorites, variables, recents, history, guide] = await Promise.all([
     loadPanelData(),
     getFavorites(),
     getVariables(),
     getRecents(),
-    getAiHistory()
+    getAiHistory(),
+    loadPlatformGuide()
   ]);
 
   state.data = data;
   state.favorites = favoriteKeys(favorites);
   state.variables = variables;
   state.recents = normalizeRecents(recents);
+  state.ai.guide = guide;
   state.ai.messages = Array.isArray(history) ? history.slice(-40) : [];
   // 默认打开方式：跟随上次使用（默认）或固定某个标签页；
   // 独立的 rb.lastTab 键不会触发设置变更监听，避免切换标签就整页重绘
@@ -3033,6 +3037,18 @@ function openCyberWithQuery(providerId, code) {
 /* AI 助手                                                             */
 /* ------------------------------------------------------------------ */
 
+async function loadPlatformGuide() {
+  try {
+    const url = new URL('../../skills/rulebox-platform-guide/references/catalog.json', import.meta.url);
+    const response = await fetch(url, { credentials: 'omit', redirect: 'error' });
+    if (!response.ok) return null;
+    return validateGuide(await response.json());
+  } catch {
+    // 资料包缺失时保留其他面板功能，明确的本地查阅请求不外发。
+    return null;
+  }
+}
+
 function bindAi() {
   const select = $('#ai-platform');
   const options = [
@@ -3105,22 +3121,20 @@ function bindAi() {
   input.addEventListener('input', resize);
   input.addEventListener('keydown', (event) => {
     // 输入法组词过程中的按键一律放行：此时 Enter 是在选词，不是提交
-    if (event.isComposing) return;
+    if (event.isComposing || event.keyCode === 229) return;
     if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
       event.preventDefault();
       form.requestSubmit();
     }
   });
 
-  form.addEventListener('submit', (event) => {
-    event.preventDefault();
-    // 生成中再次提交（Ctrl+Enter）不能清空输入框，否则草稿会凭空丢失
+  function submitQuestion(local) {
     if (state.ai.busy) return;
-    const question = input.value.trim();
+    const question = input.value.trim() || (local ? '/docs' : '');
     if (!question) return;
-    // 未配置时保留输入内容，避免用户辛苦写好的问题被清空
+    const guide = lookupGuide(state.ai.guide, { question, platformId: state.ai.platform, local });
     const readiness = aiReadiness();
-    if (!readiness.ready) {
+    if (!guide && !readiness.ready) {
       renderAiConfigNotice(readiness);
       toast(readiness.notice || 'AI 尚未配置', 'warn', 3200);
       $('#ai-config-action')?.focus({ preventScroll: true });
@@ -3128,7 +3142,14 @@ function bindAi() {
     }
     input.value = '';
     resize();
-    sendAi(question);
+    const useModel = readiness.ready && !local && !isGuideCommand(question);
+    void sendAi(question, guide, useModel);
+  }
+
+  $('#ai-guide').addEventListener('click', () => submitQuestion(true));
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    submitQuestion(false);
   });
 
   // 按钮 title 中承诺了 Esc 可停止生成，这里补上对应快捷键；
@@ -3423,6 +3444,7 @@ function aiWelcome() {
   const platform = platformId === 'all' ? null : state.data.platformMap.get(platformId);
   const examples = AI_EXAMPLES[platformId] || AI_EXAMPLES.all;
   const steps = [
+    '输入“Shodan 的 Banner 是什么？”点「本地查资料」可离线查阅。直接发送时，模型可帮你选取资料。',
     '在上方选择目标平台，AI 会按该平台的字段与运算符生成语句。',
     '用一句话描述需求；已知的域名、IP、端口、关键词请直接写出来，生成结果会直接使用这些值。',
     '复制代码块到平台验证；字段无法确认时 AI 会标注“需在平台确认”，不要直接当成有效语法。'
@@ -3473,6 +3495,15 @@ function aiMessageNode(message) {
     renderRichText(body, message.content || (message.pending ? '正在生成…' : ''));
   }
 
+  const guide = Array.isArray(message.guideIds);
+  const sources = guide && !isUser ? guideLinks(state.ai.guide, message.guideIds) : [];
+  for (const { url, label } of sources) {
+    body.appendChild(el('a', {
+      className: 'rb-ai-text', text: label,
+      attrs: { href: url, target: '_blank', rel: 'noopener noreferrer', referrerpolicy: 'no-referrer' }
+    }));
+  }
+
   // 额度耗尽 / 鉴权失败时给出供应商控制台入口，方便直接充值或换 Key
   const consoleLink = message.error && ['quota', 'auth', 'permission', 'config'].includes(message.errorCode)
     ? consoleUrl()
@@ -3485,7 +3516,7 @@ function aiMessageNode(message) {
       + `${message.pending ? ' is-pending' : ''}`
       + `${!isUser && message.error ? ' is-error' : ''}`
   }, [
-    el('div', { className: 'rb-ai-role', text: isUser ? '你' : 'AI' }),
+    el('div', { className: 'rb-ai-role', text: isUser ? '你' : (guide ? '平台资料' : 'AI') }),
     body,
     !isUser && !message.pending && (message.content || message.error)
       ? el('div', { className: 'rb-ai-actions' }, [
@@ -3501,7 +3532,7 @@ function aiMessageNode(message) {
       : null
   ]);
 
-  node.dataset.content = message.content || '';
+  node.dataset.content = [message.content, ...sources.map(({ label, url }) => label + ' ' + url)].filter(Boolean).join('\n');
   return node;
 }
 
@@ -3564,29 +3595,24 @@ async function onAiMessageClick(event) {
   }
 }
 
-async function sendAi(question) {
+async function sendAi(question, guide, useModel) {
   if (state.ai.busy) return;
-
-  // 未配置 / 未启用时就地提示，不把用户直接丢到设置首页：
-  // 面板内已有引导卡片说明缺什么，失败时把焦点交给“去配置 AI”按钮
-  const readiness = aiReadiness();
-  if (!readiness.ready) {
-    renderAiConfigNotice(readiness);
-    toast(readiness.notice || 'AI 尚未配置', 'warn', 3200);
-    $('#ai-config-action')?.focus({ preventScroll: true });
-    return;
-  }
 
   const history = state.ai.messages
     // 失败 / 已停止的回复会被存成普通 assistant 消息，若带进上下文，
     // 模型会把“请求失败：…”当成自己说过的话，污染后续回答
-    .filter((message) => !message.pending && !message.error)
+    .filter((message) => !message.pending && !message.error && !message.guideIds)
     .slice(-Math.max(0, Number(state.settings.ai.historyLimit) || 6))
     .map((message) => ({ role: message.role, content: message.content }));
 
-  state.ai.messages.push({ role: 'user', content: question, ts: Date.now() });
+  const user = { role: 'user', content: question, ts: Date.now() };
   const assistant = { role: 'assistant', content: '', ts: Date.now(), pending: true };
-  state.ai.messages.push(assistant);
+  // 资料问答的两条消息均不进入后续模型历史，包括本地查阅的问题本身。
+  if (guide) {
+    user.guideIds = [];
+    assistant.guideIds = [];
+  }
+  state.ai.messages.push(user, assistant);
   // 只保留最近 40 条，避免存储无限增长
   if (state.ai.messages.length > 40) state.ai.messages = state.ai.messages.slice(-40);
 
@@ -3600,7 +3626,7 @@ async function sendAi(question) {
 
   // 只在本地检索少量最相关条目作为示例，不发送全库；检索失败不影响请求本身
   let examples = [];
-  if (state.settings.ai.includeLibraryExamples) {
+  if (!guide && state.settings.ai.includeLibraryExamples) {
     try {
       examples = retrieveExamples({
         question,
@@ -3614,19 +3640,21 @@ async function sendAi(question) {
   }
 
   try {
-    const answer = await requestAI({
-      settings: state.settings,
-      platform,
-      examples,
-      question,
-      history,
-      signal: controller.signal,
-      onDelta: (delta) => {
-        assistant.content += delta;
-        updateStreamingText(assistant.content);
-      }
-    });
-    assistant.content = answer;
+    const options = { settings: state.settings, question, signal: controller.signal };
+    if (guide) {
+      const select = useModel ? (systemPrompt) => requestAI({ ...options, systemPrompt }) : null;
+      const reply = await answerGuide(state.ai.guide, guide, select, controller.signal);
+      assistant.content = reply.content;
+      assistant.guideIds = reply.ids;
+    } else {
+      assistant.content = await requestAI({
+        ...options, platform, examples, history,
+        onDelta: (delta) => {
+          assistant.content += delta;
+          updateStreamingText(assistant.content);
+        }
+      });
+    }
     assistant.pending = false;
   } catch (error) {
     assistant.pending = false;
@@ -3667,7 +3695,11 @@ async function sendAi(question) {
         state.ai.messages
           .filter((message) => !message.pending)
           .slice(-40)
-          .map((message) => ({ role: message.role, content: message.content, ts: message.ts }))
+          .map(({ role, content, ts, guideIds, error }) => ({
+            role, content, ts,
+            ...(guideIds ? { guideIds } : {}),
+            ...(error ? { error: true } : {})
+          }))
       );
     } catch {
       // 历史保存失败只影响下次打开时的记录，不应让按钮和状态栏卡在“生成中”
@@ -3689,6 +3721,7 @@ function updateStreamingText(content) {
 }
 
 function setAiBusy(busy) {
+  $('#ai-guide').disabled = busy;
   const button = $('#ai-send');
   button.replaceChildren(icon(busy ? 'stop' : 'send'), el('span', { text: busy ? '停止' : '发送' }));
   button.classList.toggle('is-stop', busy);

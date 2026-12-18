@@ -263,7 +263,7 @@ src\
 - `features`：`sidePanel`、`contextMenu`、`ai`（功能开关，右键菜单 / 侧边栏开关变更后需向 SW 发 `rb:sync` 消息）
 - `search`：`enabled`（聚合查询总开关）、`promptAfterCopy`（复制语法后是否提示一站式查询）、`dedupeExport`（导出结果是否按资产地址去重，默认开启）、`pageSize`（10/20/50）、`lastProviders[]`（上次使用的平台，空数组表示还没有记录，面板会回退到已配置 Key 的平台）、`providers{ <平台ID>: { apiKey } }`（密钥只存本地，导出 / 导入时由 `storage.js` 清空）
 - `ai`：`enabled`、`activeProfileId`、`profiles[]`（id/name/providerId/baseUrl/model/apiKey/temperature/maxTokens/timeoutMs/thinking/extraBody）、`systemPrompt`（空字符串 = 使用内置默认）、`systemPromptAppend`、`includePlatformContext`、`includeLibraryExamples`、`historyLimit`、`stream`、`minIntervalMs`、`dailyRequestLimit`
-- 系统提示词由 [`ai-client.js`](../src/core/ai-client.js) 的 `DEFAULT_SYSTEM_PROMPT` 提供基准：设置页展示并允许编辑，与内置文本完全一致或留空时存空字符串，保证扩展升级默认提示词后能自动生效；平台字段上下文与 `systemPromptAppend` 始终由 `buildSystemPrompt()` 拼接，不受用户编辑影响。
+- 普通对话的系统提示词由 [`ai-client.js`](../src/core/ai-client.js) 的 `DEFAULT_SYSTEM_PROMPT` 提供基准：设置页展示并允许编辑，与内置文本完全一致或留空时存空字符串，保证扩展升级默认提示词后能自动生效；平台字段上下文与 `systemPromptAppend` 始终由 `buildSystemPrompt()` 拼接，不受用户编辑影响。
 - `translate`：`deeplApiKey`、`libreUrl`、`libreApiKey`（在线翻译凭据，只存本机；`mergeSettings` 会裁剪长度，并把不以 `http(s)://` 开头的 `libreUrl` 归零；导出 / 导入时清空两个 Key、保留去除鉴权信息的 `libreUrl`）。面板与阅读页的引擎选择（`auto / local / ai / google / deepl / libretranslate`）不属于 `rb.settings`，不要混进这里
 - `limits`：`maxImportBytes`、`maxCustomItems`
 
@@ -321,7 +321,15 @@ app.js bindAi → sendAi → requestAI（ai-client.js）
   → 额度 / 鉴权类错误 → 直接在面板内显示可操作提示（不写告警记录、不上报）
 ```
 
-未配置 Key 时仍会保留本轮“用户提问 + 助手错误提示”两条消息并写入 `rb.aiHistory`（便于用户回看失败原因），属于既定 UX，不要改成静默失败。
+普通问题未配置模型时，保留输入框内容并显示配置引导。用户点击「本地查资料」或使用 `/docs` 时无需模型权限，查不到资料也不回退到外部请求。
+
+#### 平台文档 Skill
+
+- [Skill](../skills/rulebox-platform-guide/SKILL.md) 供独立宿主读取。扩展从同目录的 `references/catalog.json` 加载结构化资料，不执行 Markdown。发布清单只额外放行这一个 JSON 文件。目录损坏时保留普通对话，明确的本地查阅提示无法加载。
+- `src/core/platform-guide.js` 不依赖浏览器。将解析的目录交给 `validateGuide`，再调用 `lookupGuide(catalog, { question, platformId, local })`。结果为 `null` 表示普通对话。显式查阅、没有候选或跨平台比较都由本地回答。比较最多三个平台，每个平台最多两条。问题中明确的平台优先于下拉选择。
+- `answerGuide` 接受可选的编号选择回调。单平台自动命中时，宿主通过 `requestAI` 的独立系统提示词路径传递问题及最多三条候选。只接受本轮合法编号组成的 JSON 数组。空数组表示证据不足，异常、非法编号或模型散文回退到标明来源的本地候选。用户停止时不再追加答案。
+- `rb.aiHistory` 中资料问答双方都有 `guideIds` 数组。普通历史组装排除这些消息，链接由 `guideLinks` 从当前目录重建。复用到网页或只读 MCP 工具时使用同一目录和函数，结构化结果限于编号、释义、出处与审核日期。
+- 维护时按现有平台 ID 补充别名、术语和独立编号。仅将可核实的公开帮助链接放入 `sources`，并在记录上注明 `source`。仅有原稿行号 `lines` 的结论属于待复核摘录。复核时区分搜索框、API 响应和导出列，删除菜单标签、重复段落、示例身份及鉴权数据，避免整页拷贝。重新核对目录后更新 `reviewedOn`（UTC），运行 `node --test tests/platform-guide.test.mjs` 和 `node scripts/privacy-scan.mjs`。
 
 ### 6.4 设置页自动保存
 

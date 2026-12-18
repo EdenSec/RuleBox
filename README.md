@@ -202,6 +202,14 @@ Cookie 提取只读取当前标签页，可搜索、隐藏值，并复制为请�
 
 内置平台上下文与提示词库，用自然语言描述需求即可生成语法或 Payload，回复中的代码块可直接复制。
 
+#### 查平台资料
+
+在 AI 助手输入“Shodan 的 Banner 是什么？”或“百度和 Google 的双引号有什么区别？”，点「本地查资料」。也可输入 `/docs` 后跟平台和术语。留空点按钮可看平台目录，选中目标后留空可看该平台的主题。离线查阅无需配置 AI。
+
+直接发送可识别的释义问题时，已配置的模型只从本地候选中选择条目编号。跨平台对照在本地完成。普通对话仍使用原来的设置。资料问答会显示快照日期，标记官方资料或待复核摘录。仅有“复核入口”的内容尚未得到该页面的直接确认。
+
+[独立 Skill](skills/rulebox-platform-guide/SKILL.md) 和扩展共用[资料目录](skills/rulebox-platform-guide/references/catalog.json)。目录随版本更新，原稿行号仅供维护者复核，原始文件不随扩展分发。
+
 <p align="center">
   <img src="assets/demo-ai-ask.gif" alt="AI 助手 · 自然语言生成 FOFA 语法" width="420">
   <br><sub>AI 助手演示 — 用自然语言描述查询需求，流式返回可一键复制的语法或 Payload</sub>

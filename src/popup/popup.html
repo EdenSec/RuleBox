@@ -240,12 +240,14 @@
         <div id="ai-messages" class="rb-ai-messages" aria-live="polite"></div>
 
         <div class="rb-ai-prompts">
-          <div class="rb-filter-row">
+          <div class="rb-filter-row rb-filter-row--inline">
             <label class="rb-select-wrap">
               <span class="rb-select-label">场景</span>
               <select id="ai-prompt-group-select" class="rb-select rb-select--filter"
                 aria-label="提示词场景"></select>
             </label>
+            <button id="ai-guide" type="button" class="rb-btn rb-btn--sm"
+              title="查平台术语、运算符或文档出处。只查本地资料，不调用模型。留空可看目录。">本地查资料</button>
           </div>
           <div id="ai-prompts" class="rb-prompt-list"></div>
         </div>
