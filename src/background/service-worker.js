@@ -1219,6 +1219,406 @@ async function handleFaviconDigests(message, sender) {
   return { ok: true, items, failed };
 }
 
+/* ------------------------------------------------------------------ */
+/* 安全检测：跳转展开、页面特征提取、VirusTotal 信誉查询                  */
+/* ------------------------------------------------------------------ */
+
+const EXPAND_TIMEOUT_MS = 12000;
+const EXPAND_MAX_BYTES = 65536;
+const PAGE_FEATURE_TEXT_MAX = 20000;
+const PAGE_FEATURE_LINKS_MAX = 120;
+const VT_TIMEOUT_MS = 15000;
+const VT_API_BASE = 'https://www.virustotal.com/api/v3';
+const VT_ENGINE_LIMIT = 8;
+
+/** 带 sender 校验的统一入口包装：任何异常都转成脱敏错误，不泄漏 Key */
+function guardSender(sender) {
+  return Boolean(sender && sender.id === chrome.runtime.id);
+}
+
+/** URL 安全的 Base64（无 padding），VirusTotal 的 URL / 文件 ID 规范要求 */
+function toBase64Url(value) {
+  const bytes = new TextEncoder().encode(String(value || ''));
+  let binary = '';
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+/** 从 HTML 或脚本片段里提取可能的跳转目标（meta refresh / location 赋值），找不到返回空串 */
+function extractHtmlRedirect(html, baseUrl) {
+  const text = typeof html === 'string' ? html.slice(0, EXPAND_MAX_BYTES) : '';
+  if (!text) return '';
+  const patterns = [
+    /<meta[^>]+http-equiv\s*=\s*["']?refresh["']?[^>]*content\s*=\s*["'][^"']*url\s*=\s*([^"';\s>]+)/i,
+    /content\s*=\s*["'][^"']*url\s*=\s*([^"';\s>]+)["'][^>]*http-equiv\s*=\s*["']?refresh/i,
+    /(?:window\.|document\.)?location\.(?:href\s*=|replace\s*\(\s*|assign\s*\(\s*)["']([^"']+)["']/i,
+    /(?:window\.|document\.)?location\s*=\s*["']([^"']+)["']/i
+  ];
+  for (const pattern of patterns) {
+    const match = text.match(pattern);
+    if (!match || !match[1]) continue;
+    const decoded = match[1].replace(/&amp;/gi, '&').trim();
+    if (!decoded || /^javascript:/i.test(decoded)) continue;
+    try {
+      const resolved = normalizeFetchableUrl(new URL(decoded, baseUrl).href);
+      if (resolved) return resolved;
+    } catch {
+      /* 继续尝试下一个规则 */
+    }
+  }
+  return '';
+}
+
+/** 展开搜索跳转 / 短链：仅允许公网 http(s)，限制跳转与响应体积，不返回页面正文 */
+async function handleExpandUrl(message, sender) {
+  if (!guardSender(sender)) return { ok: false, error: '请求来源校验失败' };
+  const target = normalizeFetchableUrl(String(message?.url || '').trim().slice(0, 2048));
+  if (!target) return { ok: false, error: '仅支持展开公网 http(s) 链接' };
+  try {
+    const response = await fetchGuardedBytes(target, {
+      timeoutMs: EXPAND_TIMEOUT_MS,
+      maxBytes: EXPAND_MAX_BYTES,
+      accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.2'
+    });
+    let finalUrl = response.finalUrl || target;
+    if (/^text\/|html/i.test(response.contentType || '')) {
+      const html = new TextDecoder('utf-8', { fatal: false }).decode(response.bytes);
+      const redirect = extractHtmlRedirect(html, finalUrl);
+      if (redirect && redirect !== finalUrl) finalUrl = redirect;
+    }
+    return { ok: true, finalUrl };
+  } catch (error) {
+    const reason = String(error?.message || '');
+    if (reason === 'blocked') return { ok: false, error: '目标地址被拦截或指向内网，已停止展开' };
+    if (reason === 'large') return { ok: false, error: '目标响应体积过大，已停止展开' };
+    if (reason === 'redirect') return { ok: false, error: '跳转次数过多，已停止展开' };
+    if (reason === 'status') return { ok: false, error: '目标站点返回错误状态，无法展开' };
+    return { ok: false, error: '展开失败，目标站点无法访问或已超时' };
+  }
+}
+
+/** 注入到页面上下文执行的采集函数：必须自包含，不能引用扩展作用域变量 */
+function collectPageFeatures(mode) {
+  const cleanText = (value, max) => String(value || '').replace(/\s+/g, ' ').trim().slice(0, max);
+  const isHttp = (href) => /^https?:\/\//i.test(String(href || ''));
+  if (mode === 'search') {
+    const selectors = [
+      '#b_results li.b_algo h2 a',
+      '#content_left h3 a',
+      '#search a h3',
+      '.result__a',
+      'a[data-testid="result-title-a"]'
+    ];
+    const seen = new Set();
+    const items = [];
+    for (const selector of selectors) {
+      for (const anchor of document.querySelectorAll(selector)) {
+        const href = String(anchor.href || '');
+        if (!isHttp(href) || seen.has(href)) continue;
+        seen.add(href);
+        items.push({
+          title: cleanText(anchor.innerText || anchor.textContent || anchor.getAttribute('title'), 160),
+          href: href.slice(0, 2048)
+        });
+        if (items.length >= 30) return items;
+      }
+    }
+    return items;
+  }
+  const links = [];
+  for (const anchor of document.querySelectorAll('a[href]')) {
+    const href = String(anchor.href || '');
+    if (!isHttp(href)) continue;
+    links.push({
+      href: href.slice(0, 2048),
+      text: cleanText(anchor.innerText || anchor.textContent, 120)
+    });
+    if (links.length >= 120) break;
+  }
+  const scripts = [];
+  for (const script of document.querySelectorAll('script[src]')) {
+    const src = String(script.src || '');
+    if (src) scripts.push(src.slice(0, 2048));
+    if (scripts.length >= 60) break;
+  }
+  const metaRefresh = [];
+  for (const meta of document.querySelectorAll('meta[http-equiv="refresh" i]')) {
+    const content = String(meta.getAttribute('content') || '');
+    const match = content.match(/url\s*=\s*['"]?([^'";\s]+)/i);
+    if (match && match[1]) {
+      try {
+        const resolved = new URL(match[1], location.href).href;
+        if (isHttp(resolved)) metaRefresh.push(resolved.slice(0, 2048));
+      } catch {
+        /* 忽略无法解析的刷新地址 */
+      }
+    }
+  }
+  let scriptText = '';
+  for (const script of document.querySelectorAll('script:not([src])')) {
+    scriptText += `${script.textContent || ''}\n`;
+    if (scriptText.length >= 80000) break;
+  }
+  const bodyText = cleanText(document.body ? document.body.innerText : '', 20000);
+  return {
+    url: location.href.slice(0, 2048),
+    title: cleanText(document.title, 300),
+    text: bodyText,
+    links,
+    scripts,
+    metaRefresh,
+    scriptText: scriptText.slice(0, 80000)
+  };
+}
+
+/** 读取当前标签页的特征摘要（仅结构化字段，不抓取整页 DOM 或截图） */
+async function handlePhishPageScan(message, sender) {
+  if (!guardSender(sender)) return { ok: false, error: '请求来源校验失败' };
+  const tabId = Number(message?.tabId);
+  if (!Number.isInteger(tabId) || tabId < 0) return { ok: false, error: '标签页参数无效' };
+  const mode = message?.mode === 'search' ? 'search' : 'page';
+  try {
+    const tab = await chrome.tabs.get(tabId);
+    const tabUrl = String(tab?.url || '');
+    if (!/^https?:\/\//i.test(tabUrl) || isPrivateUrl(tabUrl)) {
+      return { ok: false, error: '当前页面不是可扫描的公网 HTTP(S) 页面' };
+    }
+    const results = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: collectPageFeatures,
+      args: [mode]
+    });
+    const data = results?.[0]?.result;
+    if (mode === 'search') {
+      const items = Array.isArray(data) ? data.slice(0, 30) : [];
+      return {
+        ok: true,
+        pageUrl: tabUrl.slice(0, 2048),
+        items: items
+          .filter((item) => item && typeof item.href === 'string')
+          .map((item) => ({
+            title: String(item.title || '').slice(0, 160),
+            href: String(item.href || '').slice(0, 2048)
+          }))
+      };
+    }
+    if (!data || typeof data !== 'object') return { ok: false, error: '未能读取页面内容' };
+    return {
+      ok: true,
+      features: {
+        url: String(data.url || tabUrl).slice(0, 2048),
+        title: String(data.title || '').slice(0, 300),
+        text: String(data.text || '').slice(0, PAGE_FEATURE_TEXT_MAX),
+        links: (Array.isArray(data.links) ? data.links : [])
+          .slice(0, PAGE_FEATURE_LINKS_MAX)
+          .map((link) => ({
+            href: String(link?.href || '').slice(0, 2048),
+            text: String(link?.text || '').slice(0, 120)
+          })),
+        scripts: (Array.isArray(data.scripts) ? data.scripts : [])
+          .slice(0, 60)
+          .map((src) => String(src || '').slice(0, 2048)),
+        metaRefresh: (Array.isArray(data.metaRefresh) ? data.metaRefresh : [])
+          .slice(0, 10)
+          .map((url) => String(url || '').slice(0, 2048)),
+        scriptText: String(data.scriptText || '').slice(0, 80000)
+      }
+    };
+  } catch (error) {
+    const reason = String(error?.message || '');
+    if (/cannot access|cannot be scripted|permission/i.test(reason)) {
+      return { ok: false, error: '无法访问当前页面，请确认页面已加载完成并重试' };
+    }
+    return { ok: false, error: '页面特征提取失败，请刷新页面后重试' };
+  }
+}
+
+/** 读取 VirusTotal API Key：只从本地设置读取，不接受消息体传入 */
+async function readVtKey() {
+  const settings = await getSettings();
+  return String(settings?.security?.virustotalApiKey || '').trim().slice(0, 512);
+}
+
+/** 统一的 VirusTotal JSON 请求：限制超时，解析 429 冷却时间，不泄露 Key */
+async function vtFetchJson(path, { method = 'GET', body = null } = {}) {
+  const apiKey = await readVtKey();
+  if (!apiKey) return { ok: false, error: '请先在设置页填写 VirusTotal API Key', needKey: true };
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), VT_TIMEOUT_MS);
+  try {
+    const headers = { 'x-apikey': apiKey, Accept: 'application/json' };
+    if (body && typeof body === 'string') headers['Content-Type'] = 'application/x-www-form-urlencoded';
+    const response = await fetch(`${VT_API_BASE}${path}`, {
+      method,
+      headers,
+      body: body || undefined,
+      credentials: 'omit',
+      cache: 'no-store',
+      signal: controller.signal
+    });
+    let data = null;
+    try {
+      const raw = await response.text();
+      data = raw ? JSON.parse(raw) : {};
+    } catch {
+      data = null;
+    }
+    if (response.status === 429) {
+      const retryAfter = Number(response.headers.get('retry-after') || 0);
+      return {
+        ok: false,
+        rateLimited: true,
+        retryAfter: Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : 60,
+        error: 'VirusTotal 请求过于频繁，请稍后重试'
+      };
+    }
+    if (response.status === 401 || response.status === 403) {
+      return { ok: false, invalidKey: true, error: 'VirusTotal API Key 无效或无权限，请检查设置' };
+    }
+    if (response.status === 404) return { ok: false, status: 404 };
+    if (!response.ok) {
+      const message = String(data?.error?.message || '').slice(0, 160);
+      return { ok: false, error: `VirusTotal 返回错误（HTTP ${response.status}）${message ? `：${message}` : ''}` };
+    }
+    return { ok: true, data: data || {} };
+  } catch (error) {
+    if (error?.name === 'AbortError') return { ok: false, error: 'VirusTotal 请求超时，请稍后重试' };
+    return { ok: false, error: '无法连接 VirusTotal，请检查网络后重试' };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** 汇总 VT 的引擎结果：只返回恶意/可疑引擎的简短名称与结论，控制体积 */
+function summarizeVtEngines(results) {
+  const malicious = [];
+  const suspicious = [];
+  if (!results || typeof results !== 'object') return { malicious, suspicious };
+  for (const [engine, info] of Object.entries(results)) {
+    if (!info || typeof info !== 'object') continue;
+    const category = String(info.category || '');
+    const entry = {
+      engine: String(engine).slice(0, 60),
+      result: String(info.result || '').slice(0, 120)
+    };
+    if (category === 'malicious' && malicious.length < VT_ENGINE_LIMIT) malicious.push(entry);
+    if (category === 'suspicious' && suspicious.length < VT_ENGINE_LIMIT) suspicious.push(entry);
+  }
+  return { malicious, suspicious };
+}
+
+function vtStatsFromAttributes(attributes) {
+  const stats = attributes?.last_analysis_stats || {};
+  const pick = (key) => (Number.isFinite(Number(stats[key])) ? Number(stats[key]) : 0);
+  return {
+    malicious: pick('malicious'),
+    suspicious: pick('suspicious'),
+    undetected: pick('undetected'),
+    harmless: pick('harmless'),
+    timeout: pick('timeout'),
+    failure: pick('failure')
+  };
+}
+
+/** 查询 URL 信誉；submit 为 true 时提交公开 URL 分析（会消耗配额，需用户确认） */
+async function handleVtUrl(message, sender) {
+  if (!guardSender(sender)) return { ok: false, error: '请求来源校验失败' };
+  const rawUrl = String(message?.url || '').trim().slice(0, 2048);
+  if (!/^https?:\/\//i.test(rawUrl)) return { ok: false, error: '仅支持查询 http(s) 网址' };
+  try {
+    const normalized = new URL(rawUrl);
+    normalized.hash = '';
+    const target = normalized.href;
+    const id = toBase64Url(target);
+    if (message?.submit === true) {
+      const posted = await vtFetchJson('/urls', { method: 'POST', body: `url=${encodeURIComponent(target)}` });
+      if (!posted.ok) return posted;
+      const analysisId = String(posted.data?.data?.id || '');
+      if (!analysisId) return { ok: false, error: 'VirusTotal 未返回分析任务 ID' };
+      return { ok: true, submitted: true, analysisId, url: target, reportUrl: `https://www.virustotal.com/gui/url/${id}` };
+    }
+    const got = await vtFetchJson(`/urls/${id}`);
+    if (!got.ok && got.status === 404) {
+      return { ok: true, found: false, url: target, reportUrl: `https://www.virustotal.com/gui/url/${id}` };
+    }
+    if (!got.ok) return got;
+    const attributes = got.data?.data?.attributes || {};
+    const engines = summarizeVtEngines(attributes.last_analysis_results);
+    return {
+      ok: true,
+      found: true,
+      url: target,
+      stats: vtStatsFromAttributes(attributes),
+      maliciousEngines: engines.malicious,
+      suspiciousEngines: engines.suspicious,
+      reputation: Number.isFinite(Number(attributes.reputation)) ? Number(attributes.reputation) : null,
+      categories: attributes.categories && typeof attributes.categories === 'object'
+        ? Object.values(attributes.categories).slice(0, 8).map((item) => String(item).slice(0, 40))
+        : [],
+      lastAnalysisDate: Number(attributes.last_analysis_date) || 0,
+      reportUrl: `https://www.virustotal.com/gui/url/${id}`
+    };
+  } catch {
+    return { ok: false, error: '网址格式无效' };
+  }
+}
+
+/** 按 SHA-256 查询文件多引擎信誉（只发送哈希，不上传文件） */
+async function handleVtFileHash(message, sender) {
+  if (!guardSender(sender)) return { ok: false, error: '请求来源校验失败' };
+  const hash = String(message?.hash || '').trim().toLowerCase();
+  if (!/^(?:[a-f0-9]{32}|[a-f0-9]{40}|[a-f0-9]{64})$/.test(hash)) {
+    return { ok: false, error: '哈希格式无效' };
+  }
+  const got = await vtFetchJson(`/files/${hash}`);
+  if (!got.ok && got.status === 404) return { ok: true, found: false, hash };
+  if (!got.ok) return got;
+  const attributes = got.data?.data?.attributes || {};
+  const engines = summarizeVtEngines(attributes.last_analysis_results);
+  const names = Array.isArray(attributes.names) ? attributes.names.slice(0, 8).map((item) => String(item).slice(0, 80)) : [];
+  return {
+    ok: true,
+    found: true,
+    hash,
+    stats: vtStatsFromAttributes(attributes),
+    maliciousEngines: engines.malicious,
+    suspiciousEngines: engines.suspicious,
+    names,
+    typeDescription: String(attributes.type_description || '').slice(0, 80),
+    meaning: String(attributes.meaningful_name || '').slice(0, 120),
+    reputation: Number.isFinite(Number(attributes.reputation)) ? Number(attributes.reputation) : null,
+    lastAnalysisDate: Number(attributes.last_analysis_date) || 0,
+    reportUrl: `https://www.virustotal.com/gui/file/${hash}`
+  };
+}
+
+/** 轮询 VirusTotal 分析任务（用于 URL 提交后的结果） */
+async function handleVtAnalysis(message, sender) {
+  if (!guardSender(sender)) return { ok: false, error: '请求来源校验失败' };
+  const analysisId = String(message?.analysisId || '').trim().slice(0, 128);
+  if (!analysisId || !/^[A-Za-z0-9_-]+$/.test(analysisId)) return { ok: false, error: '分析任务 ID 无效' };
+  const got = await vtFetchJson(`/analyses/${analysisId}`);
+  if (!got.ok) return got;
+  const attributes = got.data?.data?.attributes || {};
+  const engines = summarizeVtEngines(attributes.results);
+  return {
+    ok: true,
+    status: String(attributes.status || '').slice(0, 32),
+    stats: vtStatsFromAttributes(attributes),
+    maliciousEngines: engines.malicious,
+    suspiciousEngines: engines.suspicious
+  };
+}
+
+/** 检查 VirusTotal Key 是否可用：用固定公开域名发一次轻量请求，明确告知会消耗一次配额 */
+async function handleVtCheckKey(message, sender) {
+  if (!guardSender(sender)) return { ok: false, error: '请求来源校验失败' };
+  const got = await vtFetchJson('/domains/example.com');
+  if (!got.ok && got.status === 404) return { ok: true };
+  if (!got.ok) return got;
+  return { ok: true };
+}
+
 // 设置页修改开关后发来 rb:sync，同步菜单与侧边栏；面板发起测绘查询时走 rb:cyber-search
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type === 'rb:sync') {
@@ -1286,6 +1686,30 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
   if (message?.type === 'rb:favicon-digests') {
     void handleFaviconDigests(message, sender).then(sendResponse);
+    return true;
+  }
+  if (message?.type === 'rb:expand-url') {
+    void handleExpandUrl(message, sender).then(sendResponse);
+    return true;
+  }
+  if (message?.type === 'rb:phish-page-scan') {
+    void handlePhishPageScan(message, sender).then(sendResponse);
+    return true;
+  }
+  if (message?.type === 'rb:vt-url') {
+    void handleVtUrl(message, sender).then(sendResponse);
+    return true;
+  }
+  if (message?.type === 'rb:vt-file-hash') {
+    void handleVtFileHash(message, sender).then(sendResponse);
+    return true;
+  }
+  if (message?.type === 'rb:vt-analysis') {
+    void handleVtAnalysis(message, sender).then(sendResponse);
+    return true;
+  }
+  if (message?.type === 'rb:vt-check-key') {
+    void handleVtCheckKey(message, sender).then(sendResponse);
     return true;
   }
 });

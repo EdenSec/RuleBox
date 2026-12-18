@@ -84,6 +84,8 @@
         aria-selected="false" aria-controls="panel-translate">翻译</button>
       <button id="tab-tools" class="rb-tab" type="button" role="tab" data-tab="tools"
         aria-selected="false" aria-controls="panel-tools">工具</button>
+      <button id="tab-security" class="rb-tab" type="button" role="tab" data-tab="security"
+        aria-selected="false" aria-controls="panel-security">安全检测</button>
     </nav>
 
     <!-- 搜索栏：语法库与 Payload 共用，固定在标签栏下方 -->
@@ -383,6 +385,12 @@
       <section id="panel-tools" class="rb-panel rb-tools" data-panel="tools" role="tabpanel"
         aria-labelledby="tab-tools" hidden>
         <div id="tools-root" class="rb-tools-root"></div>
+      </section>
+
+      <!-- 安全检测：仿冒 / 钓鱼网址识别与文件静态特征查杀 -->
+      <section id="panel-security" class="rb-panel rb-security" data-panel="security" role="tabpanel"
+        aria-labelledby="tab-security" hidden>
+        <div id="security-root" class="rb-security-root"></div>
       </section>
     </main>
 

@@ -41,6 +41,7 @@
         <button class="rb-opt-nav-item is-active" type="button" data-section="general">通用</button>
         <button class="rb-opt-nav-item" type="button" data-section="cyber">测绘查询</button>
         <button class="rb-opt-nav-item" type="button" data-section="tools">工具</button>
+        <button class="rb-opt-nav-item" type="button" data-section="security">安全检测</button>
         <button class="rb-opt-nav-item" type="button" data-section="translate">翻译引擎</button>
         <button class="rb-opt-nav-item" type="button" data-section="ai">AI 助手</button>
         <button class="rb-opt-nav-item" type="button" data-section="data">自定义数据</button>
@@ -86,6 +87,7 @@
                   <option value="ai">固定：AI 助手</option>
                   <option value="translate">固定：翻译</option>
                   <option value="tools">固定：工具</option>
+                  <option value="security">固定：安全检测</option>
                 </select>
               </label>
             </div>
@@ -338,6 +340,62 @@
                 </div>
                 <span id="tools-key-status-hashes" class="rb-cyber-test-result" role="status"
                   aria-live="polite"></span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 安全检测 -->
+        <section class="rb-opt-section" data-section="security" hidden>
+          <header class="rb-section-head">
+            <h2>安全检测</h2>
+            <p>钓鱼网址识别与文件静态查杀默认全部在本地完成；VirusTotal 云端查询与样本上传只在你手动点击时发生。API Key 仅保存在本机，导出配置时自动剔除。</p>
+          </header>
+
+          <div class="rb-card">
+            <h3 class="rb-card-title">VirusTotal API Key</h3>
+            <div class="rb-opt-row">
+              <div class="rb-opt-row-main">
+                <span class="rb-opt-row-title">VirusTotal API Key</span>
+                <span class="rb-opt-row-desc">用于在安全检测面板中查询网址信誉、按 SHA-256 查询样本与上传样本；不填写时本地规则检测仍可正常使用。
+                  <a class="rb-field-link" href="https://www.virustotal.com/gui/my-apikey" target="_blank"
+                    rel="noopener noreferrer">获取 Key</a>
+                </span>
+              </div>
+              <div class="rb-opt-control rb-cyber-key-control">
+                <div class="rb-cyber-key-inline">
+                  <input id="opt-security-vt-key" class="rb-input rb-cyber-key" type="password"
+                    placeholder="粘贴 VirusTotal API Key" autocomplete="off" spellcheck="false">
+                  <button id="btn-security-vt-check" class="rb-btn rb-btn--ghost rb-btn--sm"
+                    type="button">检查 Key</button>
+                </div>
+                <span id="security-vt-key-status" class="rb-cyber-test-result" role="status"
+                  aria-live="polite"></span>
+              </div>
+            </div>
+            <p class="rb-note">
+              公共 API 免费额度有限（约每分钟 4 次、每天 500 次，以 VirusTotal 官网说明为准），点击“检查 Key”会消耗一次查询额度。密钥只保存在浏览器本地，不会显示在面板或配置导出文件中。
+            </p>
+          </div>
+
+          <div class="rb-card">
+            <h3 class="rb-card-title">联网与隐私说明</h3>
+            <div class="rb-opt-row">
+              <div class="rb-opt-row-main">
+                <span class="rb-opt-row-title">本地检测</span>
+                <span class="rb-opt-row-desc">钓鱼网址规则匹配、页面特征扫描与文件类型、PE、ZIP、脚本特征分析全部在浏览器内完成，不会把网址或文件发送到任何服务器。</span>
+              </div>
+            </div>
+            <div class="rb-opt-row">
+              <div class="rb-opt-row-main">
+                <span class="rb-opt-row-title">云端查询</span>
+                <span class="rb-opt-row-desc">点击“查询 VirusTotal”会把待查网址或文件的 SHA-256 发送给 VirusTotal；提交网址分析会把该网址作为公开记录提交。</span>
+              </div>
+            </div>
+            <div class="rb-opt-row">
+              <div class="rb-opt-row-main">
+                <span class="rb-opt-row-title">上传样本</span>
+                <span class="rb-opt-row-desc">只有你确认后才会把文件本体上传给 VirusTotal，上传的样本可能被公开数据集收录，请勿提交含敏感信息的文件。</span>
               </div>
             </div>
           </div>

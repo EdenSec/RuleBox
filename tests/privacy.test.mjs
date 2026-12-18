@@ -36,12 +36,14 @@ test('迁移时剔除隐含凭据，保留正常网址、设置和非敏感变�
     deeplApiKey: marker,
     libreApiKey: marker
   };
+  settings.security = { virustotalApiKey: marker };
   await saveSettings(settings);
   const variables = { session_id: marker, cookie: marker, topic: 'demo' };
   await setVariables(variables);
   const exported = await exportConfig();
   assert.ok(!JSON.stringify(exported).includes(marker));
   assert.equal(exported.settings.translate.libreUrl, 'https://tr.example.test/');
+  assert.equal(exported.settings.security.virustotalApiKey, '');
   assert.equal(exported.settings.ai.profiles[0].baseUrl, 'https://example.test/v1?team=abc');
   assert.deepEqual(JSON.parse(exported.settings.ai.profiles[0].extraBody), { nested: [{ top_p: 0.5 }] });
   assert.deepEqual(exported.variables, { topic: 'demo' });
@@ -55,4 +57,5 @@ test('迁移时剔除隐含凭据，保留正常网址、设置和非敏感变�
   assert.deepEqual(imported.limits, expectedLimits);
   assert.ok(![...store.values()].join('').includes(marker));
   assert.equal(imported.ai.profiles[0].apiKey, '');
+  assert.equal(imported.security.virustotalApiKey, '');
 });

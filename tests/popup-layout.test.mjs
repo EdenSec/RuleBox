@@ -20,3 +20,12 @@ test('主导航与工具子导航固定高度、居中且不换行', () => {
   assert.match(css, /\.rb-tool-nav\s*\{[^}]*\bheight:\s*30px;/s);
   assert.match(css, /\.rb-tool-tab\s*\{[^}]*display:\s*inline-flex;[^}]*white-space:\s*nowrap;/s);
 });
+
+test('安全检测标签与面板已接入，主导航保持七列布局', () => {
+  const tabs = html.match(/class="rb-tab(?:\s|")/g) || [];
+  assert.equal(tabs.length, 7, '主导航应包含 7 个标签');
+  assert.match(html, /id="tab-security"[^>]*data-tab="security"/s);
+  assert.match(html, /id="panel-security"[^>]*data-panel="security"/s);
+  assert.match(html, /id="security-root"/);
+  assert.match(css, /\.rb-tabs\s*\{[^}]*grid-template-columns:\s*repeat\(7,\s*minmax\(0,\s*1fr\)\)/s);
+});

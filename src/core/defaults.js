@@ -135,6 +135,10 @@ export const DEFAULT_SETTINGS = {
     // LibreTranslate 实例地址（公共实例或自建实例）与可选 API Key
     libreUrl: '',
     libreApiKey: ''
+  },
+  security: {
+    // VirusTotal API Key：只保存在本机，不参与导出；留空时仅使用本地检测
+    virustotalApiKey: ''
   }
 };
 
@@ -215,6 +219,14 @@ export function mergeSettings(input) {
   };
   if (!/^https?:\/\//i.test(merged.translate.libreUrl)) merged.translate.libreUrl = '';
 
+  // 安全检测凭据：只接受字符串并限制长度，旧配置缺字段时保持为空
+  const security = input.security && typeof input.security === 'object' ? input.security : {};
+  merged.security = {
+    virustotalApiKey: typeof security.virustotalApiKey === 'string'
+      ? security.virustotalApiKey.trim().slice(0, 512)
+      : ''
+  };
+
   // 更新提醒开关：只有明确写入 false 才关闭，旧配置缺字段时保持默认开启
   merged.features.updateCheck = merged.features.updateCheck !== false;
   // GitHub 图片预览同理：默认开启，旧配置没有该字段时不受影响
@@ -226,7 +238,7 @@ export function mergeSettings(input) {
   merged.features.ai = merged.ai.enabled;
 
   // 标签页设置逐项校验，避免手改配置后写出不存在的 tab 或打开方式
-  const TAB_IDS = ['snippets', 'payloads', 'cyber', 'ai', 'translate', 'tools'];
+  const TAB_IDS = ['snippets', 'payloads', 'cyber', 'ai', 'translate', 'tools', 'security'];
   merged.ui.defaultTab = TAB_IDS.includes(merged.ui.defaultTab) ? merged.ui.defaultTab : 'snippets';
   merged.ui.openMode = merged.ui.openMode === 'fixed' ? 'fixed' : 'last';
   merged.ui.frequentFirst = merged.ui.frequentFirst !== false;

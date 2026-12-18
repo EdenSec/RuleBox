@@ -43,7 +43,7 @@ import { guideInventory } from '../core/guide-inventory.js';
 import { openItemDialog } from './item-dialog.js';
 
 const hasChrome = typeof chrome !== 'undefined';
-const SECTIONS = ['general', 'cyber', 'tools', 'translate', 'ai', 'data', 'builtin', 'import', 'about'];
+const SECTIONS = ['general', 'cyber', 'tools', 'security', 'translate', 'ai', 'data', 'builtin', 'import', 'about'];
 
 const PLATFORM_ID_PATTERN = /^[a-zA-Z0-9_-]{2,32}$/;
 const COLOR_PATTERN = /^#[0-9a-fA-F]{3,8}$/;
@@ -753,6 +753,10 @@ function beginSettingsReplacement() {
     for (const timer of timers.values()) clearTimeout(timer);
     timers.clear();
   }
+  if (securityKeyTimer) {
+    clearTimeout(securityKeyTimer);
+    securityKeyTimer = null;
+  }
 }
 
 function endSettingsReplacement() {
@@ -1382,6 +1386,7 @@ function openShortcutsDialog() {
     ['Alt + 4', '切换到 AI 助手'],
     ['Alt + 5', '切换到翻译'],
     ['Alt + 6', '切换到工具'],
+    ['Alt + 7', '切换到安全检测'],
     [`${modKey} + Enter`, '在 AI 输入框中发送消息'],
     ['Esc', '关闭弹窗 / 清空搜索框']
   ];
@@ -1455,6 +1460,8 @@ function fillAll() {
   $('#opt-translate-deepl-key').value = translate.deeplApiKey || '';
   $('#opt-translate-libre-url').value = translate.libreUrl || '';
   $('#opt-translate-libre-key').value = translate.libreApiKey || '';
+  const securityVtKey = $('#opt-security-vt-key');
+  if (securityVtKey) securityVtKey.value = settings.security?.virustotalApiKey || '';
 
   syncAiSwitches();
   renderProviderOptions();
@@ -1844,6 +1851,103 @@ function bindTools() {
 }
 
 /* ------------------------------------------------------------------ */
+/* 安全检测 - VirusTotal API Key                                        */
+/* ------------------------------------------------------------------ */
+
+let securityKeyTimer = null;
+
+function saveSecurityVtKey(value, { silent = true } = {}) {
+  const trimmed = String(value || '').trim();
+  return updateSettings((draft) => {
+    if (!draft.security) draft.security = {};
+    draft.security.virustotalApiKey = trimmed;
+  }, { silent });
+}
+
+function queueSecurityVtKeySave(value) {
+  if (securityKeyTimer) clearTimeout(securityKeyTimer);
+  securityKeyTimer = setTimeout(() => {
+    securityKeyTimer = null;
+    void saveSecurityVtKey(value);
+  }, 500);
+}
+
+/** 检查前取走输入框当前值，并取消尚未落盘的防抖任务 */
+function takeSecurityVtKey() {
+  if (securityKeyTimer) {
+    clearTimeout(securityKeyTimer);
+    securityKeyTimer = null;
+  }
+  return String($('#opt-security-vt-key')?.value || '').trim();
+}
+
+function flushSecurityVtKeySave() {
+  if (!securityKeyTimer) return;
+  clearTimeout(securityKeyTimer);
+  securityKeyTimer = null;
+  void saveSecurityVtKey($('#opt-security-vt-key')?.value || '');
+}
+
+/** 后台错误统一转成脱敏提示，不回显任何 Key 内容 */
+function describeSecurityVtError(response) {
+  if (response?.needKey) return '请先填写 VirusTotal API Key';
+  if (response?.invalidKey) return 'Key 无效或无权限，请检查后重试';
+  if (response?.rateLimited) {
+    const wait = Number(response.retryAfter) > 0 ? `，请 ${response.retryAfter} 秒后再试` : '，请稍后再试';
+    return `请求过于频繁（免费额度受限）${wait}`;
+  }
+  return response?.error || '检查失败，请稍后重试';
+}
+
+function bindSecurity() {
+  const input = $('#opt-security-vt-key');
+  const button = $('#btn-security-vt-check');
+  const status = $('#security-vt-key-status');
+  if (!input || !button || !status) return;
+
+  input.addEventListener('input', () => queueSecurityVtKeySave(input.value));
+  input.addEventListener('change', async () => {
+    if (securityKeyTimer) {
+      clearTimeout(securityKeyTimer);
+      securityKeyTimer = null;
+    }
+    await saveSecurityVtKey(input.value);
+  });
+
+  button.addEventListener('click', async () => {
+    const value = takeSecurityVtKey();
+    if (!value) {
+      showCyberTestResult(status, 'error', '请先填写 VirusTotal API Key');
+      return;
+    }
+    button.disabled = true;
+    const original = button.textContent;
+    button.textContent = '检查中…';
+    showCyberTestResult(status, '', '');
+    try {
+      const saved = await saveSecurityVtKey(value, { silent: true });
+      if (!saved) throw new Error('API Key 保存失败，请重试');
+      const response = await sendToBackground({ type: 'rb:vt-check-key' });
+      if (response?.ok) {
+        showCyberTestResult(status, 'ok', 'Key 有效，可以使用云端查询');
+      } else {
+        showCyberTestResult(status, 'error', describeSecurityVtError(response));
+      }
+    } catch (error) {
+      showCyberTestResult(status, 'error', error?.message || '检查失败');
+    } finally {
+      button.disabled = false;
+      button.textContent = original;
+    }
+  });
+
+  window.addEventListener('pagehide', flushSecurityVtKeySave);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flushSecurityVtKeySave();
+  });
+}
+
+/* ------------------------------------------------------------------ */
 /* 翻译引擎                                                            */
 /* ------------------------------------------------------------------ */
 
@@ -2206,6 +2310,7 @@ async function init() {
   bindUpdate();
   bindCyber();
   bindTools();
+  bindSecurity();
   bindTranslate();
   bindAi();
   bindData();

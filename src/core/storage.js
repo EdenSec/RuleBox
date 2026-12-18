@@ -419,7 +419,7 @@ export function onStorageChanged(callback) {
 // 配置仍可迁移普通变量、档案和自定义内容，明确标为凭据的字段不跨设备传递。
 function isCredentialName(name) {
   const normalized = name.replace(/[-_.\s]/g, '').toLowerCase();
-  return /^(?:(?:x|deepl|libre)?apikey|(?:access|refresh|auth|id|csrf|session|bearer)?token|clientsecret|secret|secretkey|password|passwd|authorization|cookie|setcookie|sessionid|sessionkey|jwt|privatekey)$/.test(normalized);
+  return /^(?:(?:x|deepl|libre|virustotal)?apikey|(?:access|refresh|auth|id|csrf|session|bearer)?token|clientsecret|secret|secretkey|password|passwd|authorization|cookie|setcookie|sessionid|sessionkey|jwt|privatekey)$/.test(normalized);
 }
 
 function transferEndpoint(value) {
@@ -498,7 +498,7 @@ export function validateConfig(payload) {
     return { ok: false, message: '暂不支持该配置文件版本' };
   }
   const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
-  for (const key of ['ui', 'features', 'ai', 'limits', 'search', 'tools', 'translate']) {
+  for (const key of ['ui', 'features', 'ai', 'limits', 'search', 'tools', 'translate', 'security']) {
     if (payload.settings[key] !== undefined && !isObject(payload.settings[key])) {
       return { ok: false, message: `设置分组 ${key} 格式无效` };
     }

@@ -78,6 +78,7 @@ import {
   downloadWithVariables
 } from './components.js';
 import { createToolsPanel } from './tools-panel.js';
+import { createSecurityPanel } from './security-panel.js';
 import { createNotebook } from './notebook.js';
 import {
   NOTEBOOK_UPDATED_MESSAGE,
@@ -95,10 +96,12 @@ const hasChrome = typeof chrome !== 'undefined';
  * 平台判定统一走 core/utils.js 的 isMacPlatform，设置页的快捷键弹窗复用同一实现。
  */
 const IS_MAC = isMacPlatform();
-// 面板的六个标签页，初始化与切换共用同一份白名单
-const TAB_IDS = ['snippets', 'payloads', 'cyber', 'ai', 'translate', 'tools'];
+// 面板的七个标签页，初始化与切换共用同一份白名单
+const TAB_IDS = ['snippets', 'payloads', 'cyber', 'ai', 'translate', 'tools', 'security'];
 // 工具面板的子工具白名单，用于恢复上次选择
 const TOOL_IDS = ['codec', 'hash', 'crypto', 'wechat', 'ip', 'cookie'];
+// 安全检测面板的子分类白名单
+const SECURITY_SECTION_IDS = ['phish', 'file'];
 const SHORTCUT = {
   search: 'Alt+K',
   searchKbd: 'Alt K',
@@ -172,11 +175,16 @@ const state = {
     hashLookup: false,
     // 哈希反查平台：gromweb（免费）/ md5decrypt / hashes
     lookupProvider: 'gromweb'
+  },
+  security: {
+    // 安全检测面板当前子分类：phish（钓鱼网址）/ file（文件查杀）
+    activeSection: 'phish'
   }
 };
 
 // 工具面板实例在初始化时创建，头部 Cookie 按钮与标签切换都通过它操作
 let toolsPanel = null;
+let securityPanel = null;
 let notebook = null;
 // 阅读页广播到来时面板可能还没创建好，先记下 noteId 等初始化完成再打开
 let pendingNotebookNoteId = '';
@@ -318,6 +326,17 @@ async function init() {
     onOpenSettings: (section) => openOptions(section || 'tools')
   });
 
+  securityPanel = createSecurityPanel({
+    root: $('#security-root'),
+    activeSection: state.security.activeSection,
+    onChange: (patch) => {
+      Object.assign(state.security, patch);
+      scheduleUiSave();
+    },
+    onOpenSettings: (section) => openOptions(section || 'security')
+  });
+  securityPanel.setActiveSection(state.security.activeSection);
+
   bindHeader();
   bindSearch();
   bindSnippetFilters();
@@ -359,6 +378,7 @@ async function init() {
         updateAiStatus();
         refreshTranslateStatus();
         if (toolsPanel) toolsPanel.refreshLookupStatus();
+        if (securityPanel) void securityPanel.refreshStatus();
         renderAll();
       });
     }
@@ -841,15 +861,15 @@ function bindTabs() {
     if (event.key.toLowerCase() === 'k' && (alt || (mod && state.contextType === 'POPUP'))) {
       event.preventDefault();
       // AI / 聚合查询 / 翻译 / 工具标签下搜索栏是隐藏的，直接 focus 会静默失败；先切回语法库
-      if (state.tab === 'ai' || state.tab === 'cyber' || state.tab === 'translate' || state.tab === 'tools') switchTab('snippets');
+      if (state.tab === 'ai' || state.tab === 'cyber' || state.tab === 'translate' || state.tab === 'tools' || state.tab === 'security') switchTab('snippets');
       $('#search-input').focus();
       $('#search-input').select();
     }
     // 标签切换同样改用 Alt+数字：Ctrl/Cmd+1..8 被浏览器用于切换标签页，
-    // 面板里写 Ctrl+1..6 会让用户按下去时切走整个浏览器标签
-    if (alt && ['1', '2', '3', '4', '5', '6'].includes(event.key)) {
+    // 面板里写 Ctrl+1..7 会让用户按下去时切走整个浏览器标签
+    if (alt && ['1', '2', '3', '4', '5', '6', '7'].includes(event.key)) {
       event.preventDefault();
-      switchTab(['snippets', 'payloads', 'cyber', 'ai', 'translate', 'tools'][Number(event.key) - 1]);
+      switchTab(['snippets', 'payloads', 'cyber', 'ai', 'translate', 'tools', 'security'][Number(event.key) - 1]);
     }
   });
 }
@@ -860,7 +880,7 @@ function bindTabs() {
  * 用户从“语法库”滚动到中段、去 Payload 看一眼再回来，位置就丢了，
  * 需要重新滚动查找——与筛选导航条丢失滚动位置是同一类“操作不连续”问题。
  */
-const tabScroll = { snippets: 0, payloads: 0, cyber: 0, ai: 0, translate: 0, tools: 0 };
+const tabScroll = { snippets: 0, payloads: 0, cyber: 0, ai: 0, translate: 0, tools: 0, security: 0 };
 
 /**
  * AI 会话区的内部滚动位置。
@@ -899,7 +919,7 @@ function switchTab(tab, { silent = false } = {}) {
     panel.hidden = panel.dataset.panel !== tab;
   }
 
-  $('#searchbar').hidden = tab === 'ai' || tab === 'cyber' || tab === 'translate' || tab === 'tools';
+  $('#searchbar').hidden = tab === 'ai' || tab === 'cyber' || tab === 'translate' || tab === 'tools' || tab === 'security';
 
   // 切回标签时恢复该标签上次的阅读位置（首次进入为 0）
   if (content) content.scrollTop = tabScroll[tab] || 0;
@@ -966,6 +986,9 @@ function uiStateSnapshot() {
       hashLookup: state.tools.hashLookup,
       lookupProvider: state.tools.lookupProvider
     },
+    security: {
+      activeSection: state.security.activeSection
+    },
     scroll: { ...tabScroll },
     aiScroll
   };
@@ -1012,6 +1035,9 @@ function restoreUiState(saved) {
     if (LOOKUP_PROVIDERS.some((provider) => provider.id === saved.tools.lookupProvider)) {
       state.tools.lookupProvider = saved.tools.lookupProvider;
     }
+  }
+  if (saved.security && typeof saved.security === 'object' && SECURITY_SECTION_IDS.includes(saved.security.activeSection)) {
+    state.security.activeSection = saved.security.activeSection;
   }
   // 旧版本把“加载更多”的条数存进 uiState，重开面板会一次渲染上千张卡片；
   // 这里不再恢复该值（state.limit 保持默认 60），历史数据自然被忽略
@@ -4835,7 +4861,13 @@ function renderFooter() {
 
   if (state.tab === 'tools') {
     count.textContent = '编解码 / 哈希 / 加解密均在本地完成';
-    hint.textContent = 'Alt+1..6 切换标签';
+    hint.textContent = 'Alt+1..7 切换标签';
+    return;
+  }
+
+  if (state.tab === 'security') {
+    count.textContent = '钓鱼网址本地识别 · 文件本地静态查杀 · 云端查询需手动触发';
+    hint.textContent = 'Alt+1..7 切换标签';
     return;
   }
 
