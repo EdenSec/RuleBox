@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated": "2026-10-22",
+  "updated": "2026-12-19",
   "groups": [
     {
       "id": "recon",
@@ -14,7 +14,7 @@
         {
           "id": "recon-title",
           "title": "按标题关键字找资产",
-          "text": "帮我生成 FOFA、Hunter、Quake 三种语法：查找网页标题中包含“后台管理”的资产，只保留 200 状态码。"
+          "text": "帮我生成 FOFA、Hunter、Quake 三种语法：查找网页标题中包含“后台管理”的资产，只保留 200 状态码。各平台请按自身语法与状态码字段分别书写，不要互相套用。"
         },
         {
           "id": "recon-icp",

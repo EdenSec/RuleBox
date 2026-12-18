@@ -78,7 +78,9 @@ function normalizeSnippet(item, platformId) {
     filePrefix: String(item.filePrefix || ''),
     risk: item.risk || 'low',
     source: String(item.source || ''),
-    custom: Boolean(item.custom)
+    custom: Boolean(item.custom),
+    // 字段或运算符尚未在官方文档 / 语法技能中核实的条目标记为 true，界面提示需到平台确认，且不进入 AI 示例召回
+    needsConfirm: Boolean(item.needsConfirm)
   };
 }
 

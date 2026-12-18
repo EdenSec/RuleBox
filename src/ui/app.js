@@ -2163,6 +2163,18 @@ function updateCyberControls() {
   const input = $('#cyber-query');
   if (input) input.placeholder = selected[0]?.placeholder || 'domain="example.com"';
 
+  // 多平台共用同一个输入框：提前说明语法不通用，避免把 FOFA 写法直接发到其他平台
+  const hint = $('#cyber-hint');
+  if (hint) {
+    const multi = selected.length > 1;
+    hint.textContent = multi
+      ? `同一语法会原样发往 ${selected.length} 个平台，各平台语法不通用`
+      : '支持所选平台原生语法，Ctrl+Enter 查询';
+    hint.title = multi
+      ? '同一段语法会原样发送到所有选中平台；各平台字段与运算符不通用，只适配单平台时请切换为单选'
+      : '';
+  }
+
   const size = $('#cyber-page-size');
   if (size) {
     size.value = String(state.cyber.pageSize);
@@ -3568,13 +3580,13 @@ const AI_EXAMPLES = {
     '查 example.com 的子域与开放端口',
     '按标题关键词查找管理后台',
     '筛选 192.0.2.0/24 网段中的 Web 服务',
-    '按组件名称查找资产'
+    '按图标 MD5 查找使用同一系统的资产'
   ],
   zerozone: [
-    '查 example.com 的关联资产与子域',
+    '按根域 example.com 查找关联资产',
     '按标题包含“管理后台”筛选资产',
-    '查找开放 22 端口的主机',
-    '按组件与版本筛选资产'
+    '查找公司为“示例科技”的资产',
+    '查找 HTML 原文包含“管理后台”的资产'
   ],
   google: [
     '在 example.com 中查找包含“登录”的页面',
@@ -3604,7 +3616,7 @@ function aiWelcome() {
     '点「本地资料库」浏览目录。输入“Shodan 的 Banner 是什么？”后，点「本地查资料」离线查阅，点「发送」可让 AI 选取资料。',
     '在上方选择目标平台，AI 会按该平台的字段与运算符生成语句。',
     '用一句话描述需求；已知的域名、IP、端口、关键词请直接写出来，生成结果会直接使用这些值。',
-    '复制代码块到平台验证；字段无法确认时 AI 会标注“需在平台确认”，不要直接当成有效语法。'
+    '语法代码块可点「去查询」直接带入联合查询，已配置 Key 时会立即检索；字段无法确认时 AI 会标注“需在平台确认”，不要直接当成有效语法。'
   ];
 
   const box = el('div', { className: 'rb-ai-welcome' }, [
@@ -3720,6 +3732,31 @@ function renderRichText(container, text) {
   }
 }
 
+// 代码块语言标记到测绘平台的映射：只认明确写出的平台别名，
+// 识别不了就不给 SQL / XSS 等 payload 代码块误加“去查询”
+const AI_CODE_PROVIDER_ALIASES = {
+  fofa: 'fofa',
+  hunter: 'hunter',
+  quake: 'quake',
+  zoomeye: 'zoomeye',
+  shodan: 'shodan',
+  zerozone: 'zerozone',
+  '0zone': 'zerozone',
+  daydaymap: 'daydaymap',
+  ddm: 'daydaymap'
+};
+
+function aiCodeProvider(lang) {
+  if (state.settings?.search?.enabled === false) return '';
+  const key = String(lang || '').trim().toLowerCase();
+  let providerId = AI_CODE_PROVIDER_ALIASES[key] || '';
+  // 语言标记缺失或写成 text 时沿用当前选定的目标平台
+  if (!providerId && (!key || key === 'text' || key === 'plaintext' || key === 'txt')) {
+    providerId = getSearchProvider(state.ai.platform) ? state.ai.platform : '';
+  }
+  return getSearchProvider(providerId) ? providerId : '';
+}
+
 function aiCodeBlock(lang, code) {
   const copy = el('button', {
     className: 'rb-btn rb-btn--ghost rb-btn--sm',
@@ -3727,10 +3764,23 @@ function aiCodeBlock(lang, code) {
   }, [icon('copy'), el('span', { text: '复制' })]);
   copy.dataset.code = code;
 
+  const providerId = aiCodeProvider(lang);
+  const actions = [];
+  if (providerId) {
+    const query = el('button', {
+      className: 'rb-btn rb-btn--primary rb-btn--sm',
+      attrs: { type: 'button', 'data-action': 'query-cyber', title: '带入联合查询并直接检索' }
+    }, [icon('search'), el('span', { text: '去查询' })]);
+    query.dataset.provider = providerId;
+    query.dataset.code = code;
+    actions.push(query);
+  }
+  actions.push(copy);
+
   return el('div', { className: 'rb-ai-code' }, [
     el('div', { className: 'rb-ai-code-head' }, [
       el('span', { className: 'rb-ai-code-lang', text: lang || 'text' }),
-      copy
+      el('div', { className: 'rb-ai-code-actions' }, actions)
     ]),
     el('pre', {}, [el('code', { text: code })])
   ]);
@@ -3742,6 +3792,14 @@ async function onAiMessageClick(event) {
 
   if (button.dataset.action === 'guide-directory') {
     openGuideBrowser(state.ai.guide);
+    return;
+  }
+
+  if (button.dataset.action === 'query-cyber') {
+    const providerId = button.dataset.provider || '';
+    if (!getSearchProvider(providerId)) return;
+    dismissCopyGuide();
+    openCyberWithQuery(providerId, button.dataset.code || '');
     return;
   }
 

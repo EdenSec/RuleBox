@@ -2,6 +2,7 @@
   "platform": "shodan",
   "version": 1,
   "categories": ["运算符与匹配", "基础字段", "HTTP 指纹", "证书与 TLS", "云端与截图", "第三方痕迹", "协议指纹", "组合查询", "攻防场景"],
+  "notice": "过滤器格式为 过滤器名:值，冒号两侧不能有空格，值含空格必须用英文双引号；多个条件用空格并列即 AND，同一过滤器内多个值用英文逗号即 OR（如 port:22,3333），条件前加减号 - 表示排除；显式 OR / AND 与括号分组仅 Corporate 和 Enterprise 计划可用（关键字必须大写）。tag、vuln 属受限过滤器，仅高版本 API 计划可用。REST API 每页 100 条，1 query credit = 100 results；包含过滤器的检索扣 1 credit，访问第 1 页之后每翻 100 条再扣 1 credit；主 API 查 IP 至少需要 Membership，免费查 IP 可用 InternetDB API；查看 banner 历史需传 history=true。has_vuln 仅见于官方过滤器名称列表，未给出示例与取值，使用前需在平台确认。",
   "items": [
     {
       "id": "shodan-op-default",
@@ -44,13 +45,27 @@
       "title": "逗号 = OR",
       "category": "运算符与匹配",
       "code": "port:{{port1}},{{port2}}",
-      "desc": "同一过滤器的多个值用逗号分隔即逻辑或（OR），如 port:22,3333。",
+      "desc": "同一过滤器的多个值用英文逗号分隔即逻辑或（OR），如 port:22,3333、hostname:example.com,example.org；不需要高版本计划。",
       "tags": ["OR", "多值"],
       "vars": [
         { "name": "port1", "label": "端口一", "placeholder": "22", "example": "22" },
         { "name": "port2", "label": "端口二", "placeholder": "3333", "example": "3333" }
       ],
       "source": "Shodan 官方 Search Examples",
+      "risk": "recon"
+    },
+    {
+      "id": "shodan-op-or-boolean",
+      "title": "显式 OR / AND 与括号（高版本）",
+      "category": "运算符与匹配",
+      "code": "product:\"{{product}}\" OR http.title:\"{{title}}\"",
+      "desc": "显式布尔运算 OR、AND 与括号分组仅 Corporate 和 Enterprise 计划可用，关键字必须大写；低版本计划只能用空格表示 AND、逗号表示同字段 OR，否则查询会失败。",
+      "tags": ["OR", "括号", "会员限制"],
+      "vars": [
+        { "name": "product", "label": "产品名称", "placeholder": "nginx", "example": "nginx" },
+        { "name": "title", "label": "标题关键词", "placeholder": "Welcome to nginx", "example": "Welcome to nginx" }
+      ],
+      "source": "Shodan 官方 Filter Reference",
       "risk": "recon"
     },
     {
@@ -1063,11 +1078,12 @@
       "title": "存在任意已知漏洞",
       "category": "攻防场景",
       "code": "has_vuln:true",
-      "desc": "筛选被标记存在任意已知漏洞的资产，与产品/组织组合可评估整体风险面；属受限过滤器。",
+      "desc": "has_vuln 仅出现在官方过滤器名称列表中，未给出示例与取值说明，布尔写法与可用性需在平台确认；评估漏洞影响面优先使用 vuln:\"CVE 编号\"。",
       "tags": ["has_vuln", "风险面"],
       "vars": [],
-      "source": "Shodan 官方 Filter Reference",
-      "risk": "recon"
+      "source": "Shodan 官方 Filter Reference（未给示例，需在平台确认）",
+      "risk": "recon",
+      "needsConfirm": true
     },
     {
       "id": "shodan-log4j",

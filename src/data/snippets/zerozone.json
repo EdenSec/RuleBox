@@ -1,117 +1,126 @@
 {
   "platform": "zerozone",
   "version": 1,
-  "categories": ["运算符与匹配", "信息系统", "移动端应用", "域名", "邮箱", "代码与文档", "组合查询"],
-  "notice": "字段与运算符取自 0.zone 官方语法参考（https://0.zone/grammarList）。值含特殊字符时必须用双引号包裹；逻辑连接符与匹配符内部不能有空格。",
+  "categories": ["运算符与匹配", "信息系统", "移动端应用", "域名", "邮箱", "代码与文档", "组合查询", "接入与限制"],
+  "notice": "字段与运算符取自 0.zone 官方语法参考与 API 文档。官方示例中的值均不加引号；query 最长 500 字符；逻辑连接符 && || 内部不能有空格；仅 VIP 可用，单页最多 100 条。标「需在平台确认」的条目未见于官方文档，可能是返回字段而非检索字段，使用前请先实测。",
   "items": [
     {
       "id": "zz-op-equal",
-      "title": "= 完全相等",
+      "needsConfirm": true,
+      "title": "= 查询写法",
       "category": "运算符与匹配",
-      "code": "company={{company}}",
-      "desc": "查询值与字段完全相等。查询字段为空时写作 company=\"\"（等同于空值）。",
-      "tags": ["运算符", "完全相等"],
-      "vars": [{ "name": "company", "label": "公司全称", "placeholder": "某某科技有限公司", "example": "某某科技有限公司" }],
+      "code": "root_domain={{domain}}",
+      "desc": "官方示例中的查询写法（如 root_domain=00sec.com、tags=配置文件）。官方文档未定义 = 与 == 的语义差异，两者在不同示例中混用，实际匹配规则需在平台确认。",
+      "tags": ["运算符", "等于"],
+      "vars": [{ "name": "domain", "label": "根域名", "placeholder": "example.com", "example": "example.com" }],
       "source": "0.zone 官方语法参考",
       "risk": "recon"
     },
     {
       "id": "zz-op-contain",
-      "title": "== 包含",
+      "needsConfirm": true,
+      "title": "== 查询写法",
       "category": "运算符与匹配",
       "code": "title=={{keyword}}",
-      "desc": "包含某个单词或词语，最常用的匹配方式，如 title==健康码。",
-      "tags": ["运算符", "包含"],
-      "vars": [{ "name": "keyword", "label": "关键词", "placeholder": "健康码", "example": "健康码" }],
+      "desc": "官方示例中大量使用 ==（如 ssl_info.detail==00sec.com、banner==银行、email==@139.com），文档未给出与 = 的语义差异，匹配规则需在平台确认。",
+      "tags": ["运算符", "等于"],
+      "vars": [{ "name": "keyword", "label": "关键词", "placeholder": "示例关键词", "example": "示例关键词" }],
       "source": "0.zone 官方语法参考",
       "risk": "recon"
     },
     {
       "id": "zz-op-exact",
+      "needsConfirm": true,
       "title": "=== 逐字符匹配",
       "category": "运算符与匹配",
       "code": "email==={{keyword}}",
-      "desc": "按字符逐位匹配，适合值不是完整单词或词语的场景，如 email===example.com。",
+      "desc": "官方文档未收录该运算符，含义与可用性需在平台确认，暂不建议直接依赖。",
       "tags": ["运算符", "逐字符"],
       "vars": [{ "name": "keyword", "label": "匹配串", "placeholder": "example.com", "example": "example.com" }],
-      "source": "0.zone 官方语法参考",
+      "source": "待平台确认",
       "risk": "recon"
     },
     {
       "id": "zz-op-prefix",
+      "needsConfirm": true,
       "title": "=^ 开头匹配",
       "category": "运算符与匹配",
       "code": "email=^{{prefix}}",
-      "desc": "匹配以指定字符串开头的内容，如 email=^noreply。",
+      "desc": "官方文档未收录该运算符，含义与可用性需在平台确认，暂不建议直接依赖。",
       "tags": ["运算符", "开头"],
       "vars": [{ "name": "prefix", "label": "开头字符串", "placeholder": "noreply", "example": "noreply" }],
-      "source": "0.zone 官方语法参考",
+      "source": "待平台确认",
       "risk": "recon"
     },
     {
       "id": "zz-op-suffix",
+      "needsConfirm": true,
       "title": "=$ 结尾匹配",
       "category": "运算符与匹配",
       "code": "email=${{suffix}}",
-      "desc": "匹配以指定字符串结尾的内容，如 email=$example.com。",
+      "desc": "官方文档未收录该运算符，含义与可用性需在平台确认，暂不建议直接依赖。",
       "tags": ["运算符", "结尾"],
       "vars": [{ "name": "suffix", "label": "结尾字符串", "placeholder": "example.com", "example": "example.com" }],
-      "source": "0.zone 官方语法参考",
+      "source": "待平台确认",
       "risk": "recon"
     },
     {
       "id": "zz-op-not-equal",
-      "title": "=! 不等于 / 非空",
+      "title": "空值判断（=empty）",
       "category": "运算符与匹配",
-      "code": "company=!\"\"",
-      "desc": "=! 表示不等于；写成 =!\"\" 可用于筛选字段值不为空的数据。",
-      "tags": ["运算符", "不等于", "非空"],
+      "code": "company=empty",
+      "desc": "官方返回示例中使用 company=empty 表示该字段为空；=! 不等于写法未见于官方文档，需在平台确认。",
+      "tags": ["空值", "empty"],
       "vars": [],
       "source": "0.zone 官方语法参考",
       "risk": "recon"
     },
     {
       "id": "zz-op-not-contain",
+      "needsConfirm": true,
       "title": "==! 不包含",
       "category": "运算符与匹配",
       "code": "title==!{{keyword}}",
-      "desc": "排除包含指定关键词的数据，如 title==!示例。",
+      "desc": "官方文档未收录该运算符，含义与可用性需在平台确认，暂不建议直接依赖。",
       "tags": ["运算符", "不包含", "排除"],
       "vars": [{ "name": "keyword", "label": "排除关键词", "placeholder": "示例", "example": "示例" }],
-      "source": "0.zone 官方语法参考",
+      "source": "待平台确认",
       "risk": "recon"
     },
     {
       "id": "zz-op-not-prefix",
+      "needsConfirm": true,
       "title": "=!^ 开头不为",
       "category": "运算符与匹配",
       "code": "title=!^{{prefix}}",
-      "desc": "排除以指定字符串开头的数据，如 title=!^示例。",
+      "desc": "官方文档未收录该运算符，含义与可用性需在平台确认，暂不建议直接依赖。",
       "tags": ["运算符", "排除", "开头"],
       "vars": [{ "name": "prefix", "label": "排除开头串", "placeholder": "示例", "example": "示例" }],
-      "source": "0.zone 官方语法参考",
+      "source": "待平台确认",
       "risk": "recon"
     },
     {
       "id": "zz-op-not-suffix",
+      "needsConfirm": true,
       "title": "=!$ 结尾不为",
       "category": "运算符与匹配",
       "code": "title=!${{suffix}}",
-      "desc": "排除以指定字符串结尾的数据，如 title=!$科技处。",
+      "desc": "官方文档未收录该运算符，含义与可用性需在平台确认，暂不建议直接依赖。",
       "tags": ["运算符", "排除", "结尾"],
       "vars": [{ "name": "suffix", "label": "排除结尾串", "placeholder": "科技处", "example": "科技处" }],
-      "source": "0.zone 官方语法参考",
+      "source": "待平台确认",
       "risk": "recon"
     },
     {
       "id": "zz-op-compare",
+      "needsConfirm": true,
       "title": "> >= < <= 比较",
       "category": "运算符与匹配",
       "code": "timestamp>={{datetime}}",
-      "desc": "比较运算符官方说明主要用于时间判断，如 timestamp>=2023-10-06 00:00:00；也可用于支持数值比较的字段，具体以字段说明为准。",
-      "tags": ["运算符", "比较", "时间"],
+      "desc": "官方文档未收录比较运算符的用法，含义与可用性需在平台确认；不要与其它平台的 timestamp 字段写法混用。",
+      "tags": ["运算符", "比较"],
       "vars": [{ "name": "datetime", "label": "起始时间", "placeholder": "2023-10-06 00:00:00", "example": "2023-10-06 00:00:00" }],
-      "source": "0.zone 官方语法参考",
+      "source": "待平台确认",
       "risk": "recon"
     },
     {
@@ -127,6 +136,7 @@
     },
     {
       "id": "zz-ip",
+      "needsConfirm": true,
       "title": "指定 IP / IP 段",
       "category": "信息系统",
       "code": "ip={{cidr}}",
@@ -138,6 +148,7 @@
     },
     {
       "id": "zz-domain",
+      "needsConfirm": true,
       "title": "URL / 域名",
       "category": "信息系统",
       "code": "url=={{domain}}",
@@ -163,7 +174,7 @@
       "title": "HTML 原文",
       "category": "信息系统",
       "code": "html_banner=={{keyword}}",
-      "desc": "在页面 HTML 原文中搜索特征字符串，值含特殊字符时用双引号包裹并改用 === 逐字符匹配。",
+      "desc": "在页面 HTML 原文中搜索特征字符串，官方示例 html_banner==银行；值不加引号。",
       "tags": ["html_banner", "正文"],
       "vars": [{ "name": "keyword", "label": "正文关键词", "placeholder": "某某科技", "example": "某某科技" }],
       "source": "0.zone 官方语法参考",
@@ -171,13 +182,14 @@
     },
     {
       "id": "zz-html-banner-exact",
-      "title": "HTML 原文（特殊字符）",
+      "needsConfirm": true,
+      "title": "HTML 原文（含特殊字符）",
       "category": "信息系统",
-      "code": "html_banner===\"{{keyword}}\"",
-      "desc": "值包含引号、等号等特殊字符时，必须用双引号包裹并采用 === 逐字符匹配，如 html_banner===\"id=\"__next\"\"。",
+      "code": "html_banner=={{keyword}}",
+      "desc": "官方示例中的值均不加引号；旧说明称值含特殊字符需双引号包裹并使用 === 逐字符匹配，但该写法未见于官方示例，需在平台确认。",
       "tags": ["html_banner", "特殊字符"],
-      "vars": [{ "name": "keyword", "label": "匹配片段", "placeholder": "id=", "example": "id=" }],
-      "source": "0.zone 官方语法参考",
+      "vars": [{ "name": "keyword", "label": "匹配片段", "placeholder": "id=__next", "example": "id=__next" }],
+      "source": "待平台确认",
       "risk": "recon"
     },
     {
@@ -193,6 +205,7 @@
     },
     {
       "id": "zz-res-header",
+      "needsConfirm": true,
       "title": "响应头",
       "category": "信息系统",
       "code": "res_header=={{keyword}}",
@@ -204,6 +217,7 @@
     },
     {
       "id": "zz-port",
+      "needsConfirm": true,
       "title": "端口",
       "category": "信息系统",
       "code": "port={{port}}",
@@ -215,6 +229,7 @@
     },
     {
       "id": "zz-component",
+      "needsConfirm": true,
       "title": "组件",
       "category": "信息系统",
       "code": "component=={{component}}",
@@ -226,6 +241,7 @@
     },
     {
       "id": "zz-service",
+      "needsConfirm": true,
       "title": "服务",
       "category": "信息系统",
       "code": "service=={{service}}",
@@ -239,8 +255,8 @@
       "id": "zz-tags",
       "title": "资产标签",
       "category": "信息系统",
-      "code": "tags=={{tag}}",
-      "desc": "按平台打标筛选，如 tags==登录，可快速定位登录页资产。",
+      "code": "tags={{tag}}",
+      "desc": "官方示例 tags=配置文件；在信息系统中按平台打标筛选（值不加引号）。",
       "tags": ["tags", "标签"],
       "vars": [{ "name": "tag", "label": "标签", "placeholder": "登录", "example": "登录" }],
       "source": "0.zone 官方语法参考",
@@ -248,6 +264,7 @@
     },
     {
       "id": "zz-os",
+      "needsConfirm": true,
       "title": "操作系统",
       "category": "信息系统",
       "code": "os=={{os}}",
@@ -259,6 +276,7 @@
     },
     {
       "id": "zz-extra-info",
+      "needsConfirm": true,
       "title": "设备分类",
       "category": "信息系统",
       "code": "extra_info=={{type}}",
@@ -270,6 +288,7 @@
     },
     {
       "id": "zz-app",
+      "needsConfirm": true,
       "title": "APP 名称",
       "category": "信息系统",
       "code": "app_name=={{app}}",
@@ -281,6 +300,7 @@
     },
     {
       "id": "zz-status-code",
+      "needsConfirm": true,
       "title": "状态码",
       "category": "信息系统",
       "code": "status_code={{status}}",
@@ -292,6 +312,7 @@
     },
     {
       "id": "zz-operator",
+      "needsConfirm": true,
       "title": "运营商",
       "category": "信息系统",
       "code": "operator=={{isp}}",
@@ -303,6 +324,7 @@
     },
     {
       "id": "zz-device-type",
+      "needsConfirm": true,
       "title": "设备",
       "category": "信息系统",
       "code": "device_type=={{device}}",
@@ -314,6 +336,7 @@
     },
     {
       "id": "zz-versions",
+      "needsConfirm": true,
       "title": "版本",
       "category": "信息系统",
       "code": "versions=={{version}}",
@@ -325,6 +348,7 @@
     },
     {
       "id": "zz-cms",
+      "needsConfirm": true,
       "title": "CMS 指纹",
       "category": "信息系统",
       "code": "cms=={{cms}}",
@@ -336,6 +360,7 @@
     },
     {
       "id": "zz-cdn",
+      "needsConfirm": true,
       "title": "CDN 标记",
       "category": "信息系统",
       "code": "cdn={{value}}",
@@ -347,6 +372,7 @@
     },
     {
       "id": "zz-icp",
+      "needsConfirm": true,
       "title": "ICP 备案号",
       "category": "信息系统",
       "code": "icp=={{icp}}",
@@ -358,6 +384,7 @@
     },
     {
       "id": "zz-icon",
+      "needsConfirm": true,
       "title": "网站 ICON 哈希",
       "category": "信息系统",
       "code": "icon={{md5}}",
@@ -369,6 +396,7 @@
     },
     {
       "id": "zz-cert",
+      "needsConfirm": true,
       "title": "SSL 通用名 Subject CN",
       "category": "信息系统",
       "code": "ssl_info.subject_cn=={{domain}}",
@@ -380,6 +408,7 @@
     },
     {
       "id": "zz-ssl-issuer-cn",
+      "needsConfirm": true,
       "title": "SSL 颁发者 CN",
       "category": "信息系统",
       "code": "ssl_info.issuer_cn=={{issuer}}",
@@ -391,6 +420,7 @@
     },
     {
       "id": "zz-ssl-issuer-org",
+      "needsConfirm": true,
       "title": "SSL 颁发机构",
       "category": "信息系统",
       "code": "ssl_info.issuer_org=={{issuer}}",
@@ -402,6 +432,7 @@
     },
     {
       "id": "zz-ssl-subject-org",
+      "needsConfirm": true,
       "title": "SSL 关联组织",
       "category": "信息系统",
       "code": "ssl_info.subject_org=={{org}}",
@@ -424,6 +455,7 @@
     },
     {
       "id": "zz-lang",
+      "needsConfirm": true,
       "title": "开发语言",
       "category": "信息系统",
       "code": "lang=={{lang}}",
@@ -435,6 +467,7 @@
     },
     {
       "id": "zz-country",
+      "needsConfirm": true,
       "title": "国家",
       "category": "信息系统",
       "code": "country=={{country}}",
@@ -446,6 +479,7 @@
     },
     {
       "id": "zz-province",
+      "needsConfirm": true,
       "title": "省份",
       "category": "信息系统",
       "code": "province=={{province}}",
@@ -457,6 +491,7 @@
     },
     {
       "id": "zz-city",
+      "needsConfirm": true,
       "title": "城市",
       "category": "信息系统",
       "code": "city=={{city}}",
@@ -468,6 +503,7 @@
     },
     {
       "id": "zz-asset-type",
+      "needsConfirm": true,
       "title": "资产类型",
       "category": "信息系统",
       "code": "asset_type={{type}}",
@@ -479,6 +515,7 @@
     },
     {
       "id": "zz-explore-timestamp",
+      "needsConfirm": true,
       "title": "录入时间",
       "category": "信息系统",
       "code": "explore_timestamp={{range}}",
@@ -490,6 +527,7 @@
     },
     {
       "id": "zz-timestamp",
+      "needsConfirm": true,
       "title": "更新时间",
       "category": "信息系统",
       "code": "timestamp={{range}}",
@@ -501,6 +539,7 @@
     },
     {
       "id": "zz-apk-name",
+      "needsConfirm": true,
       "title": "应用名称（移动端）",
       "category": "移动端应用",
       "code": "name=={{app}}",
@@ -512,6 +551,7 @@
     },
     {
       "id": "zz-apk-description",
+      "needsConfirm": true,
       "title": "应用描述",
       "category": "移动端应用",
       "code": "description=={{keyword}}",
@@ -525,8 +565,8 @@
       "id": "zz-apk-type",
       "title": "应用类型",
       "category": "移动端应用",
-      "code": "type={{type}}",
-      "desc": "按应用类型完全相等筛选：微信小程序、微信公众号、安卓APK、iOS。",
+      "code": "type=={{type}}",
+      "desc": "官方示例 type==微信公众号；按应用类型筛选，可选：微信小程序、微信公众号、安卓APK、iOS。",
       "tags": ["type", "移动端"],
       "vars": [{ "name": "type", "label": "应用类型", "placeholder": "微信小程序", "example": "安卓APK" }],
       "source": "0.zone 官方语法参考",
@@ -534,6 +574,7 @@
     },
     {
       "id": "zz-apk-icp",
+      "needsConfirm": true,
       "title": "应用备案号",
       "category": "移动端应用",
       "code": "icp={{icp}}",
@@ -545,6 +586,7 @@
     },
     {
       "id": "zz-apk-domain-list",
+      "needsConfirm": true,
       "title": "应用关联域名",
       "category": "移动端应用",
       "code": "domain_list=={{domain}}",
@@ -556,6 +598,7 @@
     },
     {
       "id": "zz-apk-company",
+      "needsConfirm": true,
       "title": "应用所属公司",
       "category": "移动端应用",
       "code": "company=={{company}}",
@@ -578,6 +621,7 @@
     },
     {
       "id": "zz-domain-sub",
+      "needsConfirm": true,
       "title": "子域名",
       "category": "域名",
       "code": "domain={{domain}}",
@@ -589,6 +633,7 @@
     },
     {
       "id": "zz-domain-ip",
+      "needsConfirm": true,
       "title": "域名解析 IP",
       "category": "域名",
       "code": "ip={{ip}}",
@@ -600,6 +645,7 @@
     },
     {
       "id": "zz-domain-icp",
+      "needsConfirm": true,
       "title": "域名备案号（逐字符）",
       "category": "域名",
       "code": "icp==={{icp}}",
@@ -611,6 +657,7 @@
     },
     {
       "id": "zz-toplv-domain",
+      "needsConfirm": true,
       "title": "域名后缀",
       "category": "域名",
       "code": "toplv_domain=={{suffix}}",
@@ -622,6 +669,7 @@
     },
     {
       "id": "zz-domain-level",
+      "needsConfirm": true,
       "title": "域名级别",
       "category": "域名",
       "code": "level={{level}}",
@@ -633,6 +681,7 @@
     },
     {
       "id": "zz-domain-company",
+      "needsConfirm": true,
       "title": "所属公司（域名模块）",
       "category": "域名",
       "code": "company=={{company}}",
@@ -647,7 +696,7 @@
       "title": "邮箱地址",
       "category": "邮箱",
       "code": "email=={{email}}",
-      "desc": "按邮箱地址包含筛选，如 email==@example.com。",
+      "desc": "官方示例 email==@139.com；值以 @ 开头时按邮箱后缀匹配。",
       "tags": ["email", "邮箱"],
       "vars": [{ "name": "email", "label": "邮箱片段", "placeholder": "@example.com", "example": "@example.com" }],
       "source": "0.zone 官方语法参考",
@@ -655,6 +704,7 @@
     },
     {
       "id": "zz-email-domain",
+      "needsConfirm": true,
       "title": "邮箱域名",
       "category": "邮箱",
       "code": "email_domain=={{domain}}",
@@ -666,6 +716,7 @@
     },
     {
       "id": "zz-email-type",
+      "needsConfirm": true,
       "title": "邮箱类型",
       "category": "邮箱",
       "code": "email_type={{type}}",
@@ -677,6 +728,7 @@
     },
     {
       "id": "zz-leakage-num",
+      "needsConfirm": true,
       "title": "泄露次数",
       "category": "邮箱",
       "code": "leakage_num={{count}}",
@@ -688,6 +740,7 @@
     },
     {
       "id": "zz-email-source",
+      "needsConfirm": true,
       "title": "邮箱来源",
       "category": "邮箱",
       "code": "source={{source}}",
@@ -699,6 +752,7 @@
     },
     {
       "id": "zz-email-tags",
+      "needsConfirm": true,
       "title": "邮箱标签",
       "category": "邮箱",
       "code": "msg.tags=={{tag}}",
@@ -710,6 +764,7 @@
     },
     {
       "id": "zz-email-company",
+      "needsConfirm": true,
       "title": "所属公司（邮箱模块）",
       "category": "邮箱",
       "code": "company=={{company}}",
@@ -721,6 +776,7 @@
     },
     {
       "id": "zz-code-name",
+      "needsConfirm": true,
       "title": "代码 / 文档名称",
       "category": "代码与文档",
       "code": "name=={{keyword}}",
@@ -732,6 +788,7 @@
     },
     {
       "id": "zz-code-company",
+      "needsConfirm": true,
       "title": "关联公司",
       "category": "代码与文档",
       "code": "related_company=={{company}}",
@@ -743,6 +800,7 @@
     },
     {
       "id": "zz-code-detail",
+      "needsConfirm": true,
       "title": "代码 / 文档原文",
       "category": "代码与文档",
       "code": "code_detail=={{keyword}}",
@@ -754,6 +812,7 @@
     },
     {
       "id": "zz-code-suffix",
+      "needsConfirm": true,
       "title": "文件后缀",
       "category": "代码与文档",
       "code": "suffix={{suffix}}",
@@ -765,6 +824,7 @@
     },
     {
       "id": "zz-code-repo-desc",
+      "needsConfirm": true,
       "title": "仓库描述",
       "category": "代码与文档",
       "code": "repository.description=={{keyword}}",
@@ -776,6 +836,7 @@
     },
     {
       "id": "zz-code-url",
+      "needsConfirm": true,
       "title": "来源 URL",
       "category": "代码与文档",
       "code": "url=={{keyword}}",
@@ -787,6 +848,7 @@
     },
     {
       "id": "zz-code-domain-list",
+      "needsConfirm": true,
       "title": "涉及域名",
       "category": "代码与文档",
       "code": "detail_parsing.domain_list=={{domain}}",
@@ -798,6 +860,7 @@
     },
     {
       "id": "zz-code-ip-list",
+      "needsConfirm": true,
       "title": "涉及 IP",
       "category": "代码与文档",
       "code": "detail_parsing.ip_list=={{ip}}",
@@ -809,6 +872,7 @@
     },
     {
       "id": "zz-code-email-list",
+      "needsConfirm": true,
       "title": "涉及邮箱",
       "category": "代码与文档",
       "code": "detail_parsing.email_list=={{domain}}",
@@ -820,6 +884,7 @@
     },
     {
       "id": "zz-code-telegram",
+      "needsConfirm": true,
       "title": "涉及 Telegram 账号",
       "category": "代码与文档",
       "code": "detail_parsing.telegram_list=={{account}}",
@@ -831,6 +896,7 @@
     },
     {
       "id": "zz-code-source",
+      "needsConfirm": true,
       "title": "代码来源站点",
       "category": "代码与文档",
       "code": "source={{source}}",
@@ -842,6 +908,7 @@
     },
     {
       "id": "zz-code-tags",
+      "needsConfirm": true,
       "title": "代码标签",
       "category": "代码与文档",
       "code": "tags=={{tag}}",
@@ -853,6 +920,7 @@
     },
     {
       "id": "zz-code-type",
+      "needsConfirm": true,
       "title": "代码类型",
       "category": "代码与文档",
       "code": "type={{type}}",
@@ -864,6 +932,7 @@
     },
     {
       "id": "zz-code-keyword",
+      "needsConfirm": true,
       "title": "敏感关键词",
       "category": "代码与文档",
       "code": "keyword=={{keyword}}",
@@ -875,6 +944,7 @@
     },
     {
       "id": "zz-code-timestamp",
+      "needsConfirm": true,
       "title": "录入时间（大于等于）",
       "category": "代码与文档",
       "code": "timestamp>={{datetime}}",
@@ -886,6 +956,7 @@
     },
     {
       "id": "zz-code-timestamp-update",
+      "needsConfirm": true,
       "title": "更新时间（大于等于）",
       "category": "代码与文档",
       "code": "timestamp_update>={{datetime}}",
@@ -897,10 +968,11 @@
     },
     {
       "id": "zz-combo-company-email",
+      "needsConfirm": true,
       "title": "公司 + 邮箱域组合",
       "category": "组合查询",
-      "code": "(company=={{company}})&&(email==={{domain}})",
-      "desc": "官方示例写法：条件用括号包裹后以 && 连接，连接符内不能有空格。",
+      "code": "(company=={{company}})&&(email==@{{domain}})",
+      "desc": "官方组合写法：条件用括号包裹后以 && 连接，连接符内不能有空格；邮箱示例值以 @ 开头（email==@139.com）。== 与 === 的语义差异需在平台确认。",
       "tags": ["组合", "邮箱"],
       "vars": [
         { "name": "company", "label": "公司关键词", "placeholder": "保险", "example": "保险" },
@@ -925,31 +997,66 @@
     },
     {
       "id": "zz-combo-group",
+      "needsConfirm": true,
       "title": "括号分组优先级",
       "category": "组合查询",
-      "code": "(company=={{companyA}}||company=={{companyB}})&&(name=={{name}})",
-      "desc": "用括号明确优先级，避免 && 与 || 混用产生歧义。",
+      "code": "(company=={{companyA}}||company=={{companyB}})&&(title=={{keyword}})",
+      "desc": "用括号明确优先级，避免 && 与 || 混用产生歧义；组合写法为示例，需在平台确认。",
       "tags": ["组合", "分组"],
       "vars": [
-        { "name": "companyA", "label": "公司 A", "placeholder": "学院", "example": "学院" },
-        { "name": "companyB", "label": "公司 B", "placeholder": "学校", "example": "学校" },
-        { "name": "name", "label": "名称关键词", "placeholder": "李", "example": "李" }
+        { "name": "companyA", "label": "公司 A", "placeholder": "示例集团", "example": "示例集团" },
+        { "name": "companyB", "label": "公司 B", "placeholder": "示例公司", "example": "示例公司" },
+        { "name": "keyword", "label": "标题关键词", "placeholder": "管理后台", "example": "管理后台" }
       ],
-      "source": "0.zone 官方语法参考",
+      "source": "待平台确认",
       "risk": "recon"
     },
     {
       "id": "zz-combo-real-origin",
+      "needsConfirm": true,
       "title": "排除 CDN 找源站",
       "category": "组合查询",
       "code": "company=={{company}}&&cdn=0&&port={{port}}",
-      "desc": "公司资产中排除 CDN 并限定端口，便于进一步核对真实源站暴露情况。",
+      "desc": "组合示例：公司资产中排除 CDN 并限定端口。cdn 与 port 未见于官方高级查询文档，需在平台确认。",
       "tags": ["组合", "源站", "CDN"],
       "vars": [
         { "name": "company", "label": "公司关键词", "placeholder": "网络科技", "example": "网络科技" },
         { "name": "port", "label": "端口", "placeholder": "443", "example": "443" }
       ],
-      "source": "组合语法（基于 0.zone 运算符）",
+      "source": "待平台确认",
+      "risk": "recon"
+    },
+    {
+      "id": "zz-api-access",
+      "title": "API 接入与额度限制",
+      "category": "接入与限制",
+      "code": "query_type site",
+      "desc": "接口为 POST https://0.zone/api/data/，鉴权参数 zone_key_id；query_type 必须小写，取值为 site / app / domain / email / code（旧版 apk 已废弃）；query 最长 500 字符；仅 VIP 可用；每日免费 250 次 + 邀请码叠加次数，按模块分别计数次日 00:00 重置；超出可启用 Z 币抵扣 0.03 Z币/次（zb_pay=1）。",
+      "tags": ["API", "额度", "query_type"],
+      "vars": [],
+      "source": "0.zone 官方 API 文档",
+      "risk": "recon"
+    },
+    {
+      "id": "zz-api-paging",
+      "title": "翻页与单页上限",
+      "category": "接入与限制",
+      "code": "pagesize<=100",
+      "desc": "单次接口最多返回 100 条（pagesize 最大 100）；数据量不超过 1 万条时用 page 翻页，超过 1 万条时改用上一页返回的 next 标识翻页；page 与 next 不能同时传。",
+      "tags": ["翻页", "pagesize", "next"],
+      "vars": [],
+      "source": "0.zone 官方 API 文档",
+      "risk": "recon"
+    },
+    {
+      "id": "zz-enterprise-profile",
+      "title": "企业黄页关联信息系统",
+      "category": "接入与限制",
+      "code": "is_suspected_site=1",
+      "desc": "信息系统模块支持企业黄页查询：在 company 填入完整企业名称并配合 is_suspected_site=1，返回的 company_filter、company_recored_number_filter、company_domain_filter、company_tags_filter 可直接作为 site 高级查询语句使用。企业名称需与工商登记完全一致。",
+      "tags": ["企业黄页", "site"],
+      "vars": [],
+      "source": "0.zone 官方 API 文档",
       "risk": "recon"
     }
   ]

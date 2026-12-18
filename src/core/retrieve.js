@@ -138,7 +138,8 @@ export function retrieveExamples({
   const scored = [];
 
   for (const item of pool) {
-    if (!item || !item.code) continue;
+    // 未核实的条目可能含不存在的字段或运算符，作为示例会误导模型
+    if (!item || !item.code || item.needsConfirm) continue;
     const score = scoreItem(item, context);
     if (score < MIN_SCORE) continue;
 

@@ -2,6 +2,7 @@
   "platform": "fofa",
   "version": 1,
   "categories": ["运算符与匹配", "基础字段", "标记与分类", "协议与Banner", "网站内容", "证书与指纹", "归属与地理", "时间与变更", "独立IP筛选", "组合查询", "攻防场景"],
+  "notice": "字段格式为 字段=\"值\"：= 匹配（包含），== 完全匹配，!= 不匹配（用于排除），*= 模糊匹配但仅部分字段支持，&& / || / () 组合条件与限定优先级；布尔字段（is_domain、is_ipv6、is_cloud、is_fraud、is_honeypot、cert.is_equal、cert.is_valid、cert.is_match、cert.is_expired）只支持 = true / false。各字段权限等级（注册用户 / 个人版 / 商业版 / 专业版及以上）见条目来源标注。API 返回上限：查询包含 cert、banner 时 size 最大 2000，包含 body 时 size 最大 500。",
   "items": [
     {
       "id": "fofa-op-plain",
@@ -77,7 +78,7 @@
       "title": "不匹配（!=）",
       "category": "运算符与匹配",
       "code": "{{field}}!=\"{{value}}\"",
-      "desc": "!= 为不匹配，查询字段值不等于指定值的资产，常用于剔除登录页、错误页等干扰项。",
+      "desc": "!= 为不匹配，用于排除命中指定值的资产，如 title!=\"登录\" 剔除标题含“登录”的页面，常用于过滤登录页、错误页等干扰项。",
       "tags": ["运算符", "排除"],
       "vars": [
         { "name": "field", "label": "字段名", "placeholder": "title", "example": "title" },
@@ -283,7 +284,7 @@
       "code": "fid=\"{{fid}}\"",
       "desc": "通过 FOFA 聚合的站点指纹进行查询，可精确定位同指纹资产，便于复查与留存证据。",
       "tags": ["fid", "指纹"],
-      "vars": [{ "name": "fid", "label": "资产 FID", "placeholder": "a1b2c3d4", "example": "a1b2c3d4e5f6g7h8==" }],
+      "vars": [{ "name": "fid", "label": "资产 FID", "placeholder": "sSXXGNUO2FefBTcCLIT/2Q==", "example": "sSXXGNUO2FefBTcCLIT/2Q==" }],
       "source": "FOFA 官方字段文档",
       "risk": "safe"
     },
@@ -294,7 +295,7 @@
       "code": "fidv2=\"{{fidv2}}\"",
       "desc": "fidv2 为 FOFA 新一代站点指纹，与 fid 用法一致，可用于精确回溯同指纹资产。",
       "tags": ["fidv2", "指纹"],
-      "vars": [{ "name": "fidv2", "label": "资产 FIDv2", "placeholder": "a1b2c3d4e5f6g7h8", "example": "a1b2c3d4e5f6g7h8" }],
+      "vars": [{ "name": "fidv2", "label": "资产 FIDv2", "placeholder": "QXx8rHvqZFmHECo2SbhPFQGpx35t9tmi", "example": "QXx8rHvqZFmHECo2SbhPFQGpx35t9tmi" }],
       "source": "FOFA 官方字段文档",
       "risk": "safe"
     },
@@ -539,7 +540,7 @@
       "code": "header_hash=\"{{hash}}\"",
       "desc": "通过 HTTP/HTTPS 响应头计算的哈希值进行查询（个人版及以上可用），批量定位同指纹响应头的资产。",
       "tags": ["header_hash", "指纹"],
-      "vars": [{ "name": "hash", "label": "响应头哈希", "placeholder": "1234567890", "example": "1234567890" }],
+      "vars": [{ "name": "hash", "label": "响应头哈希", "placeholder": "1258854265", "example": "1258854265" }],
       "source": "FOFA 官方字段文档（个人版及以上）",
       "risk": "recon"
     },
@@ -550,7 +551,7 @@
       "code": "body_hash=\"{{hash}}\"",
       "desc": "通过 HTML 正文计算的哈希值进行查询（个人版及以上可用），比 body 关键词更精确。",
       "tags": ["body_hash", "指纹"],
-      "vars": [{ "name": "hash", "label": "正文哈希", "placeholder": "-123456789", "example": "-123456789" }],
+      "vars": [{ "name": "hash", "label": "正文哈希", "placeholder": "-2090962452", "example": "-2090962452" }],
       "source": "FOFA 官方字段文档（个人版及以上）",
       "risk": "recon"
     },
@@ -605,7 +606,7 @@
       "code": "icon_hash=\"{{hash}}\"",
       "desc": "通过网站图标的哈希值进行查询，定位同一套系统，常用于找同源资产与影子资产。",
       "tags": ["icon_hash", "同源"],
-      "vars": [{ "name": "hash", "label": "图标哈希", "placeholder": "-123456789", "example": "-123456789" }],
+      "vars": [{ "name": "hash", "label": "图标哈希", "placeholder": "-247388890", "example": "-247388890" }],
       "source": "FOFA 官方字段文档",
       "risk": "recon"
     },
@@ -638,7 +639,7 @@
       "code": "sdk_hash=\"{{hash}}\"",
       "desc": "通过网站嵌入的第三方代码计算的哈希值进行查询（商业版及以上可用），如统计、客服 SDK 指纹。",
       "tags": ["sdk_hash", "指纹"],
-      "vars": [{ "name": "hash", "label": "SDK 哈希", "placeholder": "AbCdEfGhIjKlMnOpQrStUvWxYz012345", "example": "AbCdEfGhIjKlMnOpQrStUvWxYz012345" }],
+      "vars": [{ "name": "hash", "label": "SDK 哈希", "placeholder": "Are3qNnP2Eqn7q5kAoUO3l+w3mgVIytO", "example": "Are3qNnP2Eqn7q5kAoUO3l+w3mgVIytO" }],
       "source": "FOFA 官方字段文档（商业版及以上）",
       "risk": "recon"
     },

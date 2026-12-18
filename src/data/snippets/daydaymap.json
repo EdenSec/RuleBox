@@ -1,8 +1,8 @@
 {
   "platform": "daydaymap",
   "version": 1,
-  "categories": ["运算符与匹配", "IP 资产", "域名", "地理与 ICP", "Web 指纹", "协议与应用", "设备指纹", "证书与 TLS", "时间组织与漏洞", "组合查询", "攻防场景"],
-  "notice": "DayDayMap 官方语法为 field=\"value\" 等号形式（= 模糊 / == 精确，字段多带 ip./web./cert. 前缀），本库按官方帮助文档维护；同时兼容其他平台的 ip/port/domain/country 等部分语法。",
+  "categories": ["运算符与匹配", "IP 资产", "域名", "地理与 ICP", "Web 指纹", "协议与应用", "设备指纹", "证书与 TLS", "时间组织与漏洞", "组合查询", "攻防场景", "接入与限制"],
+  "notice": "DayDayMap 官方语法为 field=\"value\" 等号形式：搜索字符串必须用英文双引号，不区分大小写；= 在支持模糊的字段上是模糊匹配、不支持时等同 ==，== 为精确匹配，!= 表示不包含，!=\"\" 表示字段非空，: 等同 =，&& / || / () 组合条件，>、>=、<、<= 仅出现在 ip.port、cert.startdate、cert.enddate、time 等字段示例中。兼容其他平台的 ip、port、domain、country、cert 等部分别名写法。API 为 POST /api/v1/raymap/search/all，请求头 api-key，查询语句 keyword 需 base64 编码，page_size 最大 10000，最多只能查看前 1 万条数据（错误码 2005）；语法检索 -1 积分/次，每日积分优先扣除，IPv6 数据查看与导出 -3 分/条。",
   "items": [
     {
       "id": "ddm-op-fuzzy",
@@ -51,6 +51,43 @@
         { "name": "port", "label": "端口", "placeholder": "21", "example": "21" },
         { "name": "service", "label": "服务", "placeholder": "ftp", "example": "ftp" }
       ],
+      "source": "DayDayMap 官方帮助文档",
+      "risk": "recon"
+    },
+    {
+      "id": "ddm-op-not-equal",
+      "title": "!= 不包含与空值判断",
+      "category": "运算符与匹配",
+      "code": "web.title!=\"{{keyword}}\"",
+      "desc": "!= 表示不包含关键词的资产；!=\"\" 表示字段值不为空。空值语义：=\"\" 检索字段不存在，==\"\" 检索字段存在且值为空，!=\"\" 检索字段值不为空；官方仅给出规则说明，具体字段上的表现需在平台确认。",
+      "tags": ["!=", "空值"],
+      "vars": [{ "name": "keyword", "label": "排除关键词", "placeholder": "404", "example": "404" }],
+      "source": "DayDayMap 官方帮助文档",
+      "risk": "recon"
+    },
+    {
+      "id": "ddm-op-colon",
+      "title": ": 等同 = 与括号优先级",
+      "category": "运算符与匹配",
+      "code": "ip.port=\"{{port}}\" && (web.title=\"{{k1}}\" || web.title=\"{{k2}}\")",
+      "desc": "冒号 : 等同 =，表示包含关键词；括号用于提高优先级，括号内条件优先计算；&& 同 and、|| 同 or。",
+      "tags": [":", "括号", "优先级"],
+      "vars": [
+        { "name": "port", "label": "端口", "placeholder": "443", "example": "443" },
+        { "name": "k1", "label": "标题关键词一", "placeholder": "登录", "example": "登录" },
+        { "name": "k2", "label": "标题关键词二", "placeholder": "login", "example": "login" }
+      ],
+      "source": "DayDayMap 官方帮助文档",
+      "risk": "recon"
+    },
+    {
+      "id": "ddm-op-prefix",
+      "title": "前缀精确匹配（_prefix）",
+      "category": "运算符与匹配",
+      "code": "icp.name_prefix=\"{{prefix}}\"",
+      "desc": "部分字段支持前缀匹配，官方明确的写法有 icp.name_prefix、org.name_prefix；这类字段不支持模糊匹配，= 即前缀精确匹配，兼容写法为 org_prefix 等。",
+      "tags": ["前缀", "_prefix"],
+      "vars": [{ "name": "prefix", "label": "前缀", "placeholder": "示例", "example": "示例" }],
       "source": "DayDayMap 官方帮助文档",
       "risk": "recon"
     },
@@ -439,9 +476,9 @@
       "title": "网站图标哈希",
       "category": "Web 指纹",
       "code": "web.icon=\"{{hash}}\"",
-      "desc": "按网站图标 MD5 哈希筛选，例：web.icon=\"d41d8cd98f00b204e9800998ecf8427e\"；兼容简写 icon。",
+      "desc": "按网站图标 MD5 值精确匹配，官方示例 web.icon=\"c60ea375c39d1ab273c4d1bee717287a\"；该字段不支持模糊匹配，兼容简写 icon。",
       "tags": ["web.icon", "同源"],
-      "vars": [{ "name": "hash", "label": "图标 MD5", "placeholder": "d41d8cd98f00b204e9800998ecf8427e", "example": "d41d8cd98f00b204e9800998ecf8427e" }],
+      "vars": [{ "name": "hash", "label": "图标 MD5", "placeholder": "c60ea375c39d1ab273c4d1bee717287a", "example": "c60ea375c39d1ab273c4d1bee717287a" }],
       "source": "DayDayMap 官方帮助文档",
       "risk": "recon"
     },
@@ -637,9 +674,9 @@
       "title": "证书序列号",
       "category": "证书与 TLS",
       "code": "cert.sn=\"{{sn}}\"",
-      "desc": "按证书序列号精确匹配，例：cert.sn=\"0A1B2C3D4E5F60718293A4B5C6D7E8F9\"（十六进制）。",
+      "desc": "按证书序列号精确匹配，官方示例 cert.sn=\"0ECDAB152D2161F7C843D25F3F00FCDE\"（十六进制）。",
       "tags": ["cert", "序列号"],
-      "vars": [{ "name": "sn", "label": "序列号", "placeholder": "0A1B2C3D4E5F60718293A4B5C6D7E8F9", "example": "0A1B2C3D4E5F60718293A4B5C6D7E8F9" }],
+      "vars": [{ "name": "sn", "label": "序列号", "placeholder": "0ECDAB152D2161F7C843D25F3F00FCDE", "example": "0ECDAB152D2161F7C843D25F3F00FCDE" }],
       "source": "DayDayMap 官方帮助文档",
       "risk": "recon"
     },
@@ -648,9 +685,9 @@
       "title": "证书 MD5",
       "category": "证书与 TLS",
       "code": "cert.md5=\"{{md5}}\"",
-      "desc": "按证书 MD5 值精确匹配，例：cert.md5=\"d41d8cd98f00b204e9800998ecf8427e\"。",
+      "desc": "按证书 MD5 值精确匹配，官方示例 cert.md5=\"0aeb8908c10b3bff4b920bdb199eb09a\"。",
       "tags": ["cert", "md5"],
-      "vars": [{ "name": "md5", "label": "证书 MD5", "placeholder": "d41d8cd98f00b204e9800998ecf8427e", "example": "d41d8cd98f00b204e9800998ecf8427e" }],
+      "vars": [{ "name": "md5", "label": "证书 MD5", "placeholder": "0aeb8908c10b3bff4b920bdb199eb09a", "example": "0aeb8908c10b3bff4b920bdb199eb09a" }],
       "source": "DayDayMap 官方帮助文档",
       "risk": "recon"
     },
@@ -731,6 +768,39 @@
       "desc": "筛选可能存在指定 CVE 漏洞的资产，官方示例 vul.cve=\"CVE-2023-44487\"。",
       "tags": ["vul.cve", "CVE"],
       "vars": [{ "name": "cve", "label": "CVE 编号", "placeholder": "CVE-2023-44487", "example": "CVE-2023-44487" }],
+      "source": "DayDayMap 官方帮助文档",
+      "risk": "recon"
+    },
+    {
+      "id": "ddm-vul-dvb",
+      "title": "按 DVB 漏洞筛选",
+      "category": "时间组织与漏洞",
+      "code": "vul.dvb=\"{{dvb}}\"",
+      "desc": "筛选可能存在指定 DVB 编号漏洞的资产，官方示例 vul.dvb=\"DVB-2021-2898\"；DVB 为 DayDayPoc 漏洞平台编号，不支持模糊匹配，兼容简写 dvb。",
+      "tags": ["vul.dvb", "DVB", "DayDayPoc"],
+      "vars": [{ "name": "dvb", "label": "DVB 编号", "placeholder": "DVB-2021-2898", "example": "DVB-2021-2898" }],
+      "source": "DayDayMap 官方帮助文档",
+      "risk": "recon"
+    },
+    {
+      "id": "ddm-api-credit",
+      "title": "API 调用与积分消耗",
+      "category": "接入与限制",
+      "code": "keyword={{query_base64}}",
+      "desc": "API 地址 POST /api/v1/raymap/search/all，请求头 api-key，查询语句放在 keyword 字段且值为查询语法的 base64 编码。语法检索 -1 积分/次；查看与导出 IPv4 数据 -1 分/条、IPv6 数据 -3 分/条，同一天内重复查看或导出已看过的数据只扣一次；优先扣每日积分（当天清零），再扣权益积分。",
+      "tags": ["API", "积分", "base64"],
+      "vars": [{ "name": "query_base64", "label": "查询语法 base64", "placeholder": "（对查询语法做 base64 编码后的值）", "example": "（对查询语法做 base64 编码后的值）" }],
+      "source": "DayDayMap 官方帮助文档",
+      "risk": "recon"
+    },
+    {
+      "id": "ddm-api-paging",
+      "title": "分页与可见上限",
+      "category": "接入与限制",
+      "code": "domain=\"{{domain}}\"",
+      "desc": "API 使用 page（页码）与 page_size（每页条数，最大 10000 条/页）分页；平台最多只能查看前 1 万条数据，超出会返回错误码 2005。低等级会员查看 IPv6 数据会打码，非 plus 用户违规资产统一打码。",
+      "tags": ["分页", "上限", "会员"],
+      "vars": [{ "name": "domain", "label": "域名", "placeholder": "example.com", "example": "example.com" }],
       "source": "DayDayMap 官方帮助文档",
       "risk": "recon"
     },

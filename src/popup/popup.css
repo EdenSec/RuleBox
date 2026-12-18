@@ -1522,17 +1522,33 @@ body.is-fluid {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 4px 8px;
   padding: 3px 5px 3px 9px;
   border-bottom: 1px solid var(--rb-border);
   background: var(--rb-bg-elev);
 }
 
 .rb-ai-code-lang {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-family: var(--rb-mono);
   font-size: 10px;
   color: var(--rb-fg-subtle);
   text-transform: lowercase;
+}
+
+.rb-ai-code-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 4px;
+  flex: 0 0 auto;
+  margin-left: auto;
 }
 
 .rb-ai-code pre {

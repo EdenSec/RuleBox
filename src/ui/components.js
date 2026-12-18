@@ -226,6 +226,11 @@ export function itemCard(item, options = {}) {
   if (showRisk) meta.appendChild(riskBadge(item.risk));
   if (item.custom) meta.appendChild(badge('自定义', 'warn'));
   if (item.vars?.length) meta.appendChild(badge(`变量 ${item.vars.length}`, 'warn'));
+  if (item.needsConfirm) {
+    const confirm = badge('需在平台确认', 'warn');
+    confirm.title = '该条目的字段或运算符尚未在官方文档 / 语法技能中核实，使用前请到平台确认';
+    meta.appendChild(confirm);
+  }
 
   // 「存为文件」只在条目标注了建议文件名（item.file）时出现，如 WebShell 样本
   const downloadButton = onDownload && item.file

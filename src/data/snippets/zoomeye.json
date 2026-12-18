@@ -2,7 +2,7 @@
   "platform": "zoomeye",
   "version": 1,
   "categories": ["运算符与匹配", "基础字段", "地理信息", "指纹与组件", "HTTP 指纹", "证书与 TLS", "时间与资产状态", "哈希与漏洞", "组合查询", "攻防场景"],
-  "notice": "ZoomEye 官方已改版为 = 等号语法（= 模糊 / == 精确），本库全部按官方最新语法维护；旧版 site: 冒号语法不再推荐。",
+  "notice": "ZoomEye 官方已改版为等号语法（= 模糊 / == 精确），本库按官方文档核实内容维护；标「需在平台确认」的条目未在官方文档中核实。查询字符串建议用双引号包裹，值内含引号或括号时用反斜杠转义；after / before 必须与其他过滤器组合使用；port 不支持同时查询多个端口；API v2 单页最多 10000 条，http.body、header_hash 等字段需专业版或商业版权限。",
   "items": [
     {
       "id": "zoomeye-op-fuzzy",
@@ -125,6 +125,7 @@
     },
     {
       "id": "zoomeye-is-ipv6",
+      "needsConfirm": true,
       "title": "IPv6 / IPv4 资产筛选",
       "category": "基础字段",
       "code": "is_ipv6={{value}}",
@@ -169,6 +170,7 @@
     },
     {
       "id": "zoomeye-is-domain",
+      "needsConfirm": true,
       "title": "域名资产筛选",
       "category": "基础字段",
       "code": "is_domain={{value}}",
@@ -249,9 +251,9 @@
       "title": "按省 / 州筛选",
       "category": "地理信息",
       "code": "subdivisions=\"{{region}}\"",
-      "desc": "按一级行政区筛选，官方示例 subdivisions=\"beijing\"，需输入英文。",
+      "desc": "按一级行政区筛选，中国省份支持中文及英文，官方示例 subdivisions=\"beijing\"、subdivisions=\"北京\"。",
       "tags": ["subdivisions", "行政区"],
-      "vars": [{ "name": "region", "label": "行政区英文名", "placeholder": "beijing", "example": "beijing" }],
+      "vars": [{ "name": "region", "label": "行政区（中英文均可）", "placeholder": "北京", "example": "北京" }],
       "source": "ZoomEye 官方最新语法",
       "risk": "recon"
     },
@@ -260,9 +262,9 @@
       "title": "按城市筛选",
       "category": "地理信息",
       "code": "city=\"{{city}}\"",
-      "desc": "按城市限定资产，官方示例 city=\"beijing\"，需输入英文。",
+      "desc": "按城市限定资产，中国城市支持中文及英文，官方示例 city=\"changsha\"、city=\"长沙\"。",
       "tags": ["city"],
-      "vars": [{ "name": "city", "label": "城市英文名", "placeholder": "beijing", "example": "beijing" }],
+      "vars": [{ "name": "city", "label": "城市名（中英文均可）", "placeholder": "长沙", "example": "长沙" }],
       "source": "ZoomEye 官方最新语法",
       "risk": "recon"
     },
@@ -534,7 +536,7 @@
       "id": "zoomeye-cert-alg",
       "title": "证书算法与公钥类型",
       "category": "证书与 TLS",
-      "code": "ssl.cert.alg=\"{{alg}}\" AND ssl.cert.pubkey.type=\"{{type}}\"",
+      "code": "ssl.cert.alg=\"{{alg}}\" && ssl.cert.pubkey.type=\"{{type}}\"",
       "desc": "按证书签名算法与公钥类型筛选，例如 SHA256-RSA 配 RSA；可用于排查仍在使用弱算法或过期密钥的资产。",
       "tags": ["ssl", "cert.alg", "pubkey"],
       "vars": [
@@ -548,8 +550,8 @@
       "id": "zoomeye-cipher",
       "title": "加密套件与 TLS 版本",
       "category": "证书与 TLS",
-      "code": "ssl.cipher.name=\"{{cipher}}\" AND ssl.version=\"{{version}}\"",
-      "desc": "按协商的加密套件与 TLS 版本筛选，官方字段还包括 ssl.cipher.bits、ssl.chain_count、ssl.cert.serial。",
+      "code": "ssl.cipher.name=\"{{cipher}}\" && ssl.version=\"{{version}}\"",
+      "desc": "按协商的加密套件与 TLS 版本筛选，官方字段还包括 ssl.cipher.bits、ssl.cipher.version、ssl.chain_count、ssl.cert.serial、ssl.cert.pubkey.rsa.bits、ssl.cert.pubkey.ecdsa.bits。",
       "tags": ["ssl", "cipher", "TLS"],
       "vars": [
         { "name": "cipher", "label": "加密套件", "placeholder": "TLS_AES_128_GCM_SHA256", "example": "TLS_AES_128_GCM_SHA256" },
@@ -588,6 +590,7 @@
     },
     {
       "id": "zoomeye-is-new",
+      "needsConfirm": true,
       "title": "新发现资产",
       "category": "时间与资产状态",
       "code": "is_new=true",
@@ -599,6 +602,7 @@
     },
     {
       "id": "zoomeye-is-changed",
+      "needsConfirm": true,
       "title": "变更资产",
       "category": "时间与资产状态",
       "code": "is_changed=true",
@@ -624,9 +628,9 @@
       "title": "favicon 哈希（MD5）",
       "category": "哈希与漏洞",
       "code": "iconhash=\"{{hash}}\"",
-      "desc": "iconhash 同样支持 MD5 形式的 favicon 哈希，例：iconhash=\"f3418a443e7d841097c714d69ec4b4b8\"。",
+      "desc": "iconhash 支持 MD5 形式的 favicon 哈希（32 位十六进制），官方示例 iconhash=\"f3418a443e7d841097c714d69ec4bcb8\"；不要与 MMH3 整数混用。",
       "tags": ["iconhash", "MD5"],
-      "vars": [{ "name": "hash", "label": "MD5 哈希", "placeholder": "f3418a443e7d841097c714d69ec4b4b8", "example": "f3418a443e7d841097c714d69ec4b4b8" }],
+      "vars": [{ "name": "hash", "label": "MD5 哈希", "placeholder": "f3418a443e7d841097c714d69ec4bcb8", "example": "f3418a443e7d841097c714d69ec4bcb8" }],
       "source": "ZoomEye 官方最新语法",
       "risk": "recon"
     },
@@ -657,6 +661,7 @@
     },
     {
       "id": "zoomeye-vul-cve",
+      "needsConfirm": true,
       "title": "按 CVE 筛选",
       "category": "哈希与漏洞",
       "code": "vul.cve=\"{{cve}}\"",
@@ -668,6 +673,7 @@
     },
     {
       "id": "zoomeye-is-bugbounty",
+      "needsConfirm": true,
       "title": "赏金计划资产",
       "category": "哈希与漏洞",
       "code": "is_bugbounty=true",
@@ -679,6 +685,7 @@
     },
     {
       "id": "zoomeye-bugbounty-source",
+      "needsConfirm": true,
       "title": "赏金平台来源",
       "category": "哈希与漏洞",
       "code": "bugbounty.source=\"{{source}}\"",
@@ -789,7 +796,55 @@
       "risk": "recon"
     },
     {
+      "id": "zoomeye-cert-chain",
+      "title": "证书链数量",
+      "category": "证书与 TLS",
+      "code": "ssl.chain_count={{count}}",
+      "desc": "按证书链计数筛选，官方示例 ssl.chain_count=3。",
+      "tags": ["ssl", "chain_count"],
+      "vars": [{ "name": "count", "label": "证书链数量", "placeholder": "3", "example": "3" }],
+      "source": "ZoomEye 官方最新语法",
+      "risk": "recon"
+    },
+    {
+      "id": "zoomeye-cert-pubkey-bits",
+      "title": "公钥位数",
+      "category": "证书与 TLS",
+      "code": "ssl.cert.pubkey.rsa.bits={{bits}}",
+      "desc": "按 RSA 公钥位数筛选，官方示例 ssl.cert.pubkey.rsa.bits=2048；ECDSA 公钥使用 ssl.cert.pubkey.ecdsa.bits=256。",
+      "tags": ["ssl", "pubkey", "位数"],
+      "vars": [{ "name": "bits", "label": "RSA 公钥位数", "placeholder": "2048", "example": "2048" }],
+      "source": "ZoomEye 官方最新语法",
+      "risk": "recon"
+    },
+    {
+      "id": "zoomeye-cert-serial",
+      "title": "证书序列号",
+      "category": "证书与 TLS",
+      "code": "ssl.cert.serial=\"{{serial}}\"",
+      "desc": "按证书序列号筛选，官方示例 ssl.cert.serial=\"18460192207935675900910674501\"。",
+      "tags": ["ssl", "serial"],
+      "vars": [{ "name": "serial", "label": "证书序列号", "placeholder": "0000000000000000000000000000", "example": "0000000000000000000000000000" }],
+      "source": "ZoomEye 官方最新语法",
+      "risk": "recon"
+    },
+    {
+      "id": "zoomeye-cipher-bits",
+      "title": "加密套件位数与版本",
+      "category": "证书与 TLS",
+      "code": "ssl.cipher.bits=\"{{bits}}\" && ssl.cipher.version=\"{{version}}\"",
+      "desc": "按加密套件位数与版本筛选，官方示例 ssl.cipher.bits=\"128\"、ssl.cipher.version=\"TLSv1.3\"。",
+      "tags": ["ssl", "cipher", "bits"],
+      "vars": [
+        { "name": "bits", "label": "加密套件位数", "placeholder": "128", "example": "128" },
+        { "name": "version", "label": "加密套件版本", "placeholder": "TLSv1.3", "example": "TLSv1.3" }
+      ],
+      "source": "ZoomEye 官方最新语法",
+      "risk": "recon"
+    },
+    {
       "id": "zoomeye-vul-org",
+      "needsConfirm": true,
       "title": "某组织受漏洞影响资产",
       "category": "攻防场景",
       "code": "org=\"{{org}}\" && vul.cve=\"{{cve}}\"",
