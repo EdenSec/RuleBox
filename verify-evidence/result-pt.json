@@ -1,0 +1,41 @@
+{
+  "tabId": 176835989,
+  "popupOpened": "opened",
+  "entry": {
+    "hidden": false,
+    "text": "当前网页可以整页翻译：原文保留，译文逐段对照",
+    "button": "翻译整页"
+  },
+  "popupClosedAfterInject": true,
+  "initial": {
+    "status": "完成，共翻译 8 处",
+    "count": 8,
+    "p1": "【译】Asset discovery is the first step of an authorized security assessment.",
+    "p2": "【译】Asset discovery is the first step of an authorized security assessment.",
+    "p3": "【译】Always confirm the scope in writing before touching any target.",
+    "p4": "【译】Keep raw responses so findings can be reproduced later.",
+    "p5": "",
+    "li1": "【译】Record timestamps for every request.",
+    "toolbar": true,
+    "mode": "对照"
+  },
+  "spaTranslation": "【译】This paragraph appears after translations finished and must be picked up by the observer.",
+  "replaceMode": {
+    "modeLabel": "替换",
+    "status": "已切换为替换原文",
+    "p1Text": "【译】Asset discovery is the first step of an authorized security assessment.",
+    "p1HasInserted": false,
+    "translatedCount": 0
+  },
+  "backToBilingual": {
+    "modeLabel": "对照",
+    "p1Text": "Asset discovery is the first step of an authorized security assessment.",
+    "translatedCount": 10
+  },
+  "afterClose": {
+    "toolbar": false,
+    "translations": 0,
+    "borderLeft": "0px",
+    "marginBottom": "0px"
+  }
+}

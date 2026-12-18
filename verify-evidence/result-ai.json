@@ -1,0 +1,37 @@
+{
+  "statusLong": {
+    "status": "本地假服务 · long",
+    "state": "ok",
+    "notice": ""
+  },
+  "longAnswer": {
+    "elapsedMs": 16694,
+    "length": 69,
+    "error": false,
+    "head": "模拟回答：请用一段话说明如何确认授权范围。·长回答分片·长回答分片·长回答分片·",
+    "tail": "分片·长回答分片·长回答分片·长回答分片"
+  },
+  "stallAnswer": {
+    "elapsedMs": 7364,
+    "error": true,
+    "text": "第一块"
+  },
+  "endpointUnconfirmed": {
+    "error": false,
+    "text": "",
+    "notice": "AI 档案「本地假服务」使用的是非内置供应商地址，请到设置页勾选「确认向该地址发送对话内容」。"
+  },
+  "endpointConfirmed": {
+    "error": false,
+    "text": "模拟回答：确认端点后重试。·长回答分片·长回答分片·长回答分片·长回答分片·长回答分片·长回答分片·长回答分片·长回答分片"
+  },
+  "onlineNotice": {
+    "hidden": false,
+    "text": "Google 翻译 会把待翻译文本发送到第三方翻译服务，请勿粘贴密钥、Cookie 等敏感内容；内置引擎完全在本机运行。",
+    "action": "改用内置"
+  },
+  "onlineNoticeAction": {
+    "engine": "local",
+    "hidden": true
+  }
+}

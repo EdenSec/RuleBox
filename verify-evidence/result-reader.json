@@ -1,0 +1,30 @@
+{
+  "pdfBeforeConfirm": {
+    "notice": {
+      "hidden": false,
+      "text": "\n    这个地址指向本机或内网（127.0.0.1:8811）。继续读取会把该地址的内容载入阅读页，内容只在本机解析，不会上传。\n    继续读取\n  ",
+      "action": "继续读取",
+      "status": "该地址位于本机或内网",
+      "meta": "等待确认"
+    },
+    "pdfRequests": 0
+  },
+  "pdfRequestsWhileWaiting": 0,
+  "pdfAfterConfirm": {
+    "total": "/ 1",
+    "meta": "1 页 · 解析与翻译都在本机完成",
+    "status": "正在翻译 1/1 段",
+    "pdfRequests": 1
+  },
+  "ocrCrossHost": {
+    "error": "出于安全考虑，不识别本机或内网地址的图片",
+    "ok": false
+  },
+  "ocrSameHost": {
+    "ok": true,
+    "value": {
+      "error": "图片读取失败（HTTP 404）",
+      "ok": false
+    }
+  }
+}

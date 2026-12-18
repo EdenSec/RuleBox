@@ -1,0 +1,7 @@
+{
+  "click": {
+    "result": "ok"
+  },
+  "targetCount": 5,
+  "noGesture": "error:`sidePanel.open()` may only be called in response to a user gesture."
+}

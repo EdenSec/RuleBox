@@ -1,0 +1,30 @@
+{
+  "shodanPage1": {
+    "status": "查询完成：Shodan 150 条",
+    "pagerHidden": false,
+    "nextDisabled": false,
+    "label": "上一页第 1 页下一页",
+    "cards": 1,
+    "groupText": "Shodan共 150 条example.comhttps://example.com/198.51.100.7:443 · nginxCN · 更新 2026-12-01T00:00:00.000000"
+  },
+  "shodanRequest1": "https://api.shodan.io/shodan/host/search?key=shodan-test-key&query=apache&page=1&minify=true",
+  "shodanPage2": {
+    "pagerHidden": false,
+    "nextDisabled": true,
+    "label": "上一页第 2 页下一页",
+    "cards": 1
+  },
+  "shodanRequest2": "https://api.shodan.io/shodan/host/search?key=shodan-test-key&query=apache&page=2&minify=true",
+  "authFetches": {
+    "same": "{\"ok\":true,\"path\":\"/api/same\"}",
+    "cross": "{\"ok\":true,\"path\":\"/api/cross\"}"
+  },
+  "cookieBefore": {
+    "authHidden": false,
+    "authValue": "same-host-token",
+    "rows": 2,
+    "hint": ""
+  },
+  "cookieCountBefore": 2,
+  "cookieRowsAfterChange": 3
+}

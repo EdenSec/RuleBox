@@ -1,0 +1,57 @@
+{
+  "tabShortcuts": {
+    "Alt+2": "payloads",
+    "Alt+3": "cyber",
+    "Alt+4": "ai",
+    "Alt+5": "translate",
+    "Alt+6": "tools",
+    "Alt+1": "snippets",
+    "Alt+K": "search-input",
+    "Ctrl+K(标签页)": ""
+  },
+  "sidePanelApi": "function",
+  "popupCtrlK": "search-input",
+  "sidePanelButton": {
+    "x": 306,
+    "y": 22.375,
+    "hidden": false
+  },
+  "sidePanelResult": "",
+  "popupClosed": true,
+  "targetsAfterSidePanel": [
+    "service_worker chrome-extension://apbcojkonkaeikhdeghbfphlillndeoo/src/background/service-worker.js",
+    "page chrome-extension://apbcojkonkaeikhdeghbfphlillndeoo/src/popup/popup.html?rbcontrol=1#rbcontrol",
+    "page about:blank",
+    "page chrome-extension://apbcojkonkaeikhdeghbfphlillndeoo/src/popup/popup.html",
+    "page http://localhost:8811/auth.html"
+  ],
+  "update": {
+    "checkResponse": {
+      "ok": true,
+      "latestVersion": "99.0.0",
+      "sourceId": "github",
+      "sourceLabel": "GitHub",
+      "pageUrl": "https://github.com/EdenSec/RuleBox",
+      "currentVersion": "2.11.9",
+      "hasUpdate": true,
+      "dismissedVersion": "",
+      "checkedAt": 1797595299632
+    },
+    "badge": "新",
+    "badgeColor": [
+      217,
+      48,
+      37,
+      255
+    ],
+    "banner": {
+      "hidden": false,
+      "text": "发现新版本 v99.0.0，当前 v2.11.9",
+      "link": "https://github.com/EdenSec/RuleBox"
+    },
+    "afterDismiss": {
+      "badge": "",
+      "bannerHidden": true
+    }
+  }
+}
