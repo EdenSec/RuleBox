@@ -2064,6 +2064,8 @@ function setCyberMode(multi) {
     if (button) button.setAttribute('aria-expanded', 'false');
   }
   updateCyberControls();
+  // 底部提示同时反映“单平台 / 已选 N 个平台”
+  renderFooter();
 }
 
 /** 单选下拉：选项标注是否已配置 Key，配置状态变化时才重建 */
@@ -2144,6 +2146,7 @@ function updateCyberProviderSelection(providerId, checked) {
     .filter((id) => state.cyber.providers.includes(id));
   persistCyberProviders();
   updateCyberControls();
+  renderFooter();
 }
 
 function persistCyberProviders() {
@@ -2182,8 +2185,13 @@ function updateCyberControls() {
 
   const modeButton = $('#cyber-mode-btn');
   if (modeButton) {
-    modeButton.textContent = state.cyber.multi ? '单选' : '多选';
+    // 按钮显示“当前状态”而不是“点击后会变成什么”：截图里有用户把「单选」误读成
+    // 只查了一个平台，实际两个平台都发了请求。改成状态文案后不再产生歧义。
+    modeButton.textContent = state.cyber.multi ? '多平台' : '单平台';
     modeButton.setAttribute('aria-pressed', String(state.cyber.multi));
+    modeButton.title = state.cyber.multi
+      ? '当前为多选：可同时查询多个平台，点击切换为单平台'
+      : '当前为单平台；点击切换为多选，可同时查询多个平台';
     modeButton.disabled = state.cyber.loading;
   }
 
@@ -5057,7 +5065,10 @@ function renderFooter() {
     count.textContent = state.cyber.loading
       ? '正在向所选平台发起查询…'
       : `聚合查询：已配置 ${configured} / ${SEARCH_PROVIDERS.length} 个平台`;
-    hint.textContent = 'Ctrl+Enter 查询 · 可多选平台';
+    // 提示跟随当前模式：单平台时不再写“可多选平台”，避免和顶部按钮状态对不上
+    hint.textContent = state.cyber.multi
+      ? `Ctrl+Enter 查询 · 已选 ${state.cyber.providers.length} 个平台`
+      : 'Ctrl+Enter 查询 · 单平台';
     return;
   }
 
