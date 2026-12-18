@@ -6,9 +6,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { AIError, requestAI } from '../src/core/ai-client.js';
+import { AIError, buildSystemPrompt, DEFAULT_SYSTEM_PROMPT, FORCED_RULES, requestAI } from '../src/core/ai-client.js';
 import { mergeSettings } from '../src/core/defaults.js';
 import { logger } from '../src/core/logger.js';
+
+test('只留标题、删去一条或改写正文时补齐底线要求，完整规则不重复', () => {
+  assert.equal(buildSystemPrompt({}), DEFAULT_SYSTEM_PROMPT);
+  for (const systemPrompt of [
+    '用简短中文回答',
+    DEFAULT_SYSTEM_PROMPT.split('\n').slice(0, -FORCED_RULES.length).join('\n'),
+    DEFAULT_SYSTEM_PROMPT.replace(FORCED_RULES[0], '已改写的内容'),
+    DEFAULT_SYSTEM_PROMPT.replace(FORCED_RULES[1], ''),
+    DEFAULT_SYSTEM_PROMPT.replaceAll('\n', '\r\n')
+  ]) {
+    const lines = buildSystemPrompt({ ai: { systemPrompt } }).split('\n');
+    for (const rule of FORCED_RULES) assert.equal(lines.filter((line) => line === rule).length, 1);
+  }
+});
 
 function installEnvironment() {
   const store = new Map();
