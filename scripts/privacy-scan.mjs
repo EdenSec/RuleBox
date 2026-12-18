@@ -60,7 +60,8 @@ const VENDOR = [
 ];
 const REQUIRED = ['manifest.json', 'LICENSE', ...VENDOR, 'icons/icon16.png', 'icons/icon32.png',
   'icons/icon48.png', 'icons/icon128.png', 'src/options/options.html', 'src/reader/reader.html',
-  'src/popup/popup.html', 'src/offscreen/ocr.html', 'src/background/service-worker.js', 'src/data/index.json'];
+  'src/popup/popup.html', 'src/offscreen/ocr.html', 'src/background/service-worker.js', 'src/data/index.json',
+  'skills/rulebox-platform-guide/references/catalog.json'];
 
 export function isRuntimeFile(path) {
   if (PRIVATE_FILE.test(path)) return false;

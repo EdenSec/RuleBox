@@ -1,0 +1,402 @@
+{
+  "schemaVersion": 1,
+  "reviewedOn": "2026-12-18",
+  "platforms": {
+    "fofa": {
+      "name": "FOFA",
+      "aliases": ["FOFA"],
+      "portal": "https://fofa.info/"
+    },
+    "hunter": {
+      "name": "Hunter 鹰图",
+      "aliases": ["Hunter", "鹰图", "奇安信鹰图", "奇安信 Hunter"],
+      "portal": "https://hunter.qianxin.com/"
+    },
+    "quake": {
+      "name": "360 Quake",
+      "aliases": ["Quake", "360Quake", "360 Quake"],
+      "portal": "https://quake.360.net/quake/#/help"
+    },
+    "zoomeye": {
+      "name": "ZoomEye",
+      "aliases": ["ZoomEye", "钟馗之眼"],
+      "portal": "https://www.zoomeye.ai/help"
+    },
+    "shodan": {
+      "name": "Shodan",
+      "aliases": ["Shodan"],
+      "portal": "https://help.shodan.io/"
+    },
+    "zerozone": {
+      "name": "0.zone",
+      "aliases": ["0.zone", "零零信安", "零零零信安", "zerozone"],
+      "portal": "https://0.zone/"
+    },
+    "daydaymap": {
+      "name": "DayDayMap",
+      "aliases": ["DayDayMap", "Day Day Map"],
+      "portal": "https://www.daydaymap.com/help/document?type=guide-method"
+    },
+    "baidu": {
+      "name": "百度搜索",
+      "aliases": ["百度", "Baidu"],
+      "portal": "https://www.baidu.com/search/page_feature.htm"
+    },
+    "google": {
+      "name": "Google 搜索",
+      "aliases": ["谷歌", "Google"],
+      "portal": "https://support.google.com/websearch/answer/2466433?hl=zh-Hans"
+    }
+  },
+  "sources": {
+    "fofa-plans": [
+      "FOFA · 套餐权益（英文站）",
+      "https://en.fofa.info/vip"
+    ],
+    "hunter-about": [
+      "奇安信 · 鹰图产品介绍",
+      "https://www.qianxin.com/product/detail/pid/446"
+    ],
+    "quake-about": [
+      "360 Quake · 平台介绍",
+      "https://quake.360.net/quake/"
+    ],
+    "zoomeye-help": [
+      "ZoomEye · Help Center",
+      "https://www.zoomeye.ai/help"
+    ],
+    "shodan-basics": [
+      "Shodan · Search Query Fundamentals",
+      "https://help.shodan.io/the-basics/search-query-fundamentals"
+    ],
+    "shodan-time": [
+      "Shodan · Data Timeframes",
+      "https://help.shodan.io/mastery/data_timeline"
+    ],
+    "shodan-formats": [
+      "Shodan · Navigating the Website",
+      "https://help.shodan.io/the-basics/navigating-the-website"
+    ],
+    "zerozone-project": [
+      "0.zone · 项目中心与团队协作",
+      "https://0.zone/article/20240321"
+    ],
+    "daydaymap-plans": [
+      "DayDayMap · 会员中心",
+      "https://www.daydaymap.com/member/center"
+    ],
+    "baidu-help": [
+      "百度 · 网页搜索帮助",
+      "https://www.baidu.com/search/page_feature.htm"
+    ],
+    "google-help": [
+      "Google · 优化搜索范围",
+      "https://support.google.com/websearch/answer/2466433?hl=zh-Hans"
+    ]
+  },
+  "records": [
+    {
+      "id": "fofa-match",
+      "platform": "fofa",
+      "title": "匹配与完全匹配",
+      "terms": ["匹配", "模糊", "精确", "精准", "包含", "等号", "相等", "=", "==", "exact", "fuzzy"],
+      "answer": "摘录将 = 称为匹配、== 称为完全匹配。完全匹配强调值整体相等。不能据此断言所有字段都支持两种比较，也不能推断大小写规则。",
+      "lines": "1030–1033"
+    },
+    {
+      "id": "fofa-empty",
+      "platform": "fofa",
+      "title": "空值与缺失",
+      "terms": ["空值", "为空", "缺失", "不存在", "空字符串", "非空", "null", "empty", "missing"],
+      "answer": "摘录将普通空值比较的范围写成“字段缺失或值为空”，完全匹配空值则要求字段存在。整理自有台账时请保留缺失、空值和非空三种状态。",
+      "lines": "1030–1033、1038–1039"
+    },
+    {
+      "id": "fofa-logic",
+      "platform": "fofa",
+      "title": "与、或及分组",
+      "terms": ["逻辑", "与或", "括号", "分组", "运算符", "连接符", "优先级", "&&", "||", "parentheses", "grouping", "优先顺序"],
+      "answer": "&& 表示条件都成立，|| 表示至少一项成立。括号内先计算。材料没有给出全部运算符的优先级表。",
+      "lines": "1027、1034–1037、1042–1043"
+    },
+    {
+      "id": "fofa-paging",
+      "platform": "fofa",
+      "title": "总数和页码",
+      "terms": ["页码", "翻页", "分页", "page", "size", "数量", "总数", "总量", "条数", "pagination"],
+      "answer": "所摘响应中 size 指匹配总量，page 指当前页码。请区分返回体里的总量、单页实际条数和请求中的分页选项。",
+      "lines": "71–74、319–320、963–964"
+    },
+    {
+      "id": "fofa-timestamp",
+      "platform": "fofa",
+      "title": "最后更新时间",
+      "terms": ["更新时间", "时间戳", "lastupdatetime", "最近更新", "timestamp"],
+      "answer": "lastupdatetime 在返回字段表中标为 FOFA 最后更新时间。这个时间描述平台记录，不能据此确定资产的创建或上线时间。",
+      "lines": "252–255"
+    },
+    {
+      "id": "fofa-quota",
+      "platform": "fofa",
+      "title": "查询额度与结果额度",
+      "terms": ["额度", "积分", "权益", "会员", "套餐", "配额", "限额", "quota", "credits"],
+      "answer": "英文站将查询额度、每月结果量和可用语法范围分开列出。它们对应不同的限制。实际权益需核对账号所属站点及当前套餐。",
+      "source": "fofa-plans"
+    },
+    {
+      "id": "hunter-match",
+      "platform": "hunter",
+      "title": "模糊与精确匹配",
+      "terms": ["匹配", "模糊", "精确", "精准", "包含", "等号", "相等", "=", "==", "exact", "fuzzy"],
+      "answer": "摘录把 = 解释为包含关键词，把 == 解释为值整体相同。前者允许出现其他内容，后者要求完整相等。",
+      "lines": "2076–2081、3032–3034"
+    },
+    {
+      "id": "hunter-exclude",
+      "platform": "hunter",
+      "title": "两类排除的区别",
+      "terms": ["模糊剔除", "精确剔除", "排除", "不等于", "不包含", "!=", "!=="],
+      "answer": "在两处说明中，模糊剔除和精确剔除的收录范围不同。后段将前者描述为排除包含关系，后者描述为排除整值相等。缺失值的处理没有完整定义。",
+      "lines": "2082–2087、3035–3038"
+    },
+    {
+      "id": "hunter-logic",
+      "platform": "hunter",
+      "title": "逻辑连接与分组",
+      "terms": ["逻辑", "与或", "括号", "分组", "运算符", "连接符", "优先级", "&&", "||", "parentheses", "grouping", "优先顺序"],
+      "answer": "摘录将 && 和 || 分别解释为逻辑与、逻辑或，并注明括号内优先。文中的 AND、OR 是含义说明，不能仅凭这段断言英文写法可直接替换。",
+      "lines": "2084–2087、3039–3042"
+    },
+    {
+      "id": "hunter-limits",
+      "platform": "hunter",
+      "title": "账户限制字段的缺省含义",
+      "terms": ["限制", "缺省", "限额", "账户", "企业账号", "子账号", "-1"],
+      "answer": "账户响应示例把部分限制字段缺省或取值为 -1 解释为无相应限制。该说明只针对示例所在的账户响应，不能泛化到其他数值字段。",
+      "lines": "2400、2807、2825"
+    },
+    {
+      "id": "hunter-about",
+      "platform": "hunter",
+      "title": "鹰图和 Hunter",
+      "terms": ["平台介绍", "产品介绍", "鹰图是什么", "平台名称", "hunter 是什么", "hunter是什么", "什么是hunter", "什么是 hunter"],
+      "answer": "奇安信产品页把鹰图称为 Hunter。它把多种观测和归属信息关联展示。归属线索仍需结合自有台账确认。",
+      "source": "hunter-about"
+    },
+    {
+      "id": "quake-quotes",
+      "platform": "quake",
+      "title": "中文和含空格的短语",
+      "terms": ["引号", "双引号", "空格", "中文", "短语", "半角", "分词", "quotes", "quotation", "phrase"],
+      "answer": "摘录建议用英文半角双引号界定中文内容或带空格的完整字符串。引号用于标出文本范围，不能据此推断比较时是否区分大小写。",
+      "lines": "3473–3478"
+    },
+    {
+      "id": "quake-dsl",
+      "platform": "quake",
+      "title": "DSL 和返回字段",
+      "terms": ["dsl", "查询语言", "字段说明", "返回字段", "数据模式"],
+      "answer": "DSL 指平台定义的查询语言。语法说明中的字段、支持的数据模式与接口响应表各有用途。仅出现在响应中的属性不能直接视为检索条件。",
+      "lines": "3522、3859–3860、3891–3893"
+    },
+    {
+      "id": "quake-time",
+      "platform": "quake",
+      "title": "接口时间与本地时间",
+      "terms": ["时间", "时区", "utc", "开始时间", "结束时间", "时间格式", "时间范围", "timeframe", "time window", "时效"],
+      "answer": "摘录中起止时间以 UTC 为准。对照本地报表时先核对时区，例如 UTC 的 00 时对应北京时间 08 时。该说明没有规定网页界面的时区。",
+      "lines": "3885–3886、4133–4134"
+    },
+    {
+      "id": "quake-counts",
+      "platform": "quake",
+      "title": "响应状态和总数",
+      "terms": ["响应码", "返回码", "total_count", "总数", "总量", "条数", "message", "code"],
+      "answer": "摘录的示例将 code、message 用作响应状态和说明，total_count 表示资产总数。总数为零与请求失败是两个不同状态。",
+      "lines": "3891–3893"
+    },
+    {
+      "id": "quake-dedupe",
+      "platform": "quake",
+      "title": "聚合与去重",
+      "terms": ["聚合", "导出", "重复", "去重", "主机数据", "统计口径", "deduplication"],
+      "answer": "帮助摘录区分按主机聚合与按导出字段去重。前者改变统计单位，后者按所选列合并重复记录，两个总数可能不同。",
+      "lines": "5189–5193"
+    },
+    {
+      "id": "quake-about",
+      "platform": "quake",
+      "title": "平台的观测数据",
+      "terms": ["平台介绍", "产品介绍", "资产态势", "观测数据", "quake 是什么", "quake是什么", "什么是quake", "什么是 quake"],
+      "answer": "360 Quake 提供测绘数据的查询、可视化与分布分析。自有资产的观测记录需要结合采集时间理解。",
+      "source": "quake-about"
+    },
+    {
+      "id": "zoomeye-match",
+      "platform": "zoomeye",
+      "title": "精确匹配与大小写",
+      "terms": ["精确", "精准", "匹配", "严格", "大小写", "等号", "==", "case sensitive", "exact", "双等号"],
+      "answer": "ZoomEye 帮助将 == 定义为精确匹配，并明确区分大小写。不能把这一约束套用到其他平台。",
+      "lines": "5554",
+      "source": "zoomeye-help"
+    },
+    {
+      "id": "zoomeye-logic",
+      "platform": "zoomeye",
+      "title": "网页标签与逻辑符号",
+      "terms": ["new", "逻辑", "与或", "运算符", "连接符", "优先级", "分组", "括号", "&&", "||", "parentheses", "grouping", "优先顺序", "new&&", "new||"],
+      "answer": "复制的表格里多处出现粘连的 new 字样。按说明栏，&& 是逻辑与、|| 是逻辑或，括号表示优先处理。new 没有被定义为运算符。",
+      "lines": "5556–5573"
+    },
+    {
+      "id": "zoomeye-quota",
+      "platform": "zoomeye",
+      "title": "会员权益和积分",
+      "terms": ["额度", "积分", "权益", "会员", "套餐", "配额", "限额", "quota", "credits"],
+      "answer": "官方帮助将免费用量、订阅和积分分别说明。某个功能能否使用还与账号权益有关，不能由语法是否正确推断。",
+      "source": "zoomeye-help"
+    },
+    {
+      "id": "shodan-banner",
+      "platform": "shodan",
+      "title": "Banner 和 data",
+      "terms": ["banner", "data", "数据单元", "原始数据", "默认搜索", "默认字段", "banners"],
+      "answer": "Banner 是一次服务观测的结构化记录，data 是其中的内容属性。官方基础说明指出，默认文本匹配只针对 data，并非逐个匹配记录的全部属性。",
+      "lines": "5698–5701",
+      "source": "shodan-basics"
+    },
+    {
+      "id": "shodan-quotes",
+      "platform": "shodan",
+      "title": "含空格的值",
+      "terms": ["空格", "引号", "双引号", "短语", "quotes", "quotation", "phrase"],
+      "answer": "官方基础说明要求在值含空格时用引号把它作为整体。引号用于界定值，并不单独表达匹配精度。",
+      "source": "shodan-basics"
+    },
+    {
+      "id": "shodan-time",
+      "platform": "shodan",
+      "title": "搜索、历史和监控的时间窗口",
+      "terms": ["历史", "时效", "多少天", "时间", "更新", "监控", "monitor", "周期", "保留多久", "数据范围", "timeframe", "time window"],
+      "answer": "官方说明将主搜索、历史记录和 Monitor 面板分开。主搜索采用近 30 天内的最近记录，历史查询最长回溯 90 天且有条数上限，Monitor 面板看近 48 小时。三者的统计结果不能直接比较。",
+      "source": "shodan-time"
+    },
+    {
+      "id": "shodan-formats",
+      "platform": "shodan",
+      "title": "数据文件和导出格式",
+      "terms": ["导出", "格式", "文件", "json", "jsonl", "csv", "xml", "元数据", "format", "export"],
+      "answer": "网站提供 JSON、CSV 和 XML 导出。JSON 文件每行是一条含元数据的完整 Banner，读取时要按行处理，不能假设整个文件是一个数组。",
+      "lines": "5783–5799、5849、6185–6201、6251",
+      "source": "shodan-formats"
+    },
+    {
+      "id": "zerozone-sort",
+      "platform": "zerozone",
+      "title": "更新时间与入库时间",
+      "terms": ["时间", "更新", "入库", "录入", "时间戳", "排序", "timestamp_sort", "timestamp_update_sort", "explore_timestamp_sort", "排序含义"],
+      "answer": "两处接口表对 timestamp_sort 的解释不同，一处写更新时间，另一处写入库时间。需要先确定对应的接口表，不能给同名参数一个跨接口的固定解释。",
+      "lines": "6580–6581、6851–6852"
+    },
+    {
+      "id": "zerozone-counts",
+      "platform": "zerozone",
+      "title": "页容量和总量",
+      "terms": ["分页", "每页", "页码", "数量", "总数", "总量", "条数", "pagesize", "total", "next", "页容量"],
+      "answer": "摘录的返回参数表中 pagesize 是每页容量，total 是匹配总量，next 是续页标识。三者不能互换，续页标识也不能当作时间字段。",
+      "lines": "6588–6590"
+    },
+    {
+      "id": "zerozone-projects",
+      "platform": "zerozone",
+      "title": "项目中心的管理对象",
+      "terms": ["项目中心", "协作", "项目组", "订阅", "处置", "报告"],
+      "answer": "项目中心可以汇集多条订阅和单条数据，供参与者协作处置及导出报告。报告可能含操作记录，共享前应复核可见范围。",
+      "source": "zerozone-project"
+    },
+    {
+      "id": "daydaymap-match",
+      "platform": "daydaymap",
+      "title": "匹配精度取决于字段",
+      "terms": ["模糊", "精确", "精准", "匹配", "等号", "包含", "=", "==", "exact", "fuzzy"],
+      "answer": "摘录要求先看字段表的“模糊匹配”列。支持模糊的字段中 = 表示包含、== 表示精确。不支持模糊的字段中 = 本身就是精确匹配。",
+      "lines": "8994、9348–9355"
+    },
+    {
+      "id": "daydaymap-quotes",
+      "platform": "daydaymap",
+      "title": "字符串与大小写",
+      "terms": ["引号", "双引号", "空格", "字符串", "大小写", "半角", "quotes", "quotation", "phrase"],
+      "answer": "摘录要求用英文半角双引号标出字符串，并写明字符串比较不区分大小写。不要把其他平台的精确匹配规则套进来。",
+      "lines": "8991–8992"
+    },
+    {
+      "id": "daydaymap-logic",
+      "platform": "daydaymap",
+      "title": "逻辑连接与分组",
+      "terms": ["逻辑", "与或", "括号", "分组", "运算符", "连接符", "优先级", "&&", "||", "parentheses", "grouping", "优先顺序"],
+      "answer": "摘录中 && 表示逻辑与，|| 表示逻辑或。括号内优先处理。",
+      "lines": "9352–9353"
+    },
+    {
+      "id": "daydaymap-counts",
+      "platform": "daydaymap",
+      "title": "页码、页容量与更新时间",
+      "terms": ["翻页", "分页", "页码", "每页", "时间戳", "更新时间", "page", "page_size", "time_stamp", "页容量"],
+      "answer": "page 表示第几页，page_size 表示每页条数。time_stamp 在返回字段表中表示资产更新时间。旧文档给出的数量上限未经当前套餐核验。",
+      "lines": "8762–8767、8904"
+    },
+    {
+      "id": "daydaymap-quota",
+      "platform": "daydaymap",
+      "title": "会员与积分",
+      "terms": ["额度", "积分", "权益", "会员", "套餐", "配额", "限额", "quota", "credits"],
+      "answer": "会员中心分别列出会员权益和积分扣除说明，部分跨等级体验有次数限制。原摘录各节更新时间不同，实际扣除标准请以当前权益页为准。",
+      "lines": "8914–8921",
+      "source": "daydaymap-plans"
+    },
+    {
+      "id": "baidu-quotes",
+      "platform": "baidu",
+      "title": "双引号与书名号",
+      "terms": ["引号", "双引号", "书名号", "短语", "分词", "精确", "匹配", "quotes", "quotation", "phrase"],
+      "answer": "百度帮助说明双引号可避免短语拆分。中文书名号也能保留完整词组，并且书名号本身参与匹配，适合区分作品名与普通词。",
+      "lines": "9380–9381、9389、9408、9412",
+      "source": "baidu-help"
+    },
+    {
+      "id": "baidu-logic",
+      "platform": "baidu",
+      "title": "空格和竖线",
+      "terms": ["逻辑", "与或", "空格", "竖线", "运算符", "parentheses", "grouping", "优先顺序"],
+      "answer": "材料把词间空格描述为同时包含，把半角竖线描述为满足任一项。尚未核对所有网页搜索版本的行为。",
+      "lines": "9384、9410–9411"
+    },
+    {
+      "id": "google-quotes",
+      "platform": "google",
+      "title": "精确短语与排除词",
+      "terms": ["引号", "双引号", "短语", "精确", "减号", "排除", "匹配", "quotes", "quotation", "phrase"],
+      "answer": "Google 搜索用英文半角双引号表示精确字词或短语，用紧贴字词的减号表示排除。材料中排版成弯引号或减号后留空格的示例不能照搬。",
+      "lines": "9539–9540、9595",
+      "source": "google-help"
+    },
+    {
+      "id": "google-time",
+      "platform": "google",
+      "title": "日期范围的含义",
+      "terms": ["日期", "时间", "更新", "after", "before", "时间范围", "timeframe", "time window", "时效"],
+      "answer": "Google 搜索帮助将 before 和 after 解释为按文档最后更新时间限定范围。它们不表示网页首次发布或被收录的时间。",
+      "source": "google-help"
+    },
+    {
+      "id": "google-spacing",
+      "platform": "google",
+      "title": "标点与空格",
+      "terms": ["空格", "半角", "标点", "冒号", "运算符", "space", "spacing"],
+      "answer": "Google 帮助提醒，运算符和后续字词之间不能留空格。英文标点与网页排版中的全角标点也要区分。",
+      "lines": "9572",
+      "source": "google-help"
+    }
+  ]
+}
