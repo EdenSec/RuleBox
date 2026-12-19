@@ -142,7 +142,10 @@ export function buildGuardVerdict(analysis, meta = {}) {
   const brands = rawBrands.slice(0, 6).map((item) => ({
     id: String(item?.id || item?.brand?.id || ''),
     name: String(item?.name || item?.brand?.name || ''),
-    official: Boolean(item?.official)
+    official: Boolean(item?.official),
+    officialSites: Array.isArray(item?.officialSites)
+      ? item.officialSites.map((site) => String(site || '').trim()).filter(Boolean).slice(0, 2)
+      : []
   })).filter((item) => item.id || item.name);
   const rawAdvice = Array.isArray(analysis.advice) ? analysis.advice : [];
   return {

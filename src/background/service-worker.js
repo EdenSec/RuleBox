@@ -1596,12 +1596,24 @@ function prunePhishVerdicts() {
 async function syncTabWarning(tabId, verdict) {
   if (!chrome.scripting?.executeScript) return;
   const warn = shouldWarnVerdict(verdict);
+  const officialSites = [];
+  if (warn) {
+    for (const brand of Array.isArray(verdict.brands) ? verdict.brands : []) {
+      if (!brand || brand.official) continue;
+      for (const site of Array.isArray(brand.officialSites) ? brand.officialSites : []) {
+        const value = String(site || '').trim();
+        if (value && !officialSites.includes(value)) officialSites.push(value);
+      }
+      if (officialSites.length >= 2) break;
+    }
+  }
   const payload = warn
     ? {
       level: verdict.level,
       levelLabel: verdict.levelLabel,
       score: verdict.score,
       host: verdict.host,
+      officialSites: officialSites.slice(0, 2),
       hits: (Array.isArray(verdict.hits) ? verdict.hits : [])
         .slice(0, 3)
         .map((hit) => ({ title: String(hit?.title || ''), detail: String(hit?.detail || '') }))
@@ -1626,26 +1638,50 @@ function renderPhishWarning(payload) {
   if (!payload || !payload.level) return;
   const high = payload.level === 'high';
   const color = high ? '#b3261e' : '#8a5a00';
+  const host = String(payload.host || '');
   const root = document.createElement('div');
   root.id = HOST_ID;
-  root.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:2147483647;';
+  root.style.cssText = 'position:fixed;top:0;left:0;right:0;bottom:0;z-index:2147483647;pointer-events:none;';
   const shadow = root.attachShadow({ mode: 'open' });
   const css = [
     ':host { all: initial; }',
     '.bar { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;',
-    '  background: #ffffff; color: #1f2328; border-bottom: 2px solid ' + color + ';',
+    '  position: relative; z-index: 2; pointer-events: auto; background: #ffffff; color: #1f2328; border-bottom: 2px solid ' + color + ';',
     '  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12); padding: 10px 14px; display: flex; flex-wrap: wrap;',
     '  align-items: center; gap: 8px 12px; font-size: 13px; line-height: 1.5; box-sizing: border-box; }',
     '.main { flex: 1 1 260px; min-width: 0; }',
     '.title { color: ' + color + '; font-weight: 600; overflow-wrap: anywhere; }',
     '.detail { color: #4b5563; font-size: 12px; margin-top: 2px; overflow-wrap: anywhere; }',
     '.actions { display: flex; gap: 8px; flex-shrink: 0; }',
-    'button { font: inherit; cursor: pointer; border-radius: 6px; padding: 5px 10px;',
+    'button, a.btn { font: inherit; cursor: pointer; border-radius: 6px; padding: 5px 10px; display: inline-flex;',
+    '  align-items: center; justify-content: center; text-decoration: none; box-sizing: border-box;',
     '  border: 1px solid #d0d7de; background: #ffffff; color: #1f2328; white-space: nowrap; }',
-    'button.primary { border-color: ' + color + '; color: ' + color + '; }',
-    'button:hover { background: #f3f4f6; }',
+    'button.primary, a.btn.primary { border-color: ' + color + '; color: ' + color + '; }',
+    'button:hover, a.btn:hover { background: #f3f4f6; }',
+    'button.link { border-color: transparent; background: transparent; color: #57606a; padding-left: 4px; padding-right: 4px; }',
+    '.overlay { pointer-events: auto; position: absolute; inset: 0; z-index: 1; display: flex; align-items: center; justify-content: center;',
+    '  padding: 16px; box-sizing: border-box; background: rgba(15, 23, 42, 0.38);',
+    '  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }',
+    '.dialog { width: 100%; max-width: 440px; max-height: calc(100vh - 32px); overflow-y: auto; box-sizing: border-box;',
+    '  background: #ffffff; color: #1f2328; border-radius: 10px; border-top: 3px solid ' + color + ';',
+    '  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.24); padding: 18px 20px; font-size: 13px; line-height: 1.6; }',
+    '.dialog-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }',
+    '.dialog-title { font-size: 16px; font-weight: 600; color: ' + color + '; overflow-wrap: anywhere; }',
+    '.dialog-close { border: 1px solid transparent; background: transparent; color: #57606a; padding: 2px 8px; font-size: 13px; }',
+    '.summary { margin-top: 10px; font-size: 13px; color: #1f2328; overflow-wrap: anywhere; }',
+    '.summary strong { font-weight: 600; }',
+    '.hit-list { margin: 10px 0 0; padding: 0; list-style: none; border-top: 1px solid #eaeef2; }',
+    '.hit-list li { padding: 8px 0; border-bottom: 1px solid #eaeef2; overflow-wrap: anywhere; }',
+    '.hit-title { font-weight: 500; color: #1f2328; }',
+    '.hit-detail { color: #57606a; font-size: 12px; margin-top: 2px; overflow-wrap: anywhere; }',
+    '.official { margin-top: 12px; padding: 10px 12px; border: 1px solid #d0d7de; border-radius: 8px; overflow-wrap: anywhere; }',
+    '.official-label { color: #57606a; font-size: 12px; }',
+    '.official-list { margin-top: 4px; display: flex; flex-wrap: wrap; gap: 6px 12px; }',
+    '.official-list a { color: #0b57d0; text-decoration: underline; overflow-wrap: anywhere; }',
+    '.dialog-actions { margin-top: 14px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }',
     '@media (max-width: 640px) { .bar { padding: 8px 10px; } .actions { width: 100%; }',
-    '  .actions button { flex: 1 1 0; } }'
+    '  .actions button { flex: 1 1 0; } .dialog { padding: 16px; } .dialog-actions > button, .dialog-actions > a.btn { flex: 1 1 100%; }',
+    '  .dialog-actions > button.link { flex: 1 1 100%; } }'
   ].join('\n');
   let styleApplied = false;
   try {
@@ -1663,6 +1699,24 @@ function renderPhishWarning(payload) {
     style.textContent = css;
     shadow.appendChild(style);
   }
+  const trustHost = () => {
+    try {
+      chrome.runtime.sendMessage({ type: 'rb:phish-trust-host', host }, () => {
+        void chrome.runtime.lastError;
+        root.remove();
+      });
+    } catch {
+      root.remove();
+    }
+  };
+  const scoreText = String(Number(payload.score) || 0);
+  const levelLabel = String(payload.levelLabel || '');
+  const hits = Array.isArray(payload.hits) ? payload.hits : [];
+  const officialSites = (Array.isArray(payload.officialSites) ? payload.officialSites : [])
+    .map((site) => String(site || '').trim())
+    .filter((site) => /^[a-z0-9.-]+$/i.test(site))
+    .slice(0, 2);
+
   const bar = document.createElement('div');
   bar.className = 'bar';
   bar.setAttribute('role', 'alert');
@@ -1672,11 +1726,9 @@ function renderPhishWarning(payload) {
   const title = document.createElement('div');
   title.className = 'title';
   const prefix = high ? '疑似钓鱼或仿冒页面' : '网站存在可疑特征';
-  const host = String(payload.host || '');
   title.textContent = prefix + (host ? '：' + host : '')
-    + '（' + String(payload.levelLabel || '') + ' ' + String(Number(payload.score) || 0) + ' 分）';
+    + '（' + levelLabel + ' ' + scoreText + ' 分）';
   main.appendChild(title);
-  const hits = Array.isArray(payload.hits) ? payload.hits : [];
   if (hits.length) {
     const detail = document.createElement('div');
     detail.className = 'detail';
@@ -1692,16 +1744,7 @@ function renderPhishWarning(payload) {
   trustBtn.type = 'button';
   trustBtn.className = 'primary';
   trustBtn.textContent = '信任此站点并关闭';
-  trustBtn.addEventListener('click', () => {
-    try {
-      chrome.runtime.sendMessage({ type: 'rb:phish-trust-host', host }, () => {
-        void chrome.runtime.lastError;
-        root.remove();
-      });
-    } catch {
-      root.remove();
-    }
-  });
+  trustBtn.addEventListener('click', trustHost);
   const closeBtn = document.createElement('button');
   closeBtn.type = 'button';
   closeBtn.textContent = '关闭提示';
@@ -1709,6 +1752,109 @@ function renderPhishWarning(payload) {
   actions.append(trustBtn, closeBtn);
   bar.append(main, actions);
   shadow.appendChild(bar);
+
+  // 高度可疑时再弹出居中对话框，给出评分、命中原因与推荐官方入口
+  if (high) {
+    const overlay = document.createElement('div');
+    overlay.className = 'overlay';
+    const dialog = document.createElement('div');
+    dialog.className = 'dialog';
+    dialog.setAttribute('role', 'alertdialog');
+    dialog.setAttribute('aria-modal', 'true');
+    dialog.setAttribute('aria-label', '安全风险警告');
+
+    const head = document.createElement('div');
+    head.className = 'dialog-head';
+    const dialogTitle = document.createElement('div');
+    dialogTitle.className = 'dialog-title';
+    dialogTitle.textContent = '安全风险警告';
+    const dialogClose = document.createElement('button');
+    dialogClose.type = 'button';
+    dialogClose.className = 'dialog-close';
+    dialogClose.textContent = '关闭';
+    dialogClose.addEventListener('click', () => root.remove());
+    head.append(dialogTitle, dialogClose);
+
+    const summary = document.createElement('div');
+    summary.className = 'summary';
+    const siteLine = document.createElement('div');
+    siteLine.textContent = '当前网站：' + (host || '未知');
+    const riskLine = document.createElement('div');
+    const strong = document.createElement('strong');
+    strong.textContent = '风险评分：' + scoreText + ' / 100';
+    riskLine.append(strong, document.createTextNode('（' + levelLabel + '）· 检测时间：' + new Date().toLocaleString()));
+    summary.append(siteLine, riskLine);
+
+    dialog.append(head, summary);
+
+    if (hits.length) {
+      const list = document.createElement('ul');
+      list.className = 'hit-list';
+      for (const hit of hits) {
+        const item = document.createElement('li');
+        const hitTitle = document.createElement('div');
+        hitTitle.className = 'hit-title';
+        hitTitle.textContent = String(hit && hit.title ? hit.title : '');
+        item.appendChild(hitTitle);
+        const detailText = String(hit && hit.detail ? hit.detail : '');
+        if (detailText) {
+          const hitDetail = document.createElement('div');
+          hitDetail.className = 'hit-detail';
+          hitDetail.textContent = detailText;
+          item.appendChild(hitDetail);
+        }
+        list.appendChild(item);
+      }
+      dialog.appendChild(list);
+    }
+
+    if (officialSites.length) {
+      const official = document.createElement('div');
+      official.className = 'official';
+      const label = document.createElement('div');
+      label.className = 'official-label';
+      label.textContent = '推荐访问官方网站：';
+      const list = document.createElement('div');
+      list.className = 'official-list';
+      for (const site of officialSites) {
+        const link = document.createElement('a');
+        link.href = 'https://' + site;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.textContent = site;
+        list.appendChild(link);
+      }
+      official.append(label, list);
+      dialog.appendChild(official);
+    }
+
+    const dialogActions = document.createElement('div');
+    dialogActions.className = 'dialog-actions';
+    if (officialSites.length) {
+      const officialBtn = document.createElement('a');
+      officialBtn.className = 'btn primary';
+      officialBtn.href = 'https://' + officialSites[0];
+      officialBtn.target = '_blank';
+      officialBtn.rel = 'noopener noreferrer';
+      officialBtn.textContent = '前往官方网站';
+      dialogActions.appendChild(officialBtn);
+    }
+    const dialogTrust = document.createElement('button');
+    dialogTrust.type = 'button';
+    dialogTrust.className = 'link';
+    dialogTrust.textContent = '信任此站点并关闭';
+    dialogTrust.addEventListener('click', trustHost);
+    const dialogCloseBtn = document.createElement('button');
+    dialogCloseBtn.type = 'button';
+    dialogCloseBtn.textContent = '关闭提示';
+    dialogCloseBtn.addEventListener('click', () => root.remove());
+    dialogActions.append(dialogTrust, dialogCloseBtn);
+    dialog.appendChild(dialogActions);
+
+    overlay.appendChild(dialog);
+    shadow.appendChild(overlay);
+  }
+
   document.documentElement.appendChild(root);
 }
 

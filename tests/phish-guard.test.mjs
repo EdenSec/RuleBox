@@ -287,6 +287,61 @@ test('判定结果裁剪、告警等级与角标映射', () => {
   assert.equal(shouldWarnVerdict(null), false);
 });
 
+test('仿冒远程控制软件官网：根路径与官方下载页均判高危', () => {
+  const root = analyzeUrl('https://mobile-oray.example.test/');
+  assert.equal(root.ok, true);
+  assert.ok(hitIds(root).includes('brand-sunlogin'));
+  assert.ok(hitIds(root).includes('decorated-sunlogin'));
+  assert.equal(root.level, 'high');
+  const brand = root.brands.find((item) => item.id === 'sunlogin');
+  assert.ok(brand);
+  assert.equal(brand.official, false);
+  assert.ok(brand.officialSites.includes('sunlogin.oray.com'));
+
+  const page = analyzePageFeatures({
+    url: 'https://mobile-oray.example.test/',
+    title: '向日葵客户端_官方下载',
+    text: '向日葵远程控制客户端官方下载，支持远程协助、文件传输。'
+  });
+  const ids = hitIds(page);
+  assert.ok(ids.includes('page-brand'));
+  assert.ok(ids.includes('page-official-claim'));
+  assert.ok(ids.includes('page-brand-official-sunlogin'));
+  assert.equal(findHit(page, 'page-brand-official-sunlogin').weight, 30);
+  assert.equal(page.level, 'high');
+
+  const verdict = buildGuardVerdict(page, { host: 'mobile-oray.example.test' });
+  const sunlogin = verdict.brands.find((item) => item.id === 'sunlogin');
+  assert.deepEqual(sunlogin.officialSites, ['sunlogin.oray.com', 'oray.com']);
+  assert.equal(shouldWarnVerdict(verdict), true);
+});
+
+test('官方域名与内容平台教程不被判为仿冒官网', () => {
+  const official = analyzePageFeatures({
+    url: 'https://sunlogin.oray.com/download',
+    title: '向日葵客户端_官方下载',
+    text: '向日葵远程控制官方下载页面'
+  });
+  assert.equal(official.officialHost, true);
+  assert.ok(official.score < 30);
+  assert.equal(analyzeUrl('https://www.oray.com/').score, 0);
+
+  const article = analyzePageFeatures({
+    url: 'https://zhuanlan.zhihu.com/p/12345',
+    title: '向日葵远程控制官方下载安装教程',
+    text: '本文介绍从官网下载安装向日葵客户端的步骤。'
+  });
+  assert.equal(article.level, 'none');
+  assert.equal(hitIds(article).includes('page-brand-official-sunlogin'), false);
+
+  const blog = analyzePageFeatures({
+    url: 'https://blog.example.test/post/1',
+    title: '向日葵远程控制官方下载安装教程',
+    text: '从官网下载后按提示安装即可。'
+  });
+  assert.equal(blog.level, 'none');
+});
+
 test('设置默认开启自动检测并清洗可信站点白名单', () => {
   const defaults = mergeSettings({});
   assert.equal(defaults.features.autoPhishGuard, true);

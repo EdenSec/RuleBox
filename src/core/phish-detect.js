@@ -11,24 +11,31 @@
  * 需要下载路径/可执行文件/可疑后缀等上下文佐证后才计入品牌命中，避免误报。
  */
 export const BRANDS = [
-  { id: 'wps', name: 'WPS Office', official: ['wps.cn', 'wps.com', 'kingsoft.com'], keywords: ['wps', 'kingsoft'] },
-  { id: 'chrome', name: 'Google Chrome', official: ['google.com', 'chrome.com'], keywords: ['chrome', 'chromium'] },
-  { id: 'edge', name: 'Microsoft Edge', official: ['microsoft.com'], keywords: ['microsoft'], weakKeywords: ['edge'] },
-  { id: 'sogou', name: '搜狗输入法', official: ['sogou.com'], keywords: ['sogou', 'sogouinput'] },
-  { id: 'wechat', name: '微信 / 企业微信', official: ['qq.com', 'weixin.qq.com', 'wechat.com'], keywords: ['wechat', 'weixin'] },
+  { id: 'wps', name: 'WPS Office', official: ['wps.cn', 'wps.com', 'kingsoft.com'], keywords: ['wps', 'kingsoft'], aliases: ['WPS', '金山办公', '金山文档'] },
+  { id: 'chrome', name: 'Google Chrome', official: ['google.com', 'chrome.com'], keywords: ['chrome', 'chromium'], aliases: ['Chrome', '谷歌浏览器'] },
+  { id: 'edge', name: 'Microsoft Edge', official: ['microsoft.com'], keywords: ['microsoft'], weakKeywords: ['edge'], aliases: ['Edge浏览器'] },
+  { id: 'sogou', name: '搜狗输入法', official: ['sogou.com'], keywords: ['sogou', 'sogouinput'], aliases: ['搜狗'] },
+  { id: 'wechat', name: '微信 / 企业微信', official: ['qq.com', 'weixin.qq.com', 'wechat.com'], keywords: ['wechat', 'weixin'], aliases: ['企业微信', 'WeChat', 'WeCom'] },
   { id: 'qq', name: 'QQ', official: ['qq.com'], keywords: [], weakKeywords: ['qq'] },
-  { id: 'dingtalk', name: '钉钉', official: ['dingtalk.com', 'alibaba.com'], keywords: ['dingtalk'] },
+  { id: 'dingtalk', name: '钉钉', official: ['dingtalk.com', 'alibaba.com'], keywords: ['dingtalk'], aliases: ['DingTalk'] },
   { id: 'feishu', name: '飞书', official: ['feishu.cn', 'larksuite.com'], keywords: ['feishu'], weakKeywords: ['lark'] },
   { id: 'tencent', name: '腾讯会议 / 腾讯电脑管家', official: ['tencent.com', 'qq.com'], keywords: ['tencent'], weakKeywords: ['meeting'] },
-  { id: 'youdao', name: '有道翻译', official: ['youdao.com', '163.com'], keywords: ['youdao'], weakKeywords: ['dict'] },
+  { id: 'youdao', name: '有道翻译', official: ['youdao.com', '163.com'], keywords: ['youdao'], weakKeywords: ['dict'], aliases: ['网易有道'] },
   { id: 'xunlei', name: '迅雷', official: ['xunlei.com'], keywords: ['xunlei'] },
   { id: 'baidu', name: '百度网盘', official: ['baidu.com'], keywords: ['baidu'], weakKeywords: ['pan'] },
-  { id: 'aliyun', name: '阿里云盘', official: ['aliyundrive.com', 'alipan.com', 'aliyun.com'], keywords: ['aliyundrive', 'alipan', 'aliyun'] },
+  { id: 'aliyun', name: '阿里云盘', official: ['aliyundrive.com', 'alipan.com', 'aliyun.com'], keywords: ['aliyundrive', 'alipan', 'aliyun'], aliases: ['阿里云'] },
   { id: 'quark', name: '夸克', official: ['quark.cn'], keywords: ['quark'] },
-  { id: 'huorong', name: '火绒安全', official: ['huorong.cn'], keywords: ['huorong'] },
-  { id: '360', name: '360 安全', official: ['360.cn', '360.com', '360safe.com'], keywords: ['360safe'], weakKeywords: ['360'] },
+  { id: 'huorong', name: '火绒安全', official: ['huorong.cn'], keywords: ['huorong'], aliases: ['火绒'] },
+  { id: '360', name: '360 安全', official: ['360.cn', '360.com', '360safe.com'], keywords: ['360safe'], weakKeywords: ['360'], aliases: ['360安全卫士', '360杀毒', '360安全浏览器'] },
   { id: 'todesk', name: 'ToDesk', official: ['todesk.com', 'todesk.cn'], keywords: ['todesk'] },
-  { id: 'sunlogin', name: '向日葵远程控制', official: ['oray.com', 'sunlogin.oray.com'], keywords: ['sunlogin'], weakKeywords: ['oray'] },
+  { id: 'sunlogin', name: '向日葵远程控制', official: ['sunlogin.oray.com', 'oray.com'], keywords: ['sunlogin', 'oray'], aliases: ['向日葵', '向日葵客户端', '贝锐', '花生壳'] },
+  { id: 'anydesk', name: 'AnyDesk', official: ['anydesk.com'], keywords: ['anydesk'] },
+  { id: 'teamviewer', name: 'TeamViewer', official: ['teamviewer.com'], keywords: ['teamviewer'] },
+  { id: 'rustdesk', name: 'RustDesk', official: ['rustdesk.com'], keywords: ['rustdesk'] },
+  { id: 'sangfor', name: '深信服', official: ['sangfor.com.cn', 'sangfor.com'], keywords: ['sangfor'], aliases: ['深信服'] },
+  { id: 'yonyou', name: '用友', official: ['yonyou.com'], keywords: ['yonyou'], aliases: ['用友'] },
+  { id: 'kingdee', name: '金蝶', official: ['kingdee.com'], keywords: ['kingdee'], aliases: ['金蝶'] },
+  { id: 'chanjet', name: '畅捷通', official: ['chanjet.com'], keywords: ['chanjet'], aliases: ['畅捷通'] },
   { id: 'jinshan', name: '金山毒霸', official: ['ijinshan.com', 'kingsoft.com'], keywords: ['jinshan', 'duba'] },
   { id: 'capcut', name: '剪映', official: ['capcut.cn', 'capcut.com', 'jianying.com'], keywords: ['capcut', 'jianying'] },
   { id: 'douyin', name: '抖音', official: ['douyin.com'], keywords: ['douyin'] },
@@ -397,13 +404,18 @@ export function matchBrands(host, { allowWeak = false } = {}) {
   return matches;
 }
 
-/** 品牌词后追加了数字/年份或前后缀，例如 wps-2024、chrome-download、wpscn */
+const DECORATED_BRAND_SUFFIXES = new Set([
+  'cn', 'com', 'net', 'download', 'down', 'setup', 'install', 'pc', 'app', 'vip', 'pro', 'plus', 'free',
+  'mobile', 'wap', 'web', 'official', 'china', 'service', 'online', 'cloud', 'soft', 'client', 'safe', 'www'
+]);
+
+/** 品牌词后追加了数字/年份或前后缀，例如 wps-2024、chrome-download、wpscn、mobile-oray */
 function decoratedBrandToken(label, keyword) {
   if (label === keyword) return false;
   if (!label.includes(keyword)) return false;
   const rest = label.replace(keyword, '').replace(/[-_]/g, '');
-  // 去掉品牌词后只剩年份、版本号或常见下载词，说明是刻意拼出来的仿冒域名
-  return !rest || /^\d{2,4}$/.test(rest) || /^(?:cn|com|net|download|down|setup|install|pc|app|vip|pro|plus|free)$/.test(rest);
+  // 去掉品牌词后只剩年份、版本号或常见下载/前缀词，说明是刻意拼出来的仿冒域名
+  return !rest || /^\d{2,4}$/.test(rest) || DECORATED_BRAND_SUFFIXES.has(rest);
 }
 
 /** 把 0/o、1/l/i、5/s、rn/m 归一化后比较，用来识别常见混淆拼写 */
@@ -654,7 +666,7 @@ function analyzeDomain(url, rawInput, hits) {
           );
           brandIds.add(brand.id);
         }
-        pushHit(hits, `decorated-${brand.id}`, '品牌词拼接下载站特征', 16, `域名标签 ${segment} 由品牌词与下载/年份等词拼接而成`, 'brand');
+        pushHit(hits, `decorated-${brand.id}`, '品牌词拼接下载站特征', 22, `域名标签 ${segment} 由品牌词与前后缀、下载或年份等词拼接而成`, 'brand');
         break;
       }
     }
@@ -845,7 +857,12 @@ export function analyzeUrl(rawInput, { allowRedirectExpand = true } = {}) {
     host,
     resolvedFrom,
     redirect,
-    brands: brands.map((item) => ({ id: item.brand.id, name: item.brand.name, official: item.official })),
+    brands: brands.map((item) => ({
+      id: item.brand.id,
+      name: item.brand.name,
+      official: item.official,
+      officialSites: (item.brand.official || []).slice(0, 2)
+    })),
     officialHost: officialOnly,
     fileExt: ext,
     score,
@@ -879,8 +896,23 @@ function includesAsciiWord(text, word) {
   return text.toLowerCase().includes(String(word).toLowerCase());
 }
 
-/** 页面文本里的品牌识别：中文名直接匹配，英文按词边界匹配，generic 词与厂商词不参与 */
+/**
+ * 允许用户发布内容的平台：文章、教程里出现软件品牌名属于正常引用，
+ * 不能因为标题写了“某某官方下载教程”就按仿冒官网处理。
+ */
+const CONTENT_PLATFORMS = [
+  'zhihu.com', 'bilibili.com', 'weibo.com', 'csdn.net', 'jianshu.com', 'github.com', 'gitee.com',
+  'juejin.cn', 'segmentfault.com', 'cnblogs.com', '51cto.com', 'oschina.net', 'sohu.com', '163.com',
+  'toutiao.com', 'douyin.com', 'xiaohongshu.com', 'baidu.com', 'qq.com', 'wikipedia.org'
+];
+
+function isContentPlatform(host) {
+  return CONTENT_PLATFORMS.some((domain) => matchesHost(host, domain));
+}
+
+/** 页面文本里的品牌识别：中文名/别名直接匹配，英文按词边界匹配，generic 词与厂商词不参与 */
 function findPageBrand(combined) {
+  if (!combined) return null;
   const lowered = combined.toLowerCase();
   for (const brand of BRANDS) {
     const names = [];
@@ -889,20 +921,22 @@ function findPageBrand(combined) {
       if (trimmed) names.push(trimmed);
     }
     names.push(brand.name);
+    for (const alias of brand.aliases || []) names.push(alias);
     for (const name of names) {
-      if (name.length < 2) continue;
-      if (/[^\x00-\x7f]/.test(name)) {
-        if (lowered.includes(name.toLowerCase())) return brand;
-      } else if (includesAsciiWord(combined, name)) {
-        return brand;
+      const term = String(name || '').trim();
+      if (term.length < 2) continue;
+      if (/[^\x00-\x7f]/.test(term)) {
+        if (lowered.includes(term.toLowerCase())) return { brand, term };
+      } else if (includesAsciiWord(combined, term)) {
+        return { brand, term };
       }
     }
     for (const word of brand.keywords || []) {
       if (word.length < 4 || PAGE_BRAND_KEYWORD_SKIP.has(word.toLowerCase())) continue;
       if (/[^\x00-\x7f]/.test(word)) {
-        if (lowered.includes(word.toLowerCase())) return brand;
+        if (lowered.includes(word.toLowerCase())) return { brand, term: word };
       } else if (includesAsciiWord(combined, word)) {
-        return brand;
+        return { brand, term: word };
       }
     }
   }
@@ -941,13 +975,32 @@ export function analyzePageFeatures(features = {}) {
   const text = String(features.text || '').slice(0, 4000);
   const combined = `${title}\n${text}`;
 
-  if (!official) {
-    const brandInText = findPageBrand(combined);
-    if (brandInText) {
-      pushHit(hits, 'page-brand', `页面内容提及「${brandInText.name}」`, 22, '非官方域名的页面标题或正文使用品牌名称，可能是仿冒官网或下载页', 'page');
-    }
-    if (/官网|官方网站|官方下载|正版下载|唯一官网/.test(title)) {
-      pushHit(hits, 'page-official-claim', '页面自称官方网站', 14, '非品牌官方域名却以“官网”自居，需要进一步核对', 'page');
+  if (!official && !isContentPlatform(host)) {
+    const claimPattern = /官网|官方网站|官方下载|正版下载|唯一官网/;
+    const claimsOfficial = claimPattern.test(title);
+    const tutorialLike = /教程|怎么|如何|安装步骤|使用方法|使用说明|评测|对比|推荐|排行榜|哪个好|是什么|是什么意思|攻略/.test(title);
+    const urlBrandHit = hits.some((hit) => hit.category === 'brand');
+    // 非品牌域名上的教程/评测文章允许引用“官方下载”字样，但域名本身带品牌词时不豁免
+    if (!(tutorialLike && !urlBrandHit)) {
+      // 标题里的品牌名更能代表页面主题，优先识别
+      const brandMatch = findPageBrand(title) || findPageBrand(combined);
+      if (brandMatch) {
+        pushHit(hits, 'page-brand', `页面内容提及「${brandMatch.term}」`, 22, '非官方域名的页面标题或正文使用品牌名称，可能是仿冒官网或下载页', 'page');
+      }
+      if (claimsOfficial) {
+        pushHit(hits, 'page-official-claim', '页面自称官方网站', 14, '非品牌官方域名却以“官网”自居，需要进一步核对', 'page');
+      }
+      if (brandMatch && claimsOfficial) {
+        const officialSites = (brandMatch.brand.official || []).slice(0, 2).join(' / ');
+        pushHit(
+          hits,
+          `page-brand-official-${brandMatch.brand.id}`,
+          `非官方域名冒充「${brandMatch.brand.name}」官网`,
+          30,
+          `当前域名 ${host} 不在官方域名（${officialSites}）范围内，页面却以官方名义提供下载或服务`,
+          'page'
+        );
+      }
     }
   }
 
