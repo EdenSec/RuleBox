@@ -910,6 +910,23 @@ function isContentPlatform(host) {
   return CONTENT_PLATFORMS.some((domain) => matchesHost(host, domain));
 }
 
+/**
+ * 搜索引擎页面：标题和正文里出现的是用户搜索词以及各站点摘要，
+ * 内联脚本与超长查询参数也是搜索页常态，不能据此判断当前页面仿冒。
+ */
+const SEARCH_ENGINE_HOSTS = [
+  'bing.com', 'google.com', 'baidu.com', 'sogou.com', 'so.com', 'duckduckgo.com',
+  'yandex.com', 'yandex.ru', 'naver.com', 'yahoo.com', 'ecosia.org', 'startpage.com',
+  'search.brave.com', 'qwant.com', 'ask.com'
+];
+
+/** 是否为搜索引擎结果页或入口页所在主机 */
+export function isSearchEngineHost(host) {
+  const target = normalizeHost(host);
+  if (!target) return false;
+  return SEARCH_ENGINE_HOSTS.some((domain) => matchesHost(target, domain));
+}
+
 /** 页面文本里的品牌识别：中文名/别名直接匹配，英文按词边界匹配，generic 词与厂商词不参与 */
 function findPageBrand(combined) {
   if (!combined) return null;
@@ -975,6 +992,15 @@ export function analyzePageFeatures(features = {}) {
   const text = String(features.text || '').slice(0, 4000);
   const combined = `${title}\n${text}`;
 
+  // 搜索页内容由查询词和第三方摘要组成，只保留网址本身的分析结果，避免把搜索词当页面主题
+  if (isSearchEngineHost(host)) {
+    return {
+      ...base,
+      pageScan: false,
+      counts: { links: 0, fileLinks: 0, lureHits: 0, passwordForms: 0, frames: 0 }
+    };
+  }
+
   if (!official && !isContentPlatform(host)) {
     const claimPattern = /官网|官方网站|官方下载|正版下载|唯一官网/;
     const claimsOfficial = claimPattern.test(title);
@@ -982,10 +1008,21 @@ export function analyzePageFeatures(features = {}) {
     const urlBrandHit = hits.some((hit) => hit.category === 'brand');
     // 非品牌域名上的教程/评测文章允许引用“官方下载”字样，但域名本身带品牌词时不豁免
     if (!(tutorialLike && !urlBrandHit)) {
-      // 标题里的品牌名更能代表页面主题，优先识别
-      const brandMatch = findPageBrand(title) || findPageBrand(combined);
+      // 标题里的品牌名更能代表页面主题，优先识别；正文出现品牌名可能只是普通引用，降低权重
+      const titleBrand = findPageBrand(title);
+      const brandMatch = titleBrand || findPageBrand(combined);
       if (brandMatch) {
-        pushHit(hits, 'page-brand', `页面内容提及「${brandMatch.term}」`, 22, '非官方域名的页面标题或正文使用品牌名称，可能是仿冒官网或下载页', 'page');
+        const inTitle = Boolean(titleBrand);
+        pushHit(
+          hits,
+          'page-brand',
+          inTitle ? `页面标题提及「${brandMatch.term}」` : `页面正文提及「${brandMatch.term}」`,
+          inTitle ? 22 : 10,
+          inTitle
+            ? '非官方域名的页面标题使用品牌名称，可能是仿冒官网或下载页'
+            : '非官方域名正文出现品牌名称，可能只是普通引用，需结合官网自称、下载或凭据收集等特征判断',
+          'page'
+        );
       }
       if (claimsOfficial) {
         pushHit(hits, 'page-official-claim', '页面自称官方网站', 14, '非品牌官方域名却以“官网”自居，需要进一步核对', 'page');

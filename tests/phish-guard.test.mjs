@@ -316,6 +316,38 @@ test('仿冒远程控制软件官网：根路径与官方下载页均判高危',
   assert.equal(shouldWarnVerdict(verdict), true);
 });
 
+test('搜索结果页与正文顺带提及品牌不误报', () => {
+  const search = analyzePageFeatures({
+    url: 'https://cn.bing.com/search?q=%E5%90%91%E6%97%A5%E8%91%B5%E8%BF%9C%E7%A8%8B&qs=n&form=QBRE&sp=-1&lq=0&pq=sunlogin&sc=10-8&cvid=abcdef0123456789',
+    title: '向日葵远程 - 搜索',
+    text: '向日葵远程控制官网下载 向日葵客户端 免费版',
+    links: [{ href: 'https://example.test/files/setup.exe', text: '下载' }],
+    scriptText: 'eval(function(p,a,c,k,e,d){return p})' + ';var x=1'.repeat(120)
+  });
+  assert.equal(search.ok, true);
+  assert.equal(search.pageScan, false);
+  assert.equal(hitIds(search).includes('page-brand'), false);
+  assert.equal(hitIds(search).includes('page-obfuscated-script'), false);
+  assert.equal(hitIds(search).includes('page-file-links'), false);
+  assert.ok(search.score < 30, `搜索页不应触发告警，实际 ${search.score}`);
+
+  const mention = analyzePageFeatures({
+    url: 'https://www.example.top/tool',
+    title: '初茶AI小助手',
+    text: '支持微信登录与分享，学生认证可享优惠。'
+  });
+  assert.equal(findHit(mention, 'page-brand').weight, 10);
+  assert.equal(mention.level, 'low');
+  assert.ok(mention.score < 30);
+
+  const titleBrand = analyzePageFeatures({
+    url: 'https://example.test/',
+    title: '微信电脑版官方下载',
+    text: ''
+  });
+  assert.equal(findHit(titleBrand, 'page-brand').weight, 22);
+});
+
 test('官方域名与内容平台教程不被判为仿冒官网', () => {
   const official = analyzePageFeatures({
     url: 'https://sunlogin.oray.com/download',
