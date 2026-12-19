@@ -438,3 +438,230 @@
 1. 回译校正依赖 Chrome 内置翻译器反向语言对可用；不可用时自动退回基准映射，不会报错或打断阅读。
 2. 当前单元测试用构造的回译文本验证纯函数，真实浏览器内的反向模型状态与异步渲染仍需实机验证。
 3. 若后续需要进一步提升无反向模型场景的准确率，可考虑在翻译时按句子或短句分块并记录句级对齐，降低句内比例映射误差。
+
+## 十五、安全与仿冒软件官网钓鱼检测专项调研
+
+调研日期：2026-12-19。
+调研起因：此前对仿冒软件官网类钓鱼站点的判断只参考了界面截图、项目简介和 RuleBox 自身实现，没有按《开源项目深度调研与借鉴规则》逐文件核对竞品源码。本轮补做源码级调研，并把可核验结论、借鉴取舍和既有落地改动记录在这里。
+隐私边界：本文只记录公开仓库、公开源码路径和通用技术做法，不写入触发本轮调研的具体仿冒站点地址、真实受害者案例、个人设备路径或任何第三方密钥。读到第三方仓库中的公开硬编码配置时，只在本文说明风险，不抄录其值。
+
+### 15.1 调研方法与取证范围
+
+1. 获取方式：优先把仓库克隆到临时目录后逐文件阅读；对克隆失败或体积较大的仓库改用 raw 源码下载；补充查看 GitHub 仓库页面、提交 Atom 源和 issues 搜索接口。临时目录在取证和文档完成后清理，不纳入项目。
+2. 元数据核对：逐个核对官方仓库路径、许可证、默认分支、最近提交日期、是否归档；用本地 git 分支、HEAD 提交和仓库页面互相校验。GitHub 匿名 API core 额度在核对期间耗尽，普通 Releases 页面没有逐项拉取；本地克隆也没有拉取到版本标签，因此下文只写实际核对到的提交与归档状态，不编造版本号和发布说明。
+3. 源码阅读深度：核心项目按入口、检测引擎、后台服务、页面脚本、守卫、评分器和测试文件阅读；辅助项目有的只读了 README、清单和单个入口文件，下文逐项标明未展开范围，不把没读过的目录说成读过。
+4. issues 与文档：用 `https://api.github.com/search/issues` 按仓库检索过 issue 标题，能确认的 issue 编号在对应项目中列出；GitHub core API 额度不足，未逐条拉取全部 issue 正文、PR 讨论和 discussion。
+5. 许可证边界：MIT、Apache-2.0、BSD-3-Clause 项目只在保留版权与许可声明的前提下参考实现思路，必要时注明来源；GPL-3.0 项目只借鉴架构、交互和防坑经验，不复制代码；PolyForm Noncommercial 1.0.0 不是 OSI 认可的开源许可证，只借鉴规则思想；无许可证仓库按默认保留全部权利处理，只看论文和实现思路，不复制代码或素材。
+
+### 15.2 仓库身份与元数据总表
+
+| 仓库 | 许可证 | 默认分支 | 最近提交（核对日期） | 归档状态 | 本轮实际阅读范围与未展开项 |
+| --- | --- | --- | --- | --- | --- |
+| `chidhu07/phishclean-extension` | PolyForm Noncommercial 1.0.0（非 OSI 开源） | main | `b90350d`，2026-11-18 | 未归档 | 重点阅读 `extension/riskEngine.js` 约 1280 行、`guards.js`、`searchBadges.js`、`contentScript.js`；未逐行展开全部弹窗页面、其余内容脚本与测试 |
+| `OspreyProject/Osprey` | GPL-3.0 | main | `b0210f1`，2026-12-16 | 未归档 | 阅读 `src/main/platform/domain-intel.js`、`src/main/background/blocking-service.js`、`src/main/state/policy-service.js`、`docs/remote-config.md`、警告页 HTML/JS；未逐行展开全部 threat-intelligence provider 适配器、构建配置和测试 |
+| `elceef/dnstwist` | Apache-2.0 | master | `3413953`，2025-04-15 | 未归档 | 阅读 `dnstwist.py` 中 `class Fuzzer` 及各类域名变体方法；未逐行展开全部字典、数据文件和测试 |
+| `atenreiro/opensquat` | GPL-3.0 | master | `8476845`，2026-10-27 | 未归档 | 阅读 `README.md`、`opensquat/homograph.py`、`squatting_detector.py`、`phishing.py`、`validations.py`、`tests/test_phishing.py`；未逐行展开其余模块 |
+| `google/password-alert` | Apache-2.0 | master | `3c967a1`，2025-03-14 | 未归档 | 阅读 `chrome/manifest.json.template`、`content_script.js`、`service_worker.js` 关键段、`phishing_warning.html/js`、`CHANGELOG.md`；未逐行展开全部测试与打包脚本 |
+| `DikaArdnt/safesurf-php` | MIT | master | 页面 Atom 更新于 2026-12-18 | 未归档 | 仓库 README 自述为 `urlvet/urlvet` 的 PHP 原生重写，本轮按重写项目看待；阅读 `src/Analyzer/ResultScorer.php`、`src/Checks/Homograph.php`、`src/Checks/Brand.php`、`src/Service/Typosquat.php`、`docs/checks.md`、README；其余 `src/Checks/` 检查类、测试和 assets 数据未逐行展开 |
+| `UTA-SPRLab/phishlang` | 仓库页面未声明许可证，源码树无 LICENSE 文件（按默认保留全部权利处理） | main | 页面 Atom 更新于 2024-12-28 | 未归档 | 阅读 `src/patched_parser_prediction.py`、`src/adversarial_choose_primary_attack/manipulations.py`、同目录 `extract_features_html.py` 和论文 arXiv:2408.05667；`phishlang_clientside_app` 下仅见 `README.txt`、`.deb` 安装包和 `.crx` 扩展包，二进制未逆向 |
+| `codeesura/Anti-phishing-extension` | MIT | main | `11a1311e`，2026-02-03 | 未归档 | 作为反面案例阅读 `extension/manifest.json`、`extension/js/background.js`、`content.js`、`popup.js`、README；未展开全部资源文件 |
+| `duo-labs/phinn` | BSD-3-Clause | master | `e6a8b70`，2017-07-25 | 未归档 | 阅读 README、`chrome-ext/manifest.json` 和扩展结构；截图、裁剪与卷积网络推理代码未逐行复读，下文只引用 README 明示的模型结构和限制 |
+| `phishai/phish-protect` | GPL-3.0 | master | `9b19f36`，2018-06-22 | 未归档 | 阅读 `js/background.js`、`manifest.json` 和 issue 记录；其余前端文件未逐行展开 |
+
+### 15.3 各项目源码要点与借鉴
+
+#### 15.3.1 phishclean-extension
+
+别人怎么做：这是一个以内容脚本和本地风险引擎为主的浏览器扩展。`extension/riskEngine.js` 顶部集中定义信号与权重：`SIGNALS`（约第 6 行）、`WEIGHTS`（约第 38 行）、`FREE_SIGNALS`（约第 101 行），并用 `BRAND_SLDS`（约第 213 行）、`REGIONAL_BRAND_SLDS`（约第 242 行）维护品牌词表。它不只做关键词匹配，还把仿冒场景拆成多个检测器：
+1. `detectLookalikeDomain`（约第 321 行）用 `HOMOGLYPH_SWAPS`（约第 297 行，含 rn→m、vv→w、0→o、3→e、5→s 等）和编辑距离识别近似域名；同时收紧短品牌词，品牌长度要求至少 7 或 8 才启用更宽松的容错，Punycode 混合脚本只有在页面存在密码框时才判高危，目的是避免把 kotak/kodak、phonepe/phoneme 这类正常词误伤。
+2. `detectFakeShop`（约第 581 行）要求折扣比例、价格数量和多个折扣条件组合，不靠单个“低价”词直接定罪。
+3. `detectFakeBrowserUpdate`（约第 729 行）针对短页面、可执行文件或更新按钮且缺乏厂商链接的组合；`detectFakeMeetingApp`（约第 783 行）覆盖仿冒会议软件；`detectBrowserInBrowser`（约第 819 行）识别“浏览器里再套一个登录窗口”；`detectDeviceCodePhish`（约第 846 行）识别设备验证码钓鱼。
+4. `analyzeBacklinkRefs`（约第 961 行）看外链回指和表单提交，要求密码框、可信站点表单或品牌热链资源等组合条件，并设置最低总分和回链数量门槛。
+5. `classifyPaste`（约第 1083 行）、`classifyDownload`（约第 1113 行）负责粘贴与下载场景，`scoreSignals`（约第 1138 行）按总分阈值 40 汇总。
+6. `extension/guards.js` 在约第 189 行监听粘贴、约第 241 行监听点击与下载，拦截助记词、银行卡号、密码粘贴，并识别双重扩展名（如 `invoice.pdf.exe`）、blob/data 形式夹带 HTML 以及从可疑页面下载程序脚本。
+7. `extension/searchBadges.js` 从约第 75 行 `surfaceLinks`、约第 106 行 `unwrap`、约第 124 行 `resultUrl`、约第 175 行 `verdict`、约第 211 行 `badge`、约第 237 行 `mark` 到约第 279 行 300ms 防抖的 `MutationObserver`，会解开 Google、Bing、DuckDuckGo、Brave 及邮件/社交链接包装，在搜索结果标题旁标注风险；广告结果中标题品牌与落地域名不匹配会提示，邮件和聊天场景禁止标绿色，避免把高风险环境误标成安全。
+8. `extension/contentScript.js` 维护白名单、组织可信域和约 5 分钟冷却（约第 20 行起），`isWhitelisted`（约第 59 行）支持精确主机与组织后缀，`addToWhitelist`（约第 77 行），`detectReportedPhishing`（约第 94 行），约第 676 行提供“忽略一次/信任该域”，约第 757 行有误报上报，约第 930 行 `MutationObserver` 与约第 933 行 `popstate` 处理单页应用重扫。
+
+解决什么问题：把“仿冒官网/假下载站/假更新/假会议/假登录框”拆成可解释的本地信号，在用户粘贴凭据、下载文件、浏览搜索结果时提前拦截，并给误报留出可撤回的放行路径。
+
+坑与不足：代码中专门规避过引号内引用文本、logo/隐私政策链接、帮助页 checkbox 的 label 等误报来源，说明品牌相似和文案匹配很容易误伤正常站点；白名单和“忽略一次”本身会成为攻击面，必须由扩展隔离存储，不能放在页面可写的存储里。
+
+许可证限制：PolyForm Noncommercial 1.0.0 不是开源许可证，不能复制其代码、权重表或文案，只能借鉴“多检测器组合、短词收紧、误报豁免、搜索场景品牌与标题不匹配提示、误报可撤回”等设计思想。
+
+可借鉴点：
+1. RuleBox 的 `phish-detect.js` 已有品牌词表、同形字折叠、编辑距离、页面品牌冒充、诱导话术和凭据表单分析，与它的核心方向一致；后续可参考“短品牌词不单独按编辑距离定罪”和“Punycode 混合脚本需要密码框等上下文才定高危”的收紧策略，继续降低误报。
+2. 搜索结果只看 href 不够，应把结果标题、广告标识和标题中出现的品牌与落地域名是否一致纳入后续搜索页扫描。
+3. 下载守卫、粘贴守卫属于独立能力，需要扩大权限并处理大量交互状态，本轮没有直接强行加入，列为未来独立需求评估。
+
+#### 15.3.2 Osprey
+
+别人怎么做：
+1. `src/main/platform/domain-intel.js`：`editDistance`（约第 66 行）在计算编辑代价时，把 QWERTY 键盘相邻键误击的替换代价降为 0.5（约第 82 行），并支持 Damerau 相邻换位（约第 86 行）。约第 176 行处理 Punycode 解码异常。约第 220 行 `dgaScore` 用信息熵、数字比例、元音比例、连续辅音等启发式组合，得分达到 0.6 才输出 DGA 结论。约第 289 行 `analyze` 统一输出 `protected_lookalike`、`mixed_script`、`dga` 等本地域名情报。
+2. `src/main/background/blocking-service.js`：约第 62 行 `getBlockingThreshold` 规定开启的 provider 达到 4 个及以上时需要 2 个 provider 同意才拦截，否则 1 个即可；约第 34 行 `suppressedNavDuration = 2500`，拦截后 2.5 秒内抑制重复导航；约第 417 行 `failClosed`，检测链路异常时按拦截处理而不是默认放行；约第 425 行 `withoutCredentials` 展示 URL 时去掉凭据；白名单按规范主机及子域匹配并支持过期时间，且不能覆盖托管黑名单；异步检测返回后会再次核对策略，避免等待期间用户已放行或策略已变化的 TOCTOU 问题；跳转目标用 `isAllowedNavigationUrl` 校验；警告页是独立扩展页面且限制来源，报告链接由 provider 目录构造，不随意附带用户数据。
+3. `src/main/state/policy-service.js`：约第 29 行限制远程配置最大 512KB；约第 458 行 `verifyRemoteDocument`；约第 472 至 478 行使用 ECDSA P-256/SHA-256 验签；约第 488 至 504 行要求单调递增 `sequence` 防重放、`audience` 必须等于 `ManagedConfigUrl`、`sequence` 必须是非负整数；约第 520 至 557 行做原子校验与失败关闭；托管存储中的配置优先级最高。`docs/remote-config.md` 专门说明签名与防重放约定。
+4. `src/main/pages/warning/warning-page.html/js`：独立警告页、监听 BFCache 的 `pageshow`、提供返回/继续/允许/报告按钮，继续和允许按钮有延迟，托管黑名单不可绕过，页面设置 `referrerpolicy="no-referrer"`。
+
+解决什么问题：把多个外部情报源、本地域名分析和策略管理组合成一套可解释、可失败关闭的拦截链路，并解决白名单竞态、重复弹窗、远程配置被篡改或重放等实际问题。
+
+坑与不足：issue `OspreyProject/Osprey#94` 指出检测需要 10 至 30 秒，不是瞬时拦截，说明纯异步外部查询存在用户已打开页面的窗口；issue `#81` 反映用户需要限制/排除特定网站的配置；issue `#101` 记录 URLhaus 不可用时的 provider 故障。这些问题说明多引擎聚合必须处理延迟、单点失效和用户逃生入口，否则会造成体验和可用性问题。
+
+许可证限制：GPL-3.0，只能借鉴架构、策略和交互，不复制源码、文案或资源。
+
+可借鉴点：
+1. QWERTY 邻键低代价编辑距离、Damerau 换位，可作为 RuleBox 近似域名判定的补充；但应只在品牌语境下作为组合证据，不能单独判高危。
+2. 多 provider 投票阈值、失败关闭、异步等待后二次校验、展示 URL 去凭据、白名单带过期并让托管黑名单优先，这些是 RuleBox 后续做外部情报合并和多引擎时的现成清单。
+3. 若未来需要远程配置或远程规则，必须采用签名、防重放、大小上限和失败关闭，不能直接拉取未签名的远端 JSON。
+4. Osprey 的 issue 提醒我们：在 RuleBox 这种页面加载后扫描的架构里，必须如实说明检测不是瞬时拦截，重要提示要尽早出现且可撤回。
+
+#### 15.3.3 safesurf-php
+
+别人怎么做：README 说明它是 `urlvet/urlvet` 的 PHP 原生重写，提供可解释的 URL 风险报告。
+1. `src/Analyzer/ResultScorer.php`：定义 `SAFE_THRESHOLD=65`、`RISKY_THRESHOLD=30`、`WELL_KNOWN_RANK=100000`；分别累加 trust 和 risk，各自限制在 0 到 100，最终 `final = clamp(50 + round((trust - risk) * 0.5))`；最终分数大于等于 65 判 Safe，30 到 64 判 Suspicious，小于 30 判 Risky。输出包含 `risk_score`、`trust_score`、`final_score`、`verdict` 和可读理由。单个弱信号不能直接判 Risky，必须靠组合或强信号；`confirmed`、`capAtSuspicious` 可以强制限制结论上限。
+2. 规则里有多组强信号和组合规则：裸 IP、通配 IP 主机服务、Punycode、同形字、短链跳转到未知目标、路径过深、URL 过长、子域过多、敏感关键词、未排名域名、风险 TLD、非 ICANN 后缀、缺 NS、缺 MX（只作中性理由）、新注册域名、注册状态异常、跨域多跳、TLS 问题、主机名不匹配、新/未排名站点登录表单、假加密平台标题、免费建站平台邮箱登录、支付字段、隐藏 iframe、非营销跨域含密码/支付/个人数据表单、跨域邮箱表单、HTTP 密码表单、品牌不匹配、登录表单搭配非官方域名文本品牌、品牌官方 favicon 热链、meta refresh 跨域、脚本跳转裸 IP、provider 封禁或下架、WordPress 系统目录藏登录页、URL 含受害者邮箱、用户上传站下载程序、JS 注入凭据表单、重度混淆 JS、加密钱包 API hooks；组合类覆盖抢注、typosquat、嵌入式域名、子域品牌、路径品牌；威胁情报按来源区分 PhishTank 已验证与未验证、其他 feed 的 phishing/malware、blocked、unwanted 等级；信任项覆盖 gov/edu、Tranco 排名区间、HSTS、域名年龄、DNSSEC、已验证品牌匹配。
+3. 误报抑制：`applyExceptions` 对 Top-1M、可信 TLD、短链、云存储 provider 继承排名、同品牌合法跳转（如 `wa.me` 到 `api.whatsapp.com`、Google、Blogger ccTLD）、已排名目标、Mailchimp/HubSpot/Klaviyo/Brevo/ConvertKit 等非密码非支付外发表单做豁免；`Brand::withoutOwnAddress` 会把页面标题里的站点自身域名去掉，避免 `某托管域名` 自称某品牌时误判。
+4. `src/Checks/Homograph.php`：用 `idn_to_utf8` 或 `Pdp\Idna` 解码 `xn--`，`scriptOf` 按码点分 latin、cyrillic、greek、armenian、han-kana、hangul、arabic、devanagari、thai；拉丁加西里尔/希腊/亚美尼亚判同形字，全角 `U+FF01` 到 `U+FF5E`、不可见字符和 bidi 字符命中，单一脚本 IDN 不误报。
+5. `src/Checks/Brand.php`：页面标题品牌与官方域匹配，输出 `brand_found`、`official_domain`、`is_mismatch`、`detected_names`，并用 `withoutOwnAddress` 去自指。
+6. `src/Service/Typosquat.php`：`TOP_N=5000`、`MIN_SLD_LEN=4`、`MIN_COMBO_LEN=6`、`EMBEDDED_RANK=100000`；维护 `genericBrandNames` 排除常见普通词，已排名域名不参与 typosquat；未排名域名与 top-5000 SLD 比较编辑距离，双方长度达到 6 时允许 2，否则 1；combo-squatting 要求品牌长度至少 6；`checkUrlParts` 检查子域拼出的嵌入式域名、子域品牌、路径和查询品牌；`extractSld` 处理托管后缀和公共后缀列表。
+7. `docs/checks.md` 列出 URL、排名、TLD、子域、同形字、随机性、DNS、重定向、TLS、内容、根域关联和 feed 检查；其中 `isWordPressSystemPage` 只在 WordPress 系统页面检测后台登录，跳过静态资源和合法 admin 入口。
+
+解决什么问题：用透明可解释的 trust/risk 双分和大量误报例外，把“高召回”和“少误伤”同时做进评分体系。
+
+坑与不足：规则数量大、依赖 DNS、RDAP、证书和 HTTP 抓取，适合服务端分析，无法原样搬进离线浏览器扩展；双分体系和例外顺序容易互相覆盖，维护成本高。它的 PHP 重写身份也说明调研时必须分清原仓、重写仓和镜像，不能把 README 链接当成原仓库直接引用。
+
+许可证限制：MIT，可在保留版权与许可声明的前提下参考，但本项目目前没有直接复制其代码，只借鉴评分思想与例外设计。
+
+可借鉴点：
+1. RuleBox 当前只有风险分，没有正向信任分；未来可考虑在内部保留“官方/高可信证据”项，用于抵消部分弱信号，但不宜重构当前已稳定的 `classifyRisk` 阈值。
+2. 误报例外要显式建模：内容平台、官方域、同品牌合法跳转、营销表单、短链、托管站自称品牌等，都应有单独的豁免理由而不是悄悄跳过。
+3. 短品牌词、通用词、编辑距离限制、全角/不可见字符/混合脚本的区分规则，以及“只有密码框等上下文才升级 Punycode 风险”的思路，可直接补强 RuleBox 的域名和页面分析。
+
+#### 15.3.4 phishlang
+
+别人怎么做：这是学术论文配套仓库，浏览器扩展本体没有公开源码，只有客户端安装包，能核验的是训练/对抗代码：
+1. `src/patched_parser_prediction.py` 的 `fetch_website_content`、`apply_parser_modifications` 会移除带 `hidden` 和 `display: none` 的元素，把非 http(s) 表单 action 改为 `#invalid-action`，对脚本字符串尝试 Base64 解码或删除；`generate_text_representation` 只抽取 h1/h2/h3/p/a/ul/ol/li/title/footer/form/script/input/button/iframe/meta/map/area 并输出带标签的文本，如 LINK、INPUT、CHECKBOX、BUTTON、FORM、FOOTER_LINKS；`predict_with_sliding_window` 用 MobileBERT，窗口 128、步长 64，取各窗口最大钓鱼概率，大于 0.5 判钓鱼。旧版 transformers API 存在兼容问题。
+2. `src/adversarial_choose_primary_attack/manipulations.py` 列出多种页面扰动：`InjectIntElem`（约第 14 行）、`InjectIntLinkElem`（约第 82 行）、`InjectExtElem`（约第 90 行）、`InjectExtElemFoot`（约第 153 行）、`UpdateForm`（约第 161 行，修改 action 为 `_none.php`、`#none`、`#!`）、`ObfuscateExtLinks`（约第 179 行，在 `window.onload` 时才给元素写入外链）、`UpdateHiddenDivs`（约第 236 行，区分 `display:none` 与 `visibility:hidden`）、`UpdateIFrames`（约第 415 行）、`InjectFakeFavicon`（约第 480 行）、`ObfuscateJS`（约第 494 行）、`InjectHiddenForms`（约第 566 行）、`UpdateInputPasswd`（约第 597 行）、`InjectJS`（约第 613 行）。`extract_features_html.py` 则包含 URL 长度阈值、十六进制 IP 解码、短链列表等传统特征。
+3. 论文 arXiv:2408.05667（NDSS 2026）摘要称在 3.5 个月实测中检出 25,796 个钓鱼 URL；这里按论文自述记录，未独立复现实测数据。
+
+解决什么问题：用页面文本语义和页面结构检测钓鱼，同时研究攻击者如何用隐藏元素、延迟脚本写链接、隐藏表单和混淆脚本躲避检测。
+
+坑与不足：隐藏元素和延迟注入会污染训练与特征提取，单纯依赖页面静态文本容易被绕过；论文模型依赖较重的机器学习环境和模型文件，仓库没有公开扩展源码，也缺少明确许可证。
+
+许可证限制：仓库页面未声明许可证、源码树没有 LICENSE 文件，按默认保留全部权利处理，不复制其代码、模型或数据集，只借鉴“采集页面特征时要防对抗噪声”的设计思想。
+
+可借鉴点：
+1. RuleBox 的页面特征采集应避免把隐藏元素、隐藏表单、延迟写入的外链当成可信证据；对 meta refresh、iframe、表单 action、脚本混淆的判断要继续以结构化摘要和组合规则为准，不上传整页内容。
+2. 可以在文档中明确：隐藏 iframe 跨站提交、延迟 JS 写入的外链、隐藏表单属于高风险组合；普通用户可见的导航和下载链接另行判断。
+
+#### 15.3.5 dnstwist
+
+别人怎么做：`dnstwist.py` 约第 503 行 `class Fuzzer` 内置多种域名变体生成方法：`_bitsquatting`（约第 715 行）、`_homoglyph`（约第 733 行）、`_hyphenation`（约第 751 行）、`_insertion`（约第 754 行）、`_omission`（约第 765 行）、`_replacement`（约第 771 行）、`_transposition`（约第 784 行）、`_vowel_swap`（约第 787 行），并支持 TLD 替换、字典和相似度扩展。issue `#241` 指出 unicode confusables 只覆盖了少数西里尔字母，说明同形字表本身不完整。
+
+解决什么问题：批量生成品牌域名的近似拼写，用于品牌保护、抢注监测和钓鱼域名发现。
+
+坑与不足：生成的变体数量大，误报面也大；作为离线检测器不能把生成列表直接当成黑名单。
+
+许可证限制：Apache-2.0，可在保留声明的前提下参考，但 RuleBox 目前不需要引入完整生成器。
+
+可借鉴点：bitsquatting、元音替换、键盘邻键、插入/删除/换位这些变体类型，可作为 RuleBox 后续扩展近似品牌匹配的候选特征；应只作为辅助证据并与品牌词、可执行文件、页面特征等组合计分，避免单独造成误报。
+
+#### 15.3.6 opensquat
+
+别人怎么做：GPL-3.0 的 Python 域名抢注监测工具。`opensquat/phishing.py` 把第三方恶意域名列表当作不可信输入：约第 27 至 34 行定义 `MAX_DB_BYTES = 256 * 1024 * 1024`、`MAX_LINE_LENGTH = 2048`、`CHUNK_SIZE = 64 * 1024`、`MIN_VALID_RATIO = 0.5`，并拒绝内容类型包含 html、xml、json 的响应；`LINE_RE` 只允许合法主机/URL 字符；`redact_url` 展示 URL 时去掉 userinfo、查询串和片段，避免泄露用户提供的凭据；约第 185 行 `download_db` 只接受 HTTPS，检查每一跳重定向仍为 HTTPS，校验响应声明大小与实际流式累计大小，拒绝空内容；约第 263 行要求有效行比例至少 0.5；约第 277 至 287 行先写临时文件再 `os.replace` 原子替换，失败不会留下半个数据库。`opensquat/homograph.py`、`squatting_detector.py` 负责同形字和域名变体监测，`validations.py` 做关键字和域名输入校验。
+
+解决什么问题：安全工具本身会从外部下载数据，必须防止被投毒源用超大文件、HTML 错误页、非 HTTPS 跳转、恶意行内容拖垮或污染本地数据库。
+
+坑与不足：阈值偏宽松（例如 256MB 和 0.5 的有效比例），面向大列表下载场景；RuleBox 目前并不需要新增远端恶意列表，因此不能为了“借鉴”而凭空引入新数据源。
+
+许可证限制：GPL-3.0，只借鉴安全下载与校验策略，不复制代码。
+
+可借鉴点：RuleBox 已有 `readGuardedResponse`、`fetchGuardedBytes` 等带超时、大小上限和地址校验的抓取封装；若未来真的新增规则或情报下载，应沿用“仅 HTTPS、逐跳校验、内容类型白名单、行长度和有效比例限制、流式大小上限、原子写入、展示去凭据”的完整清单。
+
+#### 15.3.7 password-alert
+
+别人怎么做：Google 的密码复用与泄露提醒扩展。`chrome/content_script.js` 只在受保护的 Google 登录域启用，按 origin 后缀匹配本地 allowlist 覆盖子域；通过登录页 HTML 指纹识别仿冒页面，处理 `history.pushState` 路由变化；`chrome/service_worker.js` 约第 74 至 86 行定义盐值和 `HASH_BITS_ = 37`，约第 1169 至 1197 行 `hashPassword_` 计算加盐部分哈希，用于密码复用比对，不保存明文密码，泄露查询采用部分哈希减少泄露面；CHANGELOG 记录修复过用户输入密码时 URL 变化导致的竞态、使用 `evt.isTrusted` 过滤伪造事件和节流；`chrome/phishing_warning.html/js` 是独立完整警告页，不是页面内覆盖层，有“仍要访问”和“报告网络钓鱼”，并使用较严格的 CSP（`default-src 'none'`、`connect-src https://*` 等）。issues 中确认的有 `#136` 请求升级 MV3、`#151` 商店支持问题、`#44` 希望覆盖 Google 之外的凭据钓鱼、`#56` 请求跳过特定端点。
+
+解决什么问题：在不收集用户明文密码的前提下发现密码复用和凭据泄露，并在受保护登录域给出高可信警告。
+
+坑与不足：范围非常窄，只覆盖 Google 登录域，缺少通用品牌规则；模板仍是 Manifest V2，迁移到 MV3 需要处理服务和生命周期变化；严格 CSP 和独立警告页提高了安全性，但也增加了扩展权限和架构成本。issue `#44` 正好说明只覆盖单一厂商无法满足通用钓鱼防护需求。
+
+许可证限制：Apache-2.0，可参考设计但未复制代码。
+
+可借鉴点：
+1. 本地 allowlist、受保护域范围、事件 `isTrusted` 过滤、异步竞态和节流处理，都能用于 RuleBox 的可信站点与自动扫描逻辑。
+2. 若未来做密码泄露查询，应坚持加盐部分哈希、最小化上传数据、明确用户授权，不在本地保存明文密码；本轮不实现该功能。
+3. 独立警告页配合严格 CSP 适合需要高强度阻断的场景，而 RuleBox 当前采用 Shadow DOM 警告条加高危 `alertdialog`，两者各有适用场景，暂不改动现有交互。
+
+#### 15.3.8 Anti-phishing-extension（反面案例）
+
+别人怎么做与问题：README 宣称提供钓鱼防护，但实际源码质量很差。`extension/js/background.js` 第 1 至 28 行中，`chrome.webRequest.onBeforeRequest` 的逻辑写成 `if (!isEnabled) return {cancel: true}`，导致禁用时反而取消请求、启用时什么都不拦截；Manifest V3 下 webRequest 阻塞式取消请求本身权限模型也不匹配；把访问域名大量输出到控制台；依赖外部 GitHub raw 列表；`content.js` 用页面可写的 `localStorage` 中的 `"safe"` 永久放行，恶意网站可以自己写入绕过；站点集合逻辑只取末级标签和前两个字符拼接，遇到 `co.uk` 这类多级后缀会出错；README 宣称与源码不符。
+
+可借鉴点：这是本轮最重要的反面证据。必须核实 README、权限声明、实际拦截代码和存储边界是否一致；安全判断不能依赖页面可写存储，不能用错误逻辑做“安全开关”；同时说明调研不能只看 stars、简介或功能清单。
+
+#### 15.3.9 phinn
+
+别人怎么做：Duo Labs 2017 年的离线 Chrome 扩展工具链，用卷积神经网络对登录页截图做品牌样式相似度检测。README 说明：先遍历页面输入元素并做可见性检查定位登录表单，再用截图 API 截屏、缩放到 50% 并裁剪到表单边界，输入 96x96 像素、3 通道，经三组卷积加池化层和 softmax 输出；当 96x96 窗口中有超过 3 个置信度超过 50% 的强激活时判定为该品牌并告警。README 明示限制：不支持被 frame 包裹的表单；V8 优化器偶尔导致推理很慢；没有 GPU 加速限制检查数量；误报需要重新训练网络。
+
+可借鉴点：登录表单定位前做可见性检查、页面截图只在本地处理、对视觉仿冒与文本/域名规则互补，这是思路上的启发；但模型重、可解释性弱、误报需要重新训练，不适合直接搬进 RuleBox。RuleBox 继续以本地结构化特征为主，不使用联网模型和整页上传。
+
+许可证限制：BSD-3-Clause，未复制其代码或训练数据。
+
+#### 15.3.10 phish-protect
+
+别人怎么做与问题：2018 年的 GPL-3.0 旧项目。`js/background.js` 中直接把 Firebase 配置写在源码里，并通过 `chrome.tabs.captureVisibleTab` 截图后上传到第三方服务；issue `#3` 记录了对 IDN/非 ASCII 域名的误报问题。其平台和机制已经过时，而且涉及用户页面截图外传和硬编码凭据，不符合本项目的零信任与隐私最小化原则。
+
+可借鉴点：仅作为反例：不硬编码任何第三方配置或密钥，不把用户页面内容或截图发送到远程服务；本项目即使以后接入外部情报，也应只发送必要的域名或哈希，并明确告知用户。
+
+### 15.4 RuleBox 现有实现对照
+
+本轮核对时，RuleBox 已经通过提交 `03a179c`（2026-12-19，`feat(security): 新增打开网页自动钓鱼检测与同形字/凭据表单分析`）和 `9aa6445`（2026-12-19，`fix(security): 修复仿冒远程控制品牌官网漏报并新增高危弹窗`）落地了主要能力，本次调研文档不重复改代码，只把已有实现与竞品逐项对照。
+
+1. `src/core/phish-detect.js`
+   - 第 1 至 47 行 `BRANDS`：覆盖 WPS、Chrome、Edge、搜狗、微信、QQ、钉钉、飞书、腾讯会议、有道、迅雷、百度网盘、阿里云盘、夸克、火绒、360、ToDesk、向日葵、AnyDesk、TeamViewer、RustDesk、深信服、用友、金蝶、畅捷通、金山毒霸、剪映、抖音、支付宝、淘宝、京东、拼多多、顺丰等品牌；`official` 保存官方域，`aliases` 保存中文名和别名，`weakKeywords` 只在有下载/可执行文件/可疑后缀等上下文时才计入。
+   - 第 50 至 71 行：`SUSPICIOUS_TLDS`、`EXECUTABLE_EXTS`、`ARCHIVE_EXTS`、`REDIRECT_HOSTS`。
+   - 第 74 至 100 行 `matchDownloadWords`：英文下载词按词边界匹配，避免 showdown 等普通词命中 down。
+   - 第 103 至 114 行 `LURE_GROUPS`：按关闭杀毒、解压密码/管理员运行、破解版、加群客服分级计分，避免多个普通营销词叠加误判高危。
+   - 第 131 至 139 行 `classifyRisk`：高危 55、可疑 30、低风险 12；外部情报命中 2 个直接高危，命中 1 个且低于高危阈值判可疑；不输出“安全”结论。
+   - 第 166 至 226 行：`decodeBase64Url`、`extractBingTarget`、`classifyRedirect`，本地解码 Bing `/ck/a` 跳转，识别其他搜索跳转。
+   - 第 260 至 362 行：`CONFUSABLE_CHAR_MAP`、自实现 RFC3492 `decodePunycodeLabel`、`decodePunycodeHost`、`foldConfusables`、`hasMixedScript`。
+   - 第 366 至 446 行：`editDistanceAtMost`、`matchBrands`、`decoratedBrandToken`（wps-2024、chrome-download、wpscn、mobile-oray 等带装饰后缀的品牌 token）、`skeleton`、`looksLikeTypoBrand`（品牌词和标签都至少 5 字符，品牌词长度达到 10 才允许编辑距离 2，否则 1）。
+   - 第 456 至 533 行：`siteOfHost`、`unwrapNestedUrl`，处理多段后缀与 query/hash/编码路径里包裹的真实 URL。
+   - 第 553 至 715 行 `analyzeDomain`：零宽字符、裸 IP、Punycode、混合脚本、非标准端口、超长主机、userinfo `@` 伪装、可疑 TLD、多连字符、fake-www、品牌命中、品牌拼接、近似拼写、同形字折叠匹配；其中 `hl.cn` 权重 26、普通可疑后缀 12、混合脚本 30、userinfo 34、IP 18、Punycode 14。
+   - 第 717 至 751 行 `analyzePathAndQuery`：可执行文件链接 32、压缩包 14、query 里的可执行文件名 22、下载词 10、URL 过长 6、百分号编码命中过多 8。
+   - 第 785 至 874 行 `analyzeUrl`：先解跳转和嵌套 URL，再汇总域名、路径、品牌、`officialSites`、风险分、等级、命中理由和建议。
+   - 第 877 至 944 行：`PAGE_BRAND_KEYWORD_SKIP`、`CONTENT_PLATFORMS`、`findPageBrand`，支持中文名和别名，英文按词边界，通用词和平台词跳过，内容平台和教程页在对应场景下不按品牌冒充计分。
+   - 第 967 至 1183 行 `analyzePageFeatures`：非官方站点且非内容平台时，标题中的“官网/官方网站/官方下载/正版下载/唯一官网”计 14；页面品牌 22、非官方域名冒充官方品牌 30；诱导话术按组计分；页面文件链接按可执行文件或压缩包计分；常见统计脚本站点伴随品牌 8；meta refresh 指向文件 26；内联脚本含 eval/atob/unescape/fromCharCode 且超过 600 字符计 10；凭据表单区分 HTTP 明文密码 32、异常 action 24、跨域高风险 26、非官方且有风险上下文跨域 22、非官方品牌收集密码 18、密码页隐藏跨站 iframe 14；iframe 直接指向文件 22。页面采集只读取结构化摘要，不读取输入内容，也不上传整页。
+   - 第 1186 至 1199 行 `analyzeSearchResults`：对每个搜索结果 href 调用 `analyzeUrl`；第 1202 至 1212 行 `summarizeResults` 统计 high/suspicious/low/none/invalid。
+2. `src/background/service-worker.js`
+   - 第 1332 行 `collectPageFeatures` 采集页面特征；第 1462 行 `handlePhishPageScan` 接收页面扫描结果；第 1541 行 `applyTabBadge` 更新角标。
+   - 第 1596 行 `syncTabWarning` 同步页内警告条；第 1634 行 `renderPhishWarning` 创建 Shadow DOM 警告界面；第 1704 行处理 `rb:phish-trust-host` 可信站点消息；第 1762 行创建 `role="alertdialog"` 的高危居中弹窗。
+   - 第 1862 行 `scheduleAutoPhishScan` 防抖调度；第 1876 行 `runAutoPhishScan` 执行自动扫描；第 1937 行 `syncPhishGuard`；第 1975 行 `handlePhishGuardStatus`；第 2012 行 `handlePhishTrustHost`；第 2327 行消息入口处理 `rb:phish-trust-host`。
+   - 已有 TTL 缓存、打开标签页监听、判定结果裁剪和可信站点清洗。
+3. `src/core/tab-guard.js`：`buildGuardVerdict` 构建展示判定，对官方站点链接做消毒，并负责警告展示状态和安全文案，避免把本地风险提示说成绝对安全结论。
+4. `tests/phish-guard.test.mjs`：17 项与钓鱼守卫相关的测试，覆盖 Punycode 解码与同形字折叠、西里尔域名、官方域名冒充加权、长词容错两字符和短词不误伤、普通 HTTPS 登录页不误报、HTTP 明文与异常 action、非官方品牌收集密码/跨站提交/隐藏 iframe、第三方站点提交、iframe 指向文件、可信主机规范化与增删、页面特征裁剪、判定裁剪与角标映射、仿冒远程控制软件官网根路径与官方下载页判高危、官方域与内容平台教程豁免、默认设置清洗可信站点白名单。
+
+与竞品的对应关系总结：RuleBox 的强项是本地离线评分、中文软件与远程控制品牌覆盖、Punycode 自解析、混合脚本、品牌拼接、页面冒充、凭据表单和隐藏 iframe、meta refresh 文件下载、脚本混淆、搜索跳转解码、搜索页结果扫描、可信站点、警告条与高危弹窗；这些已经在上述两个提交中落地，并由 293 项全量测试覆盖。对照竞品后仍存在的缺口和取舍如下。
+
+### 15.5 未直接落地的能力与原因
+
+1. 搜索结果的标题/广告与落地域名不匹配提示：`analyzeSearchResults` 目前只分析 href，要补这项需要搜索页解析结果标题、广告标识和标题中的品牌，并处理各搜索引擎 DOM 变化，属于搜索页扫描的独立增强，本轮不混入文档调研提交。
+2. 下载守卫与粘贴守卫：需要新增下载监听、剪贴板/输入事件权限和大量交互确认，权限面明显扩大；本轮不加入，后续如用户需要再单独立项评估。
+3. bitsquatting、元音替换、插入/删除/换位等生成式近似域名：容易扩大误报面，且当前已有编辑距离、skeleton、品牌拼接和同形字折叠；后续只作为组合证据，不单独判高危。
+4. trust/risk 双总分体系与大规模例外规则：会改变现有评分口径并带来回归风险；当前保留已稳定的风险阈值，仅借鉴其“弱信号不单独定罪”和显式误报豁免思想。
+5. 多引擎投票、fail-closed、异步等待后的策略二次校验、独立警告页、BFCache 处理、托管策略与签名远程配置：RuleBox 目前主要是本地检测和单一 VirusTotal 查询，没有多 provider 编排和远程配置；未来引入外部情报或远程规则时，应按 Osprey 的签名、序列号、受众绑定、大小上限和失败关闭清单实现。
+6. 密码泄露 k-anonymity 查询：涉及密码处理和外部请求，合规与隐私成本高，当前不实现；未来若做，需坚持加盐部分哈希、最小上传和用户明确授权。
+7. 远端恶意列表或规则下载：当前没有此需求，不新增数据源；若未来新增，直接复用项目已有的受保护抓取封装，并参考 opensquat 的 HTTPS、逐跳校验、内容类型拒绝、大小与行长度上限、有效比例和原子写入清单。
+8. 机器学习页面截图识别：不作为默认能力，避免重模型、不可解释、误报重训和隐私争议；RuleBox 继续使用本地结构化特征。
+
+### 15.6 验证结果
+
+1. `node --check src/core/phish-detect.js`、`node --check src/core/tab-guard.js`、`node --check src/background/service-worker.js`、`node --check tests/phish-guard.test.mjs` 均通过。
+2. `npm test`：共 293 项测试，293 通过、0 失败、0 跳过。
+3. `npm run audit:privacy`：检查 205 个项目文件，文本规则未命中；截图和二进制文件仍需独立复核。
+4. 本次只追加调研文档，未改动任何业务源码；文档中不含触发调研的具体仿冒站点、个人路径、真实案例细节、密钥或第三方硬编码配置值。
+5. 临时调研仓库和原始文件在文档与验证完成后清理，不进入项目仓库。
+
+### 15.7 局限说明
+
+1. GitHub 匿名 API core 额度耗尽，未逐项核对每个仓库的 Releases 页面、全部 PR 和 discussion；能确认的仅是本轮克隆、仓库页面、提交 Atom 和 issue 搜索返回的内容。
+2. `safesurf-php` 其余检查类、`Osprey` 的全部 provider 适配器、`phishclean` 的全部界面文件和测试、`phinn` 的模型推理源码、`phishlang` 的客户端安装包未逐行展开；这些项目只按已读文件和 README 下结论，未把未读内容当作已核实事实。
+3. 本次是对竞品源码和架构的静态调研，除项目自身测试外没有在真实浏览器中逐个复现竞品行为；竞品效果评估不应只看其 README 或界面截图。
